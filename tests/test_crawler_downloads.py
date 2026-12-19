@@ -3,7 +3,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from gie.crawler import (AcquisitionCrawler, DownloadTooLarge, _license_is_permissive,\n                         _may_download_scholarly_full_text)
+from gie.crawler import (
+    AcquisitionCrawler,
+    DownloadTooLarge,
+    _license_is_permissive,
+    _may_download_scholarly_full_text,
+)
 
 
 class _ChunkedStream(httpx.AsyncByteStream):
