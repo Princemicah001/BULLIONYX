@@ -56,7 +56,7 @@ Run the continuous harvest command:
 gie harvest --target-pdfs 3000 --per-source-limit 500 --batch-size 250
 ```
 
-The command performs one discovery pass, persists the results, and processes queued work in batches until the target is met or no immediately runnable jobs remain. Candidate pages can contribute up to 25 same-source PDF links each. Run it again to discover additional pages and resume queued work. Jobs waiting for retry backoff or marked as permanently failed remain visible:
+The command performs one discovery pass, persists candidates to PostgreSQL after each source/API page, and processes queued work in batches until the target is met or no immediately runnable jobs remain. OpenAlex pagination cursors are checkpointed in `data/reports/openalex_discovery_state.json`; rerunning the command continues from the last successful page rather than starting those searches over. Candidate pages can contribute up to 25 same-source PDF links each. Jobs waiting for retry backoff or marked as permanently failed remain visible:
 
 ```bash
 gie queue-status

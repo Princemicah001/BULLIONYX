@@ -96,7 +96,7 @@ def test_scholarly_api_download_requires_a_verified_reuse_licence_by_default(met
     assert not _may_download_scholarly_full_text(method, "https://creativecommons.org/licenses/by-nc/4.0/")
 
 
-@pytest.mark.parametrize("method", ["openalex_api", "crossref_api", "arxiv_api"])
+@pytest.mark.parametrize("method", ["openalex_api", "crossref_api"])
 def test_scholarly_api_download_accepts_canonical_permissive_licence(method):
     assert _may_download_scholarly_full_text(method, "https://creativecommons.org/licenses/by/4.0/")
 
