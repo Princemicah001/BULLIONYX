@@ -110,13 +110,16 @@ class DiscoveryEngine:
             if use_scholarly_apis:
                 academic = await self._discover_openalex(client, per_source_limit)
                 for candidate in academic:
-                    found.setdefault(candidate.canonical_url, candidate)
+                    if self._candidate_is_relevant(candidate):
+                        found.setdefault(candidate.canonical_url, candidate)
                 arxiv = await self._discover_arxiv(client, per_source_limit)
                 for candidate in arxiv:
-                    found.setdefault(candidate.canonical_url, candidate)
+                    if self._candidate_is_relevant(candidate):
+                        found.setdefault(candidate.canonical_url, candidate)
                 crossref = await self._discover_crossref(client, per_source_limit)
                 for candidate in crossref:
-                    found.setdefault(candidate.canonical_url, candidate)
+                    if self._candidate_is_relevant(candidate):
+                        found.setdefault(candidate.canonical_url, candidate)
 
             return list(found.values())
 
@@ -225,15 +228,42 @@ class DiscoveryEngine:
         return urls, nested
 
     @staticmethod
+    def _candidate_is_relevant(candidate: Candidate) -> bool:
+        """Conservative XAU/USD topic gate for scholarly API results."""
+        value = " ".join((candidate.title or "", candidate.abstract or "", candidate.url or "")).lower()
+        value = re.sub(r"[^a-z0-9]+", " ", value).strip()
+        excluded = (
+            "unemployment insurance", "wage records", "wage record",
+            "quarterly census of employment", "benefit claims microdata",
+            "workers compensation claims",
+        )
+        if any(term in value for term in excluded):
+            return False
+        relevant_terms = (
+            "gold", "xauusd", "xau", "bullion", "precious metals",
+            "gold price", "gold market", "gold futures", "real yield",
+            "real interest rate", "us dollar", "dollar index", "dxy",
+            "treasury yield", "federal reserve", "fomc", "monetary policy",
+            "inflation", "consumer price index", "cpi", "pce",
+            "central bank", "safe haven", "risk aversion", "commodity price",
+            "commodity futures", "foreign exchange", "exchange rate",
+            "currency market", "forex", "cftc", "commitments of traders",
+            "market microstructure", "market liquidity", "financial volatility",
+            "volatility forecasting", "economic uncertainty", "geopolitical risk",
+            "nonfarm payroll", "labor market", "labour market",
+        )
+        return any(term in value for term in relevant_terms)
+
+    @staticmethod
     def _url_looks_relevant(url: str) -> bool:
-        value = url.lower()
+        value = re.sub(r"[^a-z0-9]+", " ", url.lower())
         terms = (
-            "gold", "bullion", "precious", "commodity", "inflation", "interest-rate", "interest_rate",
-            "real-yield", "real_yield", "treasury", "federal-reserve", "federal_reserve", "fomc",
-            "monetary-policy", "monetary_policy", "dollar", "currency", "forex", "foreign-exchange",
-            "financial-stability", "financial_stability", "market-research", "research", "working-paper",
-            "working_paper", "publication", "economic-outlook", "economic_outlook", "cpi", "pce",
-            "employment", "central-bank", "central_bank", "futures", "positioning", "reserve",
+            "gold", "bullion", "precious", "commodity", "inflation", "interest rate",
+            "real yield", "treasury", "federal reserve", "fomc", "monetary policy",
+            "dollar", "currency", "forex", "foreign exchange", "financial stability",
+            "economic outlook", "cpi", "pce", "central bank", "futures",
+            "positioning", "cftc", "reserve", "nonfarm payroll", "labor market",
+            "labour market", "safe haven", "market liquidity",
         )
         return any(term in value for term in terms)
 

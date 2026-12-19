@@ -7,6 +7,7 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 ## What is included
 
 - Controlled source discovery from a curated YAML allowlist.
+- Conservative topical filtering of scholarly API candidates and sitemap URL slugs to reduce unrelated downloads before acquisition.
 - OpenAlex and Crossref scholarly metadata discovery, plus arXiv preprint discovery.
 - Sitemap and seed-page discovery for configured institutions.
 - Playwright rendering for public JavaScript-rendered article pages.

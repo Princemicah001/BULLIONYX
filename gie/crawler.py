@@ -580,8 +580,21 @@ class AcquisitionCrawler:
             published_at = published_at or html_meta.get("published_at")
             abstract = abstract or html_meta.get("description")
             metadata["html_metadata"] = html_meta
+            if html_meta.get("title_source") == "h1" and html_meta.get("title"):
+                title = html_meta["title"]
+            else:
+                title = title or html_meta.get("title") or urlparse(final_url).path.rsplit("/", 1)[-1]
             content_type = "text/html"
             metadata["extraction_type"] = "trafilatura_beautifulsoup"
+            metadata["extraction"] = {
+                "method": "trafilatura_beautifulsoup",
+                "complete": len(text.strip()) >= 300,
+                "character_count": len(text),
+                "word_count": len(text.split()),
+                "title_source": html_meta.get("title_source"),
+                "ocr_page_count": 0,
+                "ocr_pages": [],
+            }
 
         published_at = normalize_date_value(published_at)
         # Open-access status is recorded as evidence, not an absolute legal conclusion.

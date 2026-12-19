@@ -132,17 +132,33 @@ def extract_pdf(path: Path) -> tuple[str, dict[str, Any]]:
 def extract_html(html: str, url: str) -> tuple[str, dict[str, Any]]:
     metadata: dict[str, Any] = {"url": url}
     soup = BeautifulSoup(html, "html.parser")
-    for key, attr in (("title", "property"), ("description", "name"), ("author", "name"), ("published_at", "property")):
-        candidates = {
-            "title": [soup.find("meta", attrs={"property": "og:title"}), soup.find("title")],
-            "description": [soup.find("meta", attrs={"name": "description"}), soup.find("meta", attrs={"property": "og:description"})],
-            "author": [soup.find("meta", attrs={"name": "author"}), soup.find("meta", attrs={"property": "article:author"})],
-            "published_at": [soup.find("meta", attrs={"property": "article:published_time"}), soup.find("time", attrs={"datetime": True})],
-        }[key]
+    # Prefer the page's actual article heading/title over Open Graph branding.
+    title_candidates = [
+        ("h1", soup.find("h1")),
+        ("html_title", soup.find("title")),
+        ("og_title", soup.find("meta", attrs={"property": "og:title"})),
+    ]
+    for source, element in title_candidates:
+        if not element:
+            continue
+        value = element.get("content") or element.get_text(" ", strip=True)
+        value = re.sub(r"\s+", " ", value).strip(" |–—-")
+        if value and value.lower() not in {"home", "homepage", "untitled", "article"}:
+            metadata["title"] = value
+            metadata["title_source"] = source
+            break
+
+    metadata_candidates = {
+        "description": [soup.find("meta", attrs={"name": "description"}), soup.find("meta", attrs={"property": "og:description"})],
+        "author": [soup.find("meta", attrs={"name": "author"}), soup.find("meta", attrs={"property": "article:author"})],
+        "published_at": [soup.find("meta", attrs={"property": "article:published_time"}), soup.find("time", attrs={"datetime": True})],
+    }
+    for key, candidates in metadata_candidates.items():
         for element in candidates:
             if element:
-                metadata[key] = element.get(attr) or element.get("content") or element.get("datetime") or element.get_text(" ", strip=True)
-                if metadata[key]:
+                value = element.get("content") or element.get("datetime") or element.get_text(" ", strip=True)
+                if value:
+                    metadata[key] = value.strip()
                     break
     extracted = trafilatura.extract(html, url=url, include_comments=False, include_tables=True,
                                     favor_precision=True, output_format="txt") if trafilatura else None
