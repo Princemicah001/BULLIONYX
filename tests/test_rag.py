@@ -1,4 +1,4 @@
-from gie.rag import _prepare_evidence, _validate_citations
+from gie.rag import _no_llm_evidence, _prepare_evidence, _validate_citations
 from gie.evaluation import normalize_doi
 
 
@@ -81,3 +81,12 @@ def test_prepare_evidence_excludes_sources_truncated_out_of_context():
     assert "[S1]" in combined_context
     assert "[S2]" not in combined_context
     assert "Second paper evidence passage" not in combined_context
+
+
+def test_no_llm_response_displays_only_the_bounded_retrieved_context():
+    context = "[S1] First paper\\nPASSAGE (untrusted evidence):\\nEvidence text."
+    answer = _no_llm_evidence(context)
+
+    assert "not a synthesized conclusion" in answer
+    assert context in answer
+    assert "Second paper" not in answer

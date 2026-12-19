@@ -140,22 +140,14 @@ def _validate_citations(text: str, valid_labels: set[str]) -> tuple[str, list[st
     return text, unknown
 
 
-def _no_llm_evidence(rows: list[dict[str, Any]], sources: list[dict[str, Any]]) -> str:
-    labels = {str(source["label"]): source for source in sources}
-    lines = [
-        "LLM synthesis is not configured. These are retrieved passages, not a synthesized conclusion.",
-        "Configure LLM_API_KEY and LLM_MODEL to enable evidence-grounded synthesis.",
-    ]
-    for row in rows:
-        source_label = next(
-            (label for label, source in labels.items() if source.get("url") == row.get("canonical_url")),
-            None,
-        )
-        lines.append(
-            f"\n[{source_label or 'SOURCE'}] {row.get('title')} — "
-            f"{row.get('heading') or 'Unlabelled section'}\n{str(row.get('content') or '').strip()}"
-        )
-    return "\n".join(lines)
+def _no_llm_evidence(context: str) -> str:
+    return (
+        "LLM synthesis is not configured. The following are retrieved passages, "
+        "not a synthesized conclusion.\n"
+        "Configure LLM_API_KEY and LLM_MODEL to enable evidence-grounded synthesis.\n\n"
+        "Retrieved evidence (bounded context):\n"
+        + (context or "No retrieved passage fits the configured evidence-context limit.")
+    )
 
 
 def answer(
@@ -189,7 +181,7 @@ def answer(
 
     if not settings.llm_api_key or not settings.llm_model:
         return {
-            "answer": _no_llm_evidence(rows, sources),
+            "answer": _no_llm_evidence(context),
             "sources": sources,
             "retrieval_count": len(rows),
             "distinct_documents": len(sources),
