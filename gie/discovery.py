@@ -3,6 +3,7 @@ import asyncio
 import logging
 import re
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -345,8 +346,37 @@ class DiscoveryEngine:
         per_page = min(25, max(5, limit))
         # Allow deep, resumable discovery runs; 40 pages x 25 works per query is the hard safety cap.
         pages_per_query = max(1, min(40, (limit + per_page - 1) // per_page))
+        state_path = self.settings.reports_dir / "openalex_discovery_state.json"
+        try:
+            state_payload = json.loads(state_path.read_text(encoding="utf-8"))
+            query_state = state_payload.get("queries", {})
+            if not isinstance(query_state, dict):
+                query_state = {}
+        except FileNotFoundError:
+            query_state = {}
+        except (OSError, ValueError, TypeError) as exc:
+            log.warning("Could not read OpenAlex discovery checkpoint; starting from first page: %s", exc)
+            query_state = {}
+
+        def save_query_state(query: str, cursor_value: str | None, complete: bool) -> None:
+            query_state[query] = {
+                "cursor": cursor_value or "",
+                "complete": complete,
+                "updated_at": datetime.now().astimezone().isoformat(),
+            }
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = state_path.with_name(state_path.name + ".tmp")
+            temporary.write_text(
+                json.dumps({"queries": query_state}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            temporary.replace(state_path)
+
         for query in self.registry.queries:
-            cursor = "*"
+            existing_state = query_state.get(query) or {}
+            if existing_state.get("complete"):
+                continue
+            cursor = existing_state.get("cursor") or "*"
             for _page in range(pages_per_query):
                 page_results_start = len(results)
                 params: dict[str, Any] = {
@@ -458,8 +488,11 @@ class DiscoveryEngine:
                         ))
                     if on_batch and len(results) > page_results_start:
                         on_batch(results[page_results_start:])
-                    cursor = payload.get("meta", {}).get("next_cursor")
-                    if not cursor or not payload.get("results"):
+                    next_cursor = payload.get("meta", {}).get("next_cursor")
+                    complete = not next_cursor or not payload.get("results")
+                    save_query_state(query, next_cursor, complete)
+                    cursor = next_cursor
+                    if complete:
                         break
                     await asyncio.sleep(max(0.5, self.settings.per_domain_delay_seconds))
                 except (httpx.HTTPError, ValueError) as exc:
