@@ -56,6 +56,7 @@ def test_openalex_reuse_license_identifiers_normalize_to_canonical_urls(raw, exp
         None, "", "cc-by-nc", "cc-by-nc-nd", "cc-by-nd",
         "other-oa", "publisher-specific-oa",
         "https://openalex.org/not-a-license/cc-by",
+        "https://evil.example/cc-by",
     ],
 )
 def test_unknown_or_restrictive_openalex_license_remains_unapproved(raw):

@@ -47,10 +47,15 @@ def normalize_openalex_license(value: str | None) -> str | None:
         return None
     if parsed.scheme.lower() == "https" and (parsed.hostname or "").lower() == "creativecommons.org":
         return raw
-    slug = raw.lower().rstrip("/").rsplit("/", 1)[-1]
-    if parsed.hostname and parsed.hostname.lower() == "openalex.org":
-        if not parsed.path.startswith("/licenses/"):
+    if parsed.scheme or parsed.netloc:
+        if (parsed.hostname or "").lower() != "openalex.org":
             return None
+        parts = parsed.path.rstrip("/").split("/")
+        if len(parts) != 3 or parts[-2] != "licenses":
+            return None
+        slug = parts[-1].lower()
+    else:
+        slug = raw.lower()
     return OPENALEX_REUSE_LICENSES.get(slug)
 
 
