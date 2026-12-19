@@ -5,7 +5,7 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse, urlsplit
 
 try:
@@ -131,33 +131,55 @@ class DiscoveryEngine:
         self.registry = SourceRegistry(config_path)
         self.settings = get_settings()
 
-    async def discover(self, per_source_limit: int = 100, use_scholarly_apis: bool = True) -> list[Candidate]:
+    async def discover(
+        self,
+        per_source_limit: int = 100,
+        use_scholarly_apis: bool = True,
+        on_batch: Callable[[list[Candidate]], None] | None = None,
+    ) -> list[Candidate]:
+        """Discover candidates and checkpoint each completed source/API page."""
         headers = {"User-Agent": self.settings.user_agent}
         timeout = httpx.Timeout(self.settings.request_timeout_seconds)
-        async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True, transport=httpx.AsyncHTTPTransport(retries=3)) as client:
+        async with httpx.AsyncClient(
+            headers=headers, timeout=timeout, follow_redirects=True,
+            transport=httpx.AsyncHTTPTransport(retries=3)
+        ) as client:
             robots = RobotsCache(client, self.settings.user_agent)
             found: dict[str, Candidate] = {}
+
+            def accept_batch(batch: list[Candidate]) -> None:
+                new_items: list[Candidate] = []
+                for candidate in batch:
+                    key = candidate.canonical_url
+                    if key not in found:
+                        found[key] = candidate
+                        new_items.append(candidate)
+                if new_items and on_batch:
+                    on_batch(new_items)
 
             for source in self.registry.sources:
                 if source.get("access_mode") == "api":
                     continue
-                candidates = await self._discover_configured_source(client, robots, source, per_source_limit)
-                for candidate in candidates:
-                    found.setdefault(candidate.canonical_url, candidate)
+                candidates = await self._discover_configured_source(
+                    client, robots, source, per_source_limit
+                )
+                accept_batch(candidates)
 
             if use_scholarly_apis:
-                academic = await self._discover_openalex(client, per_source_limit)
-                for candidate in academic:
-                    if self._candidate_is_relevant(candidate):
-                        found.setdefault(candidate.canonical_url, candidate)
-                arxiv = await self._discover_arxiv(client, per_source_limit)
-                for candidate in arxiv:
-                    if self._candidate_is_relevant(candidate):
-                        found.setdefault(candidate.canonical_url, candidate)
-                crossref = await self._discover_crossref(client, per_source_limit)
-                for candidate in crossref:
-                    if self._candidate_is_relevant(candidate):
-                        found.setdefault(candidate.canonical_url, candidate)
+                academic = await self._discover_openalex(
+                    client, per_source_limit, on_batch=accept_batch
+                )
+                accept_batch(academic)
+
+                arxiv = await self._discover_arxiv(
+                    client, per_source_limit, on_batch=accept_batch
+                )
+                accept_batch(arxiv)
+
+                crossref = await self._discover_crossref(
+                    client, per_source_limit, on_batch=accept_batch
+                )
+                accept_batch(crossref)
 
             return list(found.values())
 
@@ -305,7 +327,12 @@ class DiscoveryEngine:
         )
         return any(term in value for term in terms)
 
-    async def _discover_openalex(self, client: httpx.AsyncClient, limit: int) -> list[Candidate]:
+    async def _discover_openalex(
+        self,
+        client: httpx.AsyncClient,
+        limit: int,
+        on_batch: Callable[[list[Candidate]], None] | None = None,
+    ) -> list[Candidate]:
         source = self.registry.source_for_domain("openalex.org") or {}
         headers = {}
         results: list[Candidate] = []
@@ -315,6 +342,7 @@ class DiscoveryEngine:
         for query in self.registry.queries:
             cursor = "*"
             for _page in range(pages_per_query):
+                page_results_start = len(results)
                 params: dict[str, Any] = {
                     "search": query,
                     "filter": (
@@ -422,6 +450,8 @@ class DiscoveryEngine:
                                 "publisher": source_name,
                             },
                         ))
+                    if on_batch and len(results) > page_results_start:
+                        on_batch(results[page_results_start:])
                     cursor = payload.get("meta", {}).get("next_cursor")
                     if not cursor or not payload.get("results"):
                         break
@@ -432,12 +462,18 @@ class DiscoveryEngine:
                     break
         return results
 
-    async def _discover_crossref(self, client: httpx.AsyncClient, limit: int) -> list[Candidate]:
+    async def _discover_crossref(
+        self,
+        client: httpx.AsyncClient,
+        limit: int,
+        on_batch: Callable[[list[Candidate]], None] | None = None,
+    ) -> list[Candidate]:
         results: list[Candidate] = []
         headers = {"User-Agent": self.settings.user_agent}
         if self.settings.crossref_mailto:
             headers["mailto"] = self.settings.crossref_mailto
         for query in self.registry.queries[: min(5, len(self.registry.queries))]:
+            query_start = len(results)
             try:
                 response = await client.get("https://api.crossref.org/works", params={"query": query, "rows": min(100, max(10, limit))}, headers=headers)
                 response.raise_for_status()
@@ -469,14 +505,22 @@ class DiscoveryEngine:
                     ))
             except (httpx.HTTPError, ValueError) as exc:
                 log.warning("Crossref query failed (%s): %s", query, exc)
+            if on_batch and len(results) > query_start:
+                on_batch(results[query_start:])
             await asyncio.sleep(max(0.5, self.settings.per_domain_delay_seconds))
         return results
 
-    async def _discover_arxiv(self, client: httpx.AsyncClient, limit: int) -> list[Candidate]:
+    async def _discover_arxiv(
+        self,
+        client: httpx.AsyncClient,
+        limit: int,
+        on_batch: Callable[[list[Candidate]], None] | None = None,
+    ) -> list[Candidate]:
         # arXiv preprints are clearly labelled as preprints, not peer-reviewed papers.
         results: list[Candidate] = []
         queries = ["all:gold AND (all:finance OR all:economics)", "all:commodity AND all:volatility", "all:financial AND all:market AND all:regime"]
         for query in queries:
+            query_start = len(results)
             try:
                 response = await client.get("https://export.arxiv.org/api/query", params={
                     "search_query": query, "start": 0, "max_results": min(100, max(20, limit)), "sortBy": "relevance"
@@ -503,6 +547,8 @@ class DiscoveryEngine:
                     ))
             except (httpx.HTTPError, ET.ParseError) as exc:
                 log.warning("arXiv query failed (%s): %s", query, exc)
+            if on_batch and len(results) > query_start:
+                on_batch(results[query_start:])
             await asyncio.sleep(max(0.5, self.settings.per_domain_delay_seconds))
         return results
 
