@@ -213,7 +213,7 @@ def main() -> None:
                 queued_candidates += enqueue_candidates(batch)
                 with args.out.open("a", encoding="utf-8") as handle:
                     for candidate in batch:
-                        handle.write(json.dumps(asdict(candidate), ensure_ascii=False) + "\\n")
+                        handle.write(json.dumps(asdict(candidate), ensure_ascii=False) + "\n")
                 checkpointed_candidates += len(batch)
 
             discovery = DiscoveryEngine(args.sources)

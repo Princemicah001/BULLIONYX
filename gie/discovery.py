@@ -463,7 +463,7 @@ class DiscoveryEngine:
                         break
                     await asyncio.sleep(max(0.5, self.settings.per_domain_delay_seconds))
                 except (httpx.HTTPError, ValueError) as exc:
-                    safe_error = re.sub(r"(?i)([?&]api_key=)[^&\\s]+", r"\\1[REDACTED]", str(exc))
+                    safe_error = re.sub(r"(?i)(api_key=)[^&\s]+", r"\1[REDACTED]", str(exc))
                     log.warning("OpenAlex query failed (%s): %s", query, safe_error)
                     break
         return results
