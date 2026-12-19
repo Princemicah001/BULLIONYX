@@ -1,0 +1,221 @@
+from __future__ import annotations
+import argparse
+import asyncio
+import csv
+import json
+import logging
+from dataclasses import asdict
+from pathlib import Path
+
+from .config import get_settings
+from .db import init_db, stats, list_documents
+from .discovery import DiscoveryEngine, Candidate
+from .crawler import AcquisitionCrawler
+from .pipeline import register_sources, index_documents, export_review_csv, import_review_csv, write_report
+from .rag import answer
+from .evaluation import evaluate_retrieval
+from .local_ingest import ingest_local_folder
+from .utils import setup_logging, json_dump
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SOURCE_CONFIG = PROJECT_ROOT / "sources" / "sources.yaml"
+log = logging.getLogger(__name__)
+
+
+def _candidate_from_json(data: dict) -> Candidate:
+    allowed = set(Candidate.__dataclass_fields__)
+    cleaned = {k: v for k, v in data.items() if k in allowed}
+    return Candidate(**cleaned)
+
+
+def _load_candidates(path: Path) -> list[Candidate]:
+    items = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            try:
+                items.append(_candidate_from_json(json.loads(line)))
+            except Exception as exc:
+                log.warning("Skipping invalid candidate line %s: %s", line_number, exc)
+    return items
+
+
+def _export_candidates(path: Path, candidates: list[Candidate]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        for item in candidates:
+            handle.write(json.dumps(asdict(item), ensure_ascii=False) + "\n")
+
+
+def _import_candidate_csv(path: Path) -> list[Candidate]:
+    items: list[Candidate] = []
+    with path.open("r", newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            url = (row.get("url") or row.get("canonical_url") or "").strip()
+            if not url:
+                continue
+            from urllib.parse import urlparse
+            domain = (row.get("source_domain") or urlparse(url).hostname or "").lower().removeprefix("www.")
+            items.append(Candidate(
+                url=url, title=(row.get("title") or "").strip(),
+                source_name=(row.get("source_name") or domain).strip(), source_domain=domain,
+                source_category=(row.get("source_category") or "user_supplied").strip(),
+                authority_base=float(row.get("authority_base") or 55), trust_tier=(row.get("trust_tier") or "C2").strip(),
+                author=(row.get("author") or None), published_at=(row.get("published_at") or None),
+                abstract=(row.get("abstract") or None), doi=(row.get("doi") or None),
+                licence_url=(row.get("licence_url") or None), open_access=(row.get("open_access", "").lower() in {"1", "true", "yes"}),
+                document_type=(row.get("document_type") or "article").strip(),
+                metadata={"discovery_method": "user_csv_import", "terms_reviewed": (row.get("terms_reviewed", "").lower() in {"1", "true", "yes"})},
+            ))
+    return items
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="gie", description="Gold Intelligence Engine — Stage 1 research and RAG foundation")
+    parser.add_argument("--log-level", default="INFO")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("init-db", help="Create PostgreSQL/pgvector schema and register source registry")
+    p.add_argument("--sources", type=Path, default=DEFAULT_SOURCE_CONFIG)
+
+    p = sub.add_parser("discover", help="Discover candidate publications without downloading them")
+    p.add_argument("--sources", type=Path, default=DEFAULT_SOURCE_CONFIG)
+    p.add_argument("--per-source-limit", type=int, default=50)
+    p.add_argument("--no-scholarly", action="store_true")
+    p.add_argument("--out", type=Path, default=Path("data/reports/candidates.jsonl"))
+
+    p = sub.add_parser("crawl", help="Acquire and extract a saved candidates JSONL file")
+    p.add_argument("--sources", type=Path, default=DEFAULT_SOURCE_CONFIG)
+    p.add_argument("--candidates", type=Path, default=Path("data/reports/candidates.jsonl"))
+    p.add_argument("--limit", type=int, default=None)
+
+    p = sub.add_parser("import-candidates", help="Import manually curated URLs from CSV into candidate JSONL")
+    p.add_argument("csv_file", type=Path)
+    p.add_argument("--out", type=Path, default=Path("data/reports/user_candidates.jsonl"))
+
+    p = sub.add_parser("run", help="Discover, acquire, score and index in one controlled pipeline")
+    p.add_argument("--sources", type=Path, default=DEFAULT_SOURCE_CONFIG)
+    p.add_argument("--per-source-limit", type=int, default=30)
+    p.add_argument("--limit", type=int, default=100)
+    p.add_argument("--no-scholarly", action="store_true")
+    p.add_argument("--skip-index", action="store_true")
+
+    p = sub.add_parser("ingest-local", help="Score and extract PDF files from a local folder")
+    p.add_argument("folder", type=Path)
+    p.add_argument("--no-recursive", action="store_true")
+
+    p = sub.add_parser("index", help="Chunk and embed approved, rights-cleared extracted documents into pgvector")
+    p.add_argument("--limit", type=int, default=100)
+
+    p = sub.add_parser("export-review", help="Export scorecard CSV for human review")
+    p.add_argument("--out", type=Path, default=Path("data/reports/document_review.csv"))
+    p.add_argument("--limit", type=int, default=10000)
+
+    p = sub.add_parser("import-review", help="Import human review decisions from exported CSV")
+    p.add_argument("csv_file", type=Path)
+
+    p = sub.add_parser("report", help="Write corpus quality and ingestion report")
+    p.add_argument("--out", type=Path, default=Path("data/reports/corpus_report.json"))
+
+    p = sub.add_parser("stats", help="Show database corpus statistics")
+
+    p = sub.add_parser("ask", help="Ask the approved, rights-cleared indexed research corpus")
+    p.add_argument("question")
+    p.add_argument("--top-k", type=int, default=8)
+
+    p = sub.add_parser("rag-eval", help="Measure retrieval against a DOI-labelled JSONL benchmark")
+    p.add_argument("--dataset", type=Path, default=Path("data/evaluation/xauusd_rag_eval.jsonl"))
+    p.add_argument("--top-k", type=int, default=8)
+
+    p = sub.add_parser("serve", help="Start the FastAPI RAG API")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    setup_logging(args.log_level)
+    settings = get_settings()
+
+    if args.command == "init-db":
+        init_db()
+        count = register_sources(args.sources)
+        print(json.dumps({"database": "ready", "registered_sources": count}, indent=2))
+
+    elif args.command == "discover":
+        async def go():
+            engine = DiscoveryEngine(args.sources)
+            return await engine.discover(args.per_source_limit, not args.no_scholarly)
+        candidates = asyncio.run(go())
+        _export_candidates(args.out, candidates)
+        print(json.dumps({"discovered": len(candidates), "output": str(args.out)}, indent=2))
+
+    elif args.command == "crawl":
+        init_db()
+        candidates = _load_candidates(args.candidates)
+        result = asyncio.run(AcquisitionCrawler(args.sources).run(candidates, args.limit or settings.max_documents_per_run))
+        print(json.dumps(result, indent=2))
+
+    elif args.command == "import-candidates":
+        candidates = _import_candidate_csv(args.csv_file)
+        _export_candidates(args.out, candidates)
+        print(json.dumps({"imported": len(candidates), "output": str(args.out)}, indent=2))
+
+    elif args.command == "run":
+        init_db()
+        register_sources(args.sources)
+        async def pipeline():
+            discovery = DiscoveryEngine(args.sources)
+            candidates = await discovery.discover(args.per_source_limit, not args.no_scholarly)
+            candidates = candidates[:args.limit]
+            result = await AcquisitionCrawler(args.sources).run(candidates, args.limit)
+            return candidates, result
+        candidates, crawl_result = asyncio.run(pipeline())
+        _export_candidates(Path("data/reports/last_run_candidates.jsonl"), candidates)
+        index_result = {"skipped": True}
+        if not args.skip_index:
+            index_result = index_documents(limit=max(args.limit, 1))
+        report = write_report(Path("data/reports/corpus_report.json"))
+        print(json.dumps({"discovered": len(candidates), "crawl": crawl_result, "index": index_result, "stats": report}, indent=2, default=str))
+
+    elif args.command == "ingest-local":
+        init_db()
+        print(json.dumps(ingest_local_folder(args.folder, recursive=not args.no_recursive), indent=2))
+
+    elif args.command == "index":
+        init_db()
+        print(json.dumps(index_documents(args.limit), indent=2))
+
+    elif args.command == "export-review":
+        init_db()
+        count = export_review_csv(args.out, args.limit)
+        print(json.dumps({"exported": count, "path": str(args.out)}, indent=2))
+
+    elif args.command == "import-review":
+        init_db()
+        print(json.dumps(import_review_csv(args.csv_file), indent=2))
+
+    elif args.command == "report":
+        init_db()
+        print(json.dumps(write_report(args.out), indent=2, default=str))
+
+    elif args.command == "stats":
+        init_db()
+        print(json.dumps(stats(), indent=2))
+
+    elif args.command == "ask":
+        print(json.dumps(answer(args.question, args.top_k), indent=2, default=str))
+
+    elif args.command == "rag-eval":
+        init_db()
+        print(json.dumps(evaluate_retrieval(args.dataset, args.top_k), indent=2, default=str))
+
+    elif args.command == "serve":
+        import uvicorn
+        uvicorn.run("gie.api:app", host=args.host, port=args.port, reload=False)
+
+
+if __name__ == "__main__":
+    main()

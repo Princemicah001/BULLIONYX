@@ -1,0 +1,257 @@
+version: 1
+# This is a conservative initial allowlist. The crawler does not perform open-ended,
+# uncontrolled web scraping. It follows source sitemaps/RSS and uses scholarly APIs.
+# Check each publisher's terms and reuse licence before bulk downloading or indexing.
+sources:
+  - name: World Gold Council
+    base_url: https://www.gold.org
+    domain: gold.org
+    category: gold_industry_research
+    trust_tier: A2
+    authority_base: 94
+    access_mode: sitemap
+    sitemap_urls:
+      - https://www.gold.org/sitemap.xml
+    allowed_content: [article, report, pdf]
+    notes: Industry research body; distinguish research from advocacy and commercial perspectives.
+
+  - name: Bank for International Settlements
+    base_url: https://www.bis.org
+    domain: bis.org
+    category: central_bank_research
+    trust_tier: A1
+    authority_base: 99
+    access_mode: sitemap
+    sitemap_urls:
+      - https://www.bis.org/sitemap.xml
+    allowed_content: [article, report, pdf]
+    notes: Official international financial institution research and statistics.
+
+  - name: Federal Reserve Board
+    base_url: https://www.federalreserve.gov
+    domain: federalreserve.gov
+    category: central_bank
+    trust_tier: A1
+    authority_base: 99
+    access_mode: sitemap
+    sitemap_urls:
+      - https://www.federalreserve.gov/sitemap.xml
+    allowed_content: [article, report, pdf]
+    notes: Primary source for US monetary policy, speeches, releases and research.
+
+  - name: Federal Reserve Bank of St. Louis - FRED
+    base_url: https://fred.stlouisfed.org
+    domain: fred.stlouisfed.org
+    category: economic_data
+    trust_tier: A1
+    authority_base: 98
+    access_mode: seed_only
+    seeds:
+      - https://fred.stlouisfed.org/docs/api/fred/
+      - https://fred.stlouisfed.org/docs/api/fred/overview.html
+    allowed_content: [article, report]
+    notes: API documentation and data portal; use official API for data in later phases.
+
+  - name: US Bureau of Labor Statistics
+    base_url: https://www.bls.gov
+    domain: bls.gov
+    category: economic_data
+    trust_tier: A1
+    authority_base: 99
+    access_mode: sitemap
+    sitemap_urls:
+      - https://www.bls.gov/sitemap.xml
+    allowed_content: [article, report, pdf]
+    notes: Primary US labour and CPI releases; use the official API for structured data.
+
+  - name: US Bureau of Economic Analysis
+    base_url: https://www.bea.gov
+    domain: bea.gov
+    category: economic_data
+    trust_tier: A1
+    authority_base: 99
+    access_mode: sitemap
+    sitemap_urls:
+      - https://www.bea.gov/sitemap.xml
+    allowed_content: [article, report, pdf]
+    notes: Primary US national accounts and PCE data source.
+
+  - name: US Treasury
+    base_url: https://home.treasury.gov
+    domain: home.treasury.gov
+    category: treasury_and_rates
+    trust_tier: A1
+    authority_base: 99
+    access_mode: seed_only
+    seeds:
+      - https://home.treasury.gov/resource-center/data-chart-center/interest-rates
+    allowed_content: [article, report, pdf]
+    notes: Primary Treasury publications and yield curve information.
+
+  - name: Commodity Futures Trading Commission
+    base_url: https://www.cftc.gov
+    domain: cftc.gov
+    category: futures_positioning
+    trust_tier: A1
+    authority_base: 99
+    access_mode: sitemap
+    sitemap_urls:
+      - https://www.cftc.gov/sitemap.xml
+    allowed_content: [article, report, pdf]
+    notes: Primary source for Commitments of Traders reports and derivatives oversight.
+
+  - name: European Central Bank
+    base_url: https://www.ecb.europa.eu
+    domain: ecb.europa.eu
+    category: central_bank
+    trust_tier: A1
+    authority_base: 99
+    access_mode: sitemap
+    sitemap_urls:
+      - https://www.ecb.europa.eu/services/sitemap/html/index.en.html
+    allowed_content: [article, report, pdf]
+    notes: Primary source for euro-area monetary policy and research.
+
+  - name: International Monetary Fund
+    base_url: https://www.imf.org
+    domain: imf.org
+    category: multilateral_research
+    trust_tier: A1
+    authority_base: 99
+    access_mode: sitemap
+    sitemap_urls:
+      - https://www.imf.org/sitemap.xml
+    allowed_content: [article, report, pdf]
+    notes: International macroeconomic research and data; check publication-specific terms.
+
+  - name: OECD
+    base_url: https://www.oecd.org
+    domain: oecd.org
+    category: multilateral_research
+    trust_tier: A1
+    authority_base: 97
+    access_mode: sitemap
+    sitemap_urls:
+      - https://www.oecd.org/sitemap.xml
+    allowed_content: [article, report, pdf]
+    notes: Comparative economic research and data.
+
+  - name: World Bank
+    base_url: https://www.worldbank.org
+    domain: worldbank.org
+    category: multilateral_research
+    trust_tier: A1
+    authority_base: 98
+    access_mode: sitemap
+    sitemap_urls:
+      - https://www.worldbank.org/sitemap.xml
+    allowed_content: [article, report, pdf]
+    notes: Development and macroeconomic research.
+
+  - name: LBMA
+    base_url: https://www.lbma.org.uk
+    domain: lbma.org.uk
+    category: precious_metals_industry
+    trust_tier: A2
+    authority_base: 92
+    access_mode: seed_only
+    seeds:
+      - https://www.lbma.org.uk/publications
+      - https://www.lbma.org.uk/market-standards
+    allowed_content: [article, report, pdf]
+    notes: Precious metals market standards and industry research; distinguish industry material from independent evidence.
+
+  - name: CME Group
+    base_url: https://www.cmegroup.com
+    domain: cmegroup.com
+    category: exchange_research
+    trust_tier: A2
+    authority_base: 94
+    access_mode: seed_only
+    seeds:
+      - https://www.cmegroup.com/markets/metals/precious/gold.html
+      - https://www.cmegroup.com/education.html
+    allowed_content: [article, report, pdf]
+    notes: Exchange product specifications, education and market commentary. Real-time data has separate licensing.
+
+  - name: OpenAlex
+    base_url: https://openalex.org
+    domain: openalex.org
+    category: scholarly_index
+    trust_tier: A2
+    authority_base: 90
+    access_mode: api
+    allowed_content: [metadata, open_access_pdf]
+    notes: Scholarly discovery API; only download identified open-access content.
+
+  - name: Crossref
+    base_url: https://www.crossref.org
+    domain: crossref.org
+    category: scholarly_index
+    trust_tier: A2
+    authority_base: 88
+    access_mode: api
+    allowed_content: [metadata, explicitly_licensed_pdf]
+    notes: DOI metadata registry; metadata is not equivalent to permission to download full text.
+
+  - name: arXiv
+    base_url: https://arxiv.org
+    domain: arxiv.org
+    category: preprint_repository
+    trust_tier: B1
+    authority_base: 82
+    access_mode: api
+    allowed_content: [metadata, open_access_pdf]
+    notes: Preprints are not necessarily peer reviewed; retain that distinction.
+
+  - name: Investopedia
+    base_url: https://www.investopedia.com
+    domain: investopedia.com
+    category: financial_education
+    trust_tier: C1
+    authority_base: 72
+    access_mode: seed_only
+    seeds:
+      - https://www.investopedia.com/terms/f/forex.asp
+      - https://www.investopedia.com/terms/g/gold.asp
+    allowed_content: [article]
+    notes: Explanatory material only; not primary evidence for trade signals.
+
+  - name: Forex Factory
+    base_url: https://www.forexfactory.com
+    domain: forexfactory.com
+    category: trader_community_and_calendar
+    trust_tier: C2
+    authority_base: 62
+    access_mode: seed_only
+    seeds: []
+    allowed_content: [metadata]
+    notes: Do not bulk scrape. Later integrate approved calendar feeds or manual references only.
+
+# Scholarly discovery queries run against the OpenAlex API.
+scholarly_queries:
+  - "gold price determinants real interest rates US dollar"
+  - "gold safe haven asset financial uncertainty monetary policy"
+  - "gold inflation hedge empirical evidence"
+  - "gold futures speculative positioning CFTC commitments traders"
+  - "US dollar exchange rate monetary policy gold prices"
+  - "real yields gold price relationship"
+  - "central bank gold reserves demand gold market"
+  - "commodity futures momentum trend following gold"
+  - "financial market regime detection volatility forecasting"
+  - "technical trading strategies out of sample transaction costs"
+  - "foreign exchange market microstructure liquidity price discovery"
+  - "algorithmic trading backtest overfitting probability of backtest overfitting"
+  - "gold futures term structure contango backwardation convenience yield"
+  - "gold market volatility forecasting GARCH realized volatility"
+  - "gold price safe haven hedge inflation empirical study"
+  - "technical analysis momentum trend following commodity futures profitability"
+  - "market liquidity order flow institutional trading price impact futures"
+  - "financial news sentiment asset returns event study commodities"
+  - "Federal Reserve monetary policy surprise US dollar exchange rates"
+  - "Treasury inflation protected securities real yield gold price"
+  - "currency carry risk aversion gold commodity prices"
+  - "time series forecasting financial markets regime switching models"
+  - "trading strategy transaction costs slippage walk forward validation"
+  - "financial machine learning purged cross validation backtest"
+  - "market structure breaks liquidity sweep order imbalance academic study"

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gold-intelligence-stage1"
+version = "0.2.0"
+description = "Research acquisition, document curation and RAG foundation for an XAUUSD intelligence engine"
+requires-python = ">=3.11"
+
+[project.scripts]
+gie = "gie.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["gie*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

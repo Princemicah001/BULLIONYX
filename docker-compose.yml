@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: gie-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gie
+      POSTGRES_USER: gie
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gie_local_password_change_me}
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - gie_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gie -d gie"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  gie_pgdata:

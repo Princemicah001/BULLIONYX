@@ -1,0 +1,14 @@
+GIE RAG in-place patch.
+
+Extract this archive directly into the existing gold-intelligence-stage1 directory.
+It contains overlay files only. It does not contain a second project directory,
+.env, .venv, PostgreSQL data, downloaded documents, or the user's local reports.
+
+After extraction from the existing project directory:
+  source .venv/bin/activate
+  pip install -r requirements.txt
+  pip install -e .
+  gie init-db
+  pytest -q
+
+Indexing requires both human_decision=accept and an approved rights_review state.

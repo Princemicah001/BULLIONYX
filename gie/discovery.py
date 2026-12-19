@@ -1,0 +1,381 @@
+from __future__ import annotations
+import asyncio
+import logging
+import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+try:
+    import feedparser
+except ImportError:  # A minimal XML fallback keeps RSS discovery available without the optional parser.
+    feedparser = None
+import httpx
+import yaml
+from urllib.robotparser import RobotFileParser
+
+from .config import get_settings
+from .utils import canonicalize_url, domain_of, is_domain_allowed
+
+log = logging.getLogger(__name__)
+
+@dataclass
+class Candidate:
+    url: str
+    title: str = ""
+    source_name: str = "Unknown source"
+    source_domain: str = ""
+    source_category: str = "general"
+    authority_base: float = 55
+    trust_tier: str = "C2"
+    author: str | None = None
+    published_at: str | None = None
+    abstract: str | None = None
+    doi: str | None = None
+    licence_url: str | None = None
+    open_access: bool = False
+    document_type: str = "article"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def canonical_url(self) -> str:
+        return canonicalize_url(self.url)
+
+
+class SourceRegistry:
+    def __init__(self, path: Path):
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        self.raw = raw
+        self.sources = raw.get("sources", [])
+        self.queries = raw.get("scholarly_queries", [])
+        self.by_domain = {s["domain"].lower(): s for s in self.sources}
+
+    def source_for_domain(self, domain: str) -> dict[str, Any] | None:
+        domain = domain.lower().removeprefix("www.")
+        for key, source in self.by_domain.items():
+            if domain == key or domain.endswith("." + key):
+                return source
+        return None
+
+
+class RobotsCache:
+    def __init__(self, client: httpx.AsyncClient, user_agent: str):
+        self.client = client
+        self.user_agent = user_agent
+        self._cache: dict[str, RobotFileParser] = {}
+
+    async def allowed(self, url: str) -> bool:
+        parsed = urlparse(url)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        if origin not in self._cache:
+            robots_url = origin + "/robots.txt"
+            parser = RobotFileParser()
+            parser.set_url(robots_url)
+            try:
+                response = await self.client.get(robots_url)
+                if response.status_code == 200:
+                    parser.parse(response.text.splitlines())
+                elif response.status_code in (401, 403):
+                    parser.parse(["User-agent: *", "Disallow: /"])
+                else:
+                    parser.parse([])
+            except httpx.HTTPError:
+                # Fail closed when robots cannot be checked.
+                parser.parse(["User-agent: *", "Disallow: /"])
+            self._cache[origin] = parser
+        return self._cache[origin].can_fetch(self.user_agent, url)
+
+
+class DiscoveryEngine:
+    def __init__(self, config_path: Path):
+        self.registry = SourceRegistry(config_path)
+        self.settings = get_settings()
+
+    async def discover(self, per_source_limit: int = 100, use_scholarly_apis: bool = True) -> list[Candidate]:
+        headers = {"User-Agent": self.settings.user_agent}
+        timeout = httpx.Timeout(self.settings.request_timeout_seconds)
+        async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True, transport=httpx.AsyncHTTPTransport(retries=3)) as client:
+            robots = RobotsCache(client, self.settings.user_agent)
+            found: dict[str, Candidate] = {}
+
+            for source in self.registry.sources:
+                if source.get("access_mode") == "api":
+                    continue
+                candidates = await self._discover_configured_source(client, robots, source, per_source_limit)
+                for candidate in candidates:
+                    found.setdefault(candidate.canonical_url, candidate)
+
+            if use_scholarly_apis:
+                academic = await self._discover_openalex(client, per_source_limit)
+                for candidate in academic:
+                    found.setdefault(candidate.canonical_url, candidate)
+                arxiv = await self._discover_arxiv(client, per_source_limit)
+                for candidate in arxiv:
+                    found.setdefault(candidate.canonical_url, candidate)
+                crossref = await self._discover_crossref(client, per_source_limit)
+                for candidate in crossref:
+                    found.setdefault(candidate.canonical_url, candidate)
+
+            return list(found.values())
+
+    async def _discover_configured_source(self, client: httpx.AsyncClient, robots: RobotsCache,
+                                          source: dict[str, Any], limit: int) -> list[Candidate]:
+        base_domain = source["domain"]
+        if source.get("access_mode") == "seed_only" and not source.get("seeds"):
+            return []
+        urls: list[str] = list(source.get("seeds", []))
+        sitemap_urls = list(source.get("sitemap_urls", []))
+        rss_urls = list(source.get("rss_urls", []))
+        if source.get("access_mode") == "sitemap":
+            try:
+                robots_url = source["base_url"].rstrip("/") + "/robots.txt"
+                response = await client.get(robots_url)
+                if response.status_code == 200:
+                    for line in response.text.splitlines():
+                        if line.lower().startswith("sitemap:"):
+                            sitemap_urls.append(line.split(":", 1)[1].strip())
+            except httpx.HTTPError:
+                log.warning("Could not inspect robots sitemap for %s", source["name"])
+
+        sitemap_seen: set[str] = set()
+        async def expand_sitemap(sitemap_url: str, depth: int = 0) -> None:
+            if len(urls) >= limit or depth > 2 or sitemap_url in sitemap_seen:
+                return
+            sitemap_seen.add(sitemap_url)
+            try:
+                if self.settings.respect_robots_txt and not await robots.allowed(sitemap_url):
+                    log.info("Robots disallow sitemap %s", sitemap_url)
+                    return
+                response = await client.get(sitemap_url)
+                if response.status_code != 200:
+                    return
+                locations, nested = self._parse_sitemap_entries(response.text, sitemap_url, limit)
+                for nested_url in nested:
+                    if len(urls) >= limit:
+                        break
+                    await expand_sitemap(nested_url, depth + 1)
+                urls.extend(locations)
+            except (httpx.HTTPError, ET.ParseError) as exc:
+                log.warning("Sitemap failure %s: %s", sitemap_url, exc)
+
+        for sitemap_url in list(dict.fromkeys(sitemap_urls)):
+            if len(urls) >= limit:
+                break
+            await expand_sitemap(sitemap_url)
+
+        for rss_url in rss_urls:
+            if len(urls) >= limit:
+                break
+            try:
+                if self.settings.respect_robots_txt and not await robots.allowed(rss_url):
+                    continue
+                response = await client.get(rss_url)
+                if response.status_code == 200:
+                    if feedparser is not None:
+                        feed = feedparser.parse(response.text)
+                        feed_links = [entry.get("link") for entry in feed.entries]
+                    else:
+                        root = ET.fromstring(response.text)
+                        feed_links = []
+                        for element in root.iter():
+                            if element.tag.endswith("link"):
+                                link = element.attrib.get("href") or element.text
+                                if link:
+                                    feed_links.append(link.strip())
+                    for link in feed_links[:limit - len(urls)]:
+                        if link:
+                            urls.append(link)
+            except (httpx.HTTPError, Exception) as exc:
+                log.warning("RSS discovery failure %s: %s", rss_url, exc)
+
+        candidates: list[Candidate] = []
+        seed_urls = set(source.get("seeds", []))
+        for url in list(dict.fromkeys(urls))[:limit]:
+            if not is_domain_allowed(url, base_domain):
+                continue
+            if url not in seed_urls and not self._url_looks_relevant(url):
+                continue
+            if self.settings.respect_robots_txt and not await robots.allowed(url):
+                continue
+            candidates.append(Candidate(
+                url=url, source_name=source["name"], source_domain=base_domain,
+                source_category=source.get("category", "general"),
+                authority_base=float(source.get("authority_base", 55)),
+                trust_tier=source.get("trust_tier", "C2"),
+                metadata={"discovery_method": "seed_or_sitemap", "source_notes": source.get("notes", "")},
+            ))
+        return candidates
+
+    @staticmethod
+    def _parse_sitemap_entries(xml_text: str, sitemap_url: str, limit: int) -> tuple[list[str], list[str]]:
+        root = ET.fromstring(xml_text)
+        urls: list[str] = []
+        nested: list[str] = []
+        for element in root.iter():
+            if element.tag.endswith("loc") and element.text:
+                loc = element.text.strip()
+                if loc.lower().endswith(".xml") or "sitemapindex" in root.tag.lower():
+                    nested.append(loc)
+                else:
+                    urls.append(loc)
+            if len(urls) + len(nested) >= limit:
+                break
+        return urls, nested
+
+    @staticmethod
+    def _url_looks_relevant(url: str) -> bool:
+        value = url.lower()
+        terms = (
+            "gold", "bullion", "precious", "commodity", "inflation", "interest-rate", "interest_rate",
+            "real-yield", "real_yield", "treasury", "federal-reserve", "federal_reserve", "fomc",
+            "monetary-policy", "monetary_policy", "dollar", "currency", "forex", "foreign-exchange",
+            "financial-stability", "financial_stability", "market-research", "research", "working-paper",
+            "working_paper", "publication", "economic-outlook", "economic_outlook", "cpi", "pce",
+            "employment", "central-bank", "central_bank", "futures", "positioning", "reserve",
+        )
+        return any(term in value for term in terms)
+
+    async def _discover_openalex(self, client: httpx.AsyncClient, limit: int) -> list[Candidate]:
+        source = self.registry.source_for_domain("openalex.org") or {}
+        headers = {}
+        results: list[Candidate] = []
+        per_page = min(25, max(5, limit))
+        pages_per_query = max(1, min(8, (limit + per_page - 1) // per_page))
+        for query in self.registry.queries:
+            cursor = "*"
+            for _page in range(pages_per_query):
+                params: dict[str, Any] = {
+                    "search": query,
+                    "filter": "is_oa:true,type:article|preprint|book-chapter|report",
+                    "per-page": per_page,
+                    "cursor": cursor,
+                    "select": "id,doi,title,publication_year,authorships,primary_location,best_oa_location,cited_by_count,type,open_access,abstract_inverted_index",
+                }
+                if self.settings.openalex_api_key:
+                    params["api_key"] = self.settings.openalex_api_key
+                if self.settings.openalex_mailto:
+                    params["mailto"] = self.settings.openalex_mailto
+                try:
+                    response = await client.get("https://api.openalex.org/works", params=params, headers=headers)
+                    response.raise_for_status()
+                    payload = response.json()
+                    for work in payload.get("results", []):
+                        location = work.get("best_oa_location") or work.get("primary_location") or {}
+                        pdf_url = location.get("pdf_url")
+                        landing = location.get("landing_page_url")
+                        url = pdf_url or landing or work.get("doi") or ""
+                        if not url:
+                            continue
+                        if url.startswith("https://doi.org/") and not pdf_url:
+                            landing = url
+                        abstract = self._reconstruct_abstract(work.get("abstract_inverted_index"))
+                        authors = [a.get("author", {}).get("display_name") for a in work.get("authorships", [])[:5]]
+                        results.append(Candidate(
+                            url=url, title=work.get("title") or "Untitled scholarly work",
+                            source_name=(location.get("source", {}) or {}).get("display_name") or "OpenAlex-discovered scholarly work",
+                            source_domain=domain_of(url),
+                            source_category="scholarly_research", authority_base=62.0,
+                            trust_tier="B2", author=", ".join(filter(None, authors)) or None,
+                            published_at=str(work.get("publication_year")) if work.get("publication_year") else None,
+                            abstract=abstract, doi=work.get("doi"),
+                            licence_url=location.get("license"), open_access=bool(work.get("open_access", {}).get("is_oa")),
+                            document_type="research_report" if work.get("type") == "report" else "peer_reviewed_article",
+                            metadata={"discovery_method": "openalex_api", "openalex_id": work.get("id"),
+                                      "cited_by_count": work.get("cited_by_count"), "is_oa": bool(work.get("open_access", {}).get("is_oa")),
+                                      "pdf_url": pdf_url, "landing_page_url": landing, "license": location.get("license"),
+                                      "discovered_by": "OpenAlex", "publisher": (location.get("source", {}) or {}).get("display_name")},
+                        ))
+                    cursor = payload.get("meta", {}).get("next_cursor")
+                    if not cursor or not payload.get("results"):
+                        break
+                    await asyncio.sleep(max(0.5, self.settings.per_domain_delay_seconds))
+                except (httpx.HTTPError, ValueError) as exc:
+                    log.warning("OpenAlex query failed (%s): %s", query, exc)
+                    break
+        return results
+
+    async def _discover_crossref(self, client: httpx.AsyncClient, limit: int) -> list[Candidate]:
+        results: list[Candidate] = []
+        headers = {"User-Agent": self.settings.user_agent}
+        if self.settings.crossref_mailto:
+            headers["mailto"] = self.settings.crossref_mailto
+        for query in self.registry.queries[: min(5, len(self.registry.queries))]:
+            try:
+                response = await client.get("https://api.crossref.org/works", params={"query": query, "rows": min(100, max(10, limit))}, headers=headers)
+                response.raise_for_status()
+                items = response.json().get("message", {}).get("items", [])
+                for item in items:
+                    title = (item.get("title") or [None])[0]
+                    doi = item.get("DOI")
+                    url = item.get("URL") or (f"https://doi.org/{doi}" if doi else None)
+                    if not url:
+                        continue
+                    author_list = item.get("author", [])
+                    authors = [" ".join(filter(None, [a.get("given"), a.get("family")])) for a in author_list[:5]]
+                    date_parts = (item.get("published", {}).get("date-parts") or [[None]])[0]
+                    published = str(date_parts[0]) if date_parts and date_parts[0] else None
+                    links = item.get("link", [])
+                    pdf_link = next((link.get("URL") for link in links if "pdf" in (link.get("content-type", "").lower())), None)
+                    licenses = item.get("license", [])
+                    license_url = licenses[0].get("URL") if licenses else None
+                    results.append(Candidate(
+                        url=pdf_link or url, title=title or "Untitled Crossref work",
+                        source_name=item.get("publisher") or "Crossref-discovered scholarly work", source_domain=domain_of(pdf_link or url),
+                        source_category="scholarly_metadata", authority_base=60, trust_tier="B2",
+                        author=", ".join(authors) or None, published_at=published, doi=doi,
+                        licence_url=license_url, open_access=bool(license_url),
+                        document_type="peer_reviewed_article",
+                        metadata={"discovery_method": "crossref_api", "crossref_doi": doi,
+                                  "pdf_link": pdf_link, "license": license_url,
+                                  "publisher": (item.get("publisher") or ""), "discovered_by": "Crossref"},
+                    ))
+            except (httpx.HTTPError, ValueError) as exc:
+                log.warning("Crossref query failed (%s): %s", query, exc)
+            await asyncio.sleep(max(0.5, self.settings.per_domain_delay_seconds))
+        return results
+
+    async def _discover_arxiv(self, client: httpx.AsyncClient, limit: int) -> list[Candidate]:
+        # arXiv preprints are clearly labelled as preprints, not peer-reviewed papers.
+        results: list[Candidate] = []
+        queries = ["all:gold AND (all:finance OR all:economics)", "all:commodity AND all:volatility", "all:financial AND all:market AND all:regime"]
+        for query in queries:
+            try:
+                response = await client.get("https://export.arxiv.org/api/query", params={
+                    "search_query": query, "start": 0, "max_results": min(100, max(20, limit)), "sortBy": "relevance"
+                })
+                response.raise_for_status()
+                root = ET.fromstring(response.text)
+                ns = {"a": "http://www.w3.org/2005/Atom"}
+                for entry in root.findall("a:entry", ns):
+                    entry_id = (entry.findtext("a:id", default="", namespaces=ns)).strip()
+                    title = " ".join((entry.findtext("a:title", default="", namespaces=ns)).split())
+                    summary = " ".join((entry.findtext("a:summary", default="", namespaces=ns)).split())
+                    published = entry.findtext("a:published", default="", namespaces=ns)[:10]
+                    authors = [a.findtext("a:name", default="", namespaces=ns) for a in entry.findall("a:author", ns)[:5]]
+                    if not entry_id:
+                        continue
+                    arxiv_id = entry_id.rsplit("/", 1)[-1]
+                    results.append(Candidate(
+                        url=f"https://arxiv.org/pdf/{arxiv_id}", title=title,
+                        source_name="arXiv", source_domain="arxiv.org", source_category="preprint",
+                        authority_base=60, trust_tier="B2", author=", ".join(filter(None, authors)) or None,
+                        published_at=published, abstract=summary, open_access=True,
+                        document_type="preprint", metadata={"discovery_method": "arxiv_api", "abstract_url": entry_id,
+                                                                  "peer_reviewed": False},
+                    ))
+            except (httpx.HTTPError, ET.ParseError) as exc:
+                log.warning("arXiv query failed (%s): %s", query, exc)
+            await asyncio.sleep(max(0.5, self.settings.per_domain_delay_seconds))
+        return results
+
+    @staticmethod
+    def _reconstruct_abstract(index: dict[str, list[int]] | None) -> str | None:
+        if not index:
+            return None
+        words = []
+        for word, positions in index.items():
+            for position in positions:
+                words.append((position, word))
+        return " ".join(word for _, word in sorted(words))
