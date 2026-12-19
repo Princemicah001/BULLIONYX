@@ -13,7 +13,7 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - PDF and HTML acquisition with file-size limits, domain checks, robots.txt checks, retries through HTTP client defaults, and per-domain delays.
 - SHA-256 exact duplicate detection.
 - PDF extraction with PyMuPDF and article extraction with Trafilatura/BeautifulSoup.
-- Scanned-PDF detection (`needs_ocr`) rather than silently indexing empty text.
+- Scanned-PDF OCR through PyMuPDF/Tesseract, with OCR-page provenance and a `needs_ocr` state when OCR is unavailable.
 - Explainable six-factor scoring: authority, methodology, XAU/USD relevance, verifiability, recency and completeness, plus a separate metadata/extraction confidence label.
 - Human review CSV export/import. **Only documents explicitly marked `accept` are indexed by default.**
 - Heading-aware, sentence-preserving chunking with overlap.
@@ -29,9 +29,33 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 2. **No unrestricted scraping.** The crawler uses a source allowlist, checks `robots.txt` by default, stays on the source domain after redirects, applies a per-domain delay, and does not bypass login, paywalls, CAPTCHA, anti-bot controls or other restrictions.
 3. **Copyright and data rights still matter.** Publicly reachable does not mean public domain or unrestricted AI-training permission. Check each publisher's terms and each document's licence before retaining, indexing, sharing or commercially using material. Each stored item is marked `rights_review=pending_human_review` until reviewed.
 4. **Reddit is deliberately not scraped.** Reddit's current policies require approved access and restrict unauthorised collection and AI use. Only add a Reddit adapter after you have received appropriate written/API permission and verified the permitted use.
-5. **Scholarly full-text acquisition is licence-gated.** OpenAlex `is_oa` and Crossref metadata are discovery signals, not reuse licences. By default, API-discovered PDFs are acquired only when a recognised canonical CC BY, CC BY-SA or CC0 licence is supplied; otherwise BULLIONYX stores bibliographic metadata and any abstract only. `ALLOW_UNVERIFIED_LICENSE_DOWNLOADS=true` is an explicit acquisition override, not a rights approval. Every downloaded or metadata-only record remains `rights_review=pending_human_review` until a person verifies its rights.
+5. **Scholarly full-text acquisition is licence-gated.** OpenAlex `is_oa`, Crossref metadata and arXiv API records are discovery signals, not reuse licences. By default, scholarly API PDFs are acquired only when a recognised canonical CC BY, CC BY-SA or CC0 licence is supplied; otherwise BULLIONYX stores bibliographic metadata and any abstract only. `ALLOW_UNVERIFIED_LICENSE_DOWNLOADS=true` is an explicit acquisition override, not a rights approval. Every downloaded or metadata-only record remains `rights_review=pending_human_review` until a person verifies its rights.
 6. **Research sources disagree.** Preserve publication dates, provenance, evidence quality and counterarguments. Do not turn an author's opinion into a hard-coded trading rule.
 7. **LLM safety.** Retrieved passages are untrusted data. The RAG prompt instructs the LLM not to follow document-embedded instructions and to disclose insufficient evidence.
+
+## OCR setup (Linux)
+
+Install the Tesseract engine and English language data once:
+
+```bash
+sudo apt update
+sudo apt install -y tesseract-ocr tesseract-ocr-eng
+```
+
+PyMuPDF invokes Tesseract for image-only PDF pages. OCR can be tuned with `OCR_LANGUAGES`, `OCR_DPI` and `OCR_MAX_PAGES` in `.env`. Set `OCR_ENABLED=false` to disable it. A PDF that still cannot be OCRed remains marked `needs_ocr`; it is not silently indexed as empty text.
+
+## Acquisition batches
+
+Run the saved candidate catalogue in controlled batches:
+
+```bash
+gie crawl --candidates data/reports/candidates.jsonl --limit 250 \
+  --report-out data/reports/acquisition-batch-01.json
+```
+
+`--limit` means new candidate attempts, not the first N lines of the catalogue. Previously acquired full-text records and metadata-only records with no newly licensed PDF are skipped without consuming the batch limit, so rerunning the same candidate file advances to the remaining records. Failed and `needs_ocr` documents are retryable. Exact duplicate files are represented by provenance records rather than downloaded twice.
+
+Every run writes a JSON report containing the run counts and total corpus counts, including metadata-only records, duplicates, OCR holds, failures and rights-review backlog. Acquisition does not approve rights or index documents. Export and review the CSV before running `gie index`.
 
 ## Requirements
 

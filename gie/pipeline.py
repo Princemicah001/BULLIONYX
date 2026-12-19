@@ -76,7 +76,9 @@ def export_review_csv(path: Path, limit: int = 10000) -> int:
               "score_band", "score_confidence", "authority_score", "methodology_score", "relevance_score", "verifiability_score",
               "recency_score", "completeness_score", "recommendation", "human_decision", "human_score",
               "human_notes", "status", "file_path", "text_path", "licence_url", "open_access",
-              "document_type", "content_type", "rights_review", "rights_notes", "publisher"]
+              "document_type", "content_type", "rights_review", "rights_notes", "publisher",
+              "source_name", "source_domain", "extraction_type", "extraction_complete",
+              "ocr_page_count", "ocr_pages", "ocr_error", "duplicate_of"]
     with path.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
@@ -99,6 +101,16 @@ def export_review_csv(path: Path, limit: int = 10000) -> int:
                 "rights_review": (row["metadata"] or {}).get("rights_review"),
                 "rights_notes": (row["metadata"] or {}).get("rights_notes"),
                 "publisher": (row["metadata"] or {}).get("publisher"),
+                "source_name": (row["metadata"] or {}).get("source_name"),
+                "source_domain": (row["metadata"] or {}).get("source_domain"),
+                "extraction_type": ((row["metadata"] or {}).get("extraction") or {}).get("method")
+                    or (row["metadata"] or {}).get("extraction_type"),
+                "extraction_complete": ((row["metadata"] or {}).get("extraction") or {}).get("complete"),
+                "ocr_page_count": ((row["metadata"] or {}).get("extraction") or {}).get("ocr_page_count"),
+                "ocr_pages": ",".join(map(str, ((row["metadata"] or {}).get("extraction") or {}).get("ocr_pages") or [])),
+                "ocr_error": ((row["metadata"] or {}).get("extraction") or {}).get("ocr_error")
+                    or (row["metadata"] or {}).get("extraction_error"),
+                "duplicate_of": (row["metadata"] or {}).get("duplicate_of"),
             })
     return len(rows)
 

@@ -14,7 +14,7 @@ from playwright.async_api import async_playwright, Browser
 from .config import get_settings
 from .db import upsert_source, insert_or_update_document, existing_hash, get_document_by_url
 from .discovery import Candidate, SourceRegistry, RobotsCache
-from .extract import extract_pdf, extract_html
+from .extract import extract_pdf, extract_html, OCRUnavailableError
 from .scoring import score_document
 from .utils import canonicalize_url, domain_of, safe_filename, sha256_file, normalize_date_value
 
@@ -62,9 +62,26 @@ def _may_download_scholarly_full_text(
     The explicit override permits acquisition only; it never approves indexing
     or removes the mandatory human rights review.
     """
-    if discovery_method in {"openalex_api", "crossref_api"}:
+    if discovery_method in {"openalex_api", "crossref_api", "arxiv_api"}:
         return _license_is_permissive(license_url) or allow_unverified
     return True
+
+
+def _metadata_record_can_be_reacquired(candidate: Candidate, allow_unverified: bool = False) -> bool:
+    """Return true only when a metadata-only record now has eligible full text."""
+    method = candidate.metadata.get("discovery_method")
+    has_full_text = (
+        bool(candidate.metadata.get("pdf_url"))
+        if method == "openalex_api"
+        else bool(candidate.metadata.get("pdf_link"))
+        if method == "crossref_api"
+        else bool(candidate.url and candidate.url.lower().split("?", 1)[0].endswith(".pdf"))
+        if method == "arxiv_api"
+        else False
+    )
+    return has_full_text and _may_download_scholarly_full_text(
+        method, candidate.licence_url, allow_unverified
+    )
 
 
 class AcquisitionCrawler:
@@ -76,6 +93,12 @@ class AcquisitionCrawler:
         self.processed = 0
         self.failed = 0
         self.skipped = 0
+        self.metadata_only = 0
+        self.duplicates = 0
+        self.needs_ocr = 0
+        self.already_present = 0
+        self._playwright = None
+        self._browser: Browser | None = None
 
     def _source_id(self, candidate: Candidate) -> int | None:
         if candidate.source_domain in self._source_ids:
@@ -102,26 +125,108 @@ class AcquisitionCrawler:
         return source_id
 
     async def run(self, candidates: list[Candidate], limit: int | None = None) -> dict[str, int]:
+        """Acquire candidates sequentially and retain a durable result for each failure."""
         headers = {"User-Agent": self.settings.user_agent}
         timeout = httpx.Timeout(self.settings.request_timeout_seconds)
-        async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True, transport=httpx.AsyncHTTPTransport(retries=3)) as client:
+        async with httpx.AsyncClient(
+            headers=headers,
+            timeout=timeout,
+            follow_redirects=True,
+            transport=httpx.AsyncHTTPTransport(retries=3),
+        ) as client:
             robots = RobotsCache(client, self.settings.user_agent)
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(headless=self.settings.playwright_headless)
+            async with async_playwright() as playwright:
+                self._playwright = playwright
+                self._browser = None
                 try:
-                    count = 0
+                    considered = 0
+                    attempted = 0
                     for candidate in candidates:
-                        if limit is not None and count >= limit:
+                        if limit is not None and attempted >= limit:
                             break
-                        count += 1
+                        considered += 1
+                        already_present_before = self.already_present
                         try:
-                            await self._acquire_one(client, browser, robots, candidate)
+                            await self._acquire_one(client, robots, candidate)
                         except Exception as exc:
                             self.failed += 1
                             log.exception("Failed candidate %s: %s", candidate.url, exc)
-                    return {"processed": self.processed, "failed": self.failed, "skipped": self.skipped, "considered": count}
+                            self._record_candidate_failure(candidate, exc)
+                        if self.already_present == already_present_before:
+                            attempted += 1
+                    return {
+                        "considered": considered,
+                        "attempted": attempted,
+                        "already_present": self.already_present,
+                        "acquired": self.processed,
+                        "processed": self.processed,
+                        "metadata_only": self.metadata_only,
+                        "duplicates": self.duplicates,
+                        "needs_ocr": self.needs_ocr,
+                        "failed": self.failed,
+                        "skipped": self.skipped,
+                    }
                 finally:
-                    await browser.close()
+                    if self._browser is not None:
+                        await self._browser.close()
+                    self._browser = None
+                    self._playwright = None
+
+    async def _ensure_browser(self) -> Browser:
+        """Launch Chromium only when an HTML candidate actually needs rendering."""
+        if self._browser is None:
+            if self._playwright is None:
+                raise RuntimeError("Playwright context is not active")
+            self._browser = await self._playwright.chromium.launch(
+                headless=self.settings.playwright_headless
+            )
+        return self._browser
+
+    def _record_candidate_failure(self, candidate: Candidate, error: Exception) -> None:
+        """Persist transient acquisition failures so they can be retried on the next run."""
+        try:
+            canonical = canonicalize_url(candidate.url)
+            existing = get_document_by_url(canonical)
+            metadata = dict(existing.get("metadata") or {}) if existing else {}
+            metadata.update(candidate.metadata or {})
+            metadata.update({
+                "source_name": candidate.source_name,
+                "source_domain": candidate.source_domain,
+                "source_category": candidate.source_category,
+                "trust_tier": candidate.trust_tier,
+                "rights_review": "pending_human_review",
+                "last_acquisition_error": str(error)[:1500],
+                "last_acquisition_attempt_at": datetime.now(timezone.utc).isoformat(),
+            })
+            record = {
+                "id": str(existing["id"]) if existing else str(uuid.uuid4()),
+                "source_id": self._source_id(candidate),
+                "title": candidate.title or "Acquisition failed",
+                "canonical_url": canonical,
+                "original_url": candidate.url,
+                "author": candidate.author,
+                "published_at": normalize_date_value(candidate.published_at),
+                "content_type": existing.get("content_type") if existing else "unknown",
+                "document_type": candidate.document_type,
+                "file_path": existing.get("file_path") if existing else None,
+                "text_path": existing.get("text_path") if existing else None,
+                "sha256": existing.get("sha256") if existing else None,
+                "extracted_text": existing.get("extracted_text") if existing else None,
+                "abstract": candidate.abstract,
+                "doi": candidate.doi,
+                "licence_url": candidate.licence_url,
+                "open_access": candidate.open_access,
+                "status": "failed",
+                "score_total": existing.get("score_total") if existing else None,
+                "score_band": "failed",
+                "score_json": {"acquisition_error": str(error)[:1500]},
+                "metadata": metadata,
+                "downloaded_at": existing.get("downloaded_at") if existing else None,
+            }
+            insert_or_update_document(record)
+        except Exception:
+            log.exception("Could not persist acquisition failure for %s", candidate.url)
+
 
     async def _polite_wait(self, domain: str) -> None:
         loop = asyncio.get_running_loop()
@@ -220,23 +325,73 @@ class AcquisitionCrawler:
             "metadata": metadata, "downloaded_at": None,
         }
         insert_or_update_document(record)
-        log.info("Stored metadata-only record: %s", c.title[:100])
+        self.metadata_only += 1
+        log.info("Stored metadata-only record: %s", (c.title or "Untitled")[:100])
 
-    async def _acquire_one(self, client: httpx.AsyncClient, browser: Browser, robots: RobotsCache, c: Candidate) -> None:
+    def _store_duplicate_reference(
+        self, candidate: Candidate, source_id: int | None, canonical: str,
+        duplicate: dict[str, Any], sha256: str,
+    ) -> None:
+        """Keep a provenance record for an alternate URL without storing the same bytes twice."""
+        score = score_document({
+            "title": candidate.title, "abstract": candidate.abstract or "",
+            "author": candidate.author, "published_at": candidate.published_at,
+            "doi": candidate.doi, "authority_base": candidate.authority_base,
+            "document_type": candidate.document_type,
+            "source_category": candidate.source_category,
+        }, candidate.abstract or "")
+        metadata = dict(candidate.metadata or {})
+        metadata.update({
+            "source_name": candidate.source_name,
+            "source_domain": candidate.source_domain,
+            "source_category": candidate.source_category,
+            "trust_tier": candidate.trust_tier,
+            "rights_review": "pending_human_review",
+            "duplicate_of": duplicate.get("canonical_url"),
+            "duplicate_document_id": str(duplicate.get("id")),
+            "duplicate_sha256": sha256,
+            "duplicate_type": "exact_content",
+        })
+        insert_or_update_document({
+            "id": str(uuid.uuid4()), "source_id": source_id,
+            "title": candidate.title or "Duplicate document reference",
+            "canonical_url": canonical, "original_url": candidate.url,
+            "author": candidate.author, "published_at": normalize_date_value(candidate.published_at),
+            "content_type": "duplicate_reference", "document_type": candidate.document_type,
+            "file_path": None, "text_path": None, "sha256": None,
+            "extracted_text": None, "abstract": candidate.abstract, "doi": candidate.doi,
+            "licence_url": candidate.licence_url, "open_access": candidate.open_access,
+            "status": "duplicate", "score_total": score["total"], "score_band": score["band"],
+            "score_json": score, "metadata": metadata, "downloaded_at": None,
+        })
+        self.duplicates += 1
+
+    async def _acquire_one(self, client: httpx.AsyncClient, robots: RobotsCache, c: Candidate) -> None:
         url = c.url
         if urlparse(url).scheme not in {"http", "https"}:
             self.skipped += 1
             log.warning("Unsupported URL scheme; only public HTTP(S) URLs are fetched: %s", url)
             return
         domain = domain_of(url)
-        source_id = self._source_id(c)
         canonical = canonicalize_url(url)
-        document_id = str(uuid.uuid4())
         existing_record = get_document_by_url(canonical)
-        if existing_record and existing_record.get("status") in {"scored", "indexed", "needs_ocr", "metadata_only"}:
+        document_id = str(existing_record["id"]) if existing_record else str(uuid.uuid4())
+        # Completed full-text records are idempotently skipped. Metadata-only records
+        # are reconsidered only when a licensed full-text URL has become available.
+        if existing_record and existing_record.get("status") in {"indexed", "duplicate"}:
+            self.already_present += 1
             self.skipped += 1
-            log.info("Already present; resumable skip: %s", canonical)
+            log.info("Already acquired; resumable skip: %s", canonical)
             return
+        if existing_record and existing_record.get("status") == "scored":
+            if existing_record.get("content_type") != "metadata_only" or not _metadata_record_can_be_reacquired(
+                c, self.settings.allow_unverified_license_downloads
+            ):
+                self.already_present += 1
+                self.skipped += 1
+                log.info("Already reviewed as metadata-only or fully acquired; skip: %s", canonical)
+                return
+        source_id = self._source_id(c)
         # DOI/landing-page records without an explicit full-text URL are retained as metadata only.
         if c.metadata.get("discovery_method") == "openalex_api" and not c.metadata.get("pdf_url"):
             self._store_metadata_only(c, source_id, canonical)
@@ -304,28 +459,60 @@ class AcquisitionCrawler:
             "source_category": c.source_category,
             "trust_tier": c.trust_tier,
             "authority_base": c.authority_base,
+            "acquired_at": datetime.now(timezone.utc).isoformat(),
+            "bytes_downloaded": len(raw),
         })
 
-        is_pdf = raw[:5] == b"%PDF-" or "application/pdf" in content_type or final_url.lower().endswith(".pdf")
+        signature = raw.lstrip()[:32].lower()
+        looks_html = (
+            content_type in {"text/html", "application/xhtml+xml"}
+            or signature.startswith(b"<!doctype html")
+            or signature.startswith(b"<html")
+            or signature.startswith(b"<head")
+        )
+        is_pdf = raw.lstrip().startswith(b"%PDF-") or (
+            "application/pdf" in content_type and not looks_html
+        )
+        if not is_pdf and not looks_html:
+            self.skipped += 1
+            log.warning("Unsupported content type %s; expected PDF or HTML: %s", content_type or "unknown", url)
+            return
         domain_dir = self.settings.raw_dir / safe_filename(c.source_domain)
         domain_dir.mkdir(parents=True, exist_ok=True)
         ext = ".pdf" if is_pdf else ".html"
         file_path = domain_dir / f"{safe_filename(title or Path(urlparse(final_url).path).stem)}-{uuid.uuid4().hex[:8]}{ext}"
-        file_path.write_bytes(raw)
+        temporary_path = file_path.with_name(file_path.name + ".part")
+        temporary_path.write_bytes(raw)
+        temporary_path.replace(file_path)
         digest = sha256_file(file_path)
         duplicate = existing_hash(digest)
-        if duplicate:
+        if duplicate and duplicate.get("canonical_url") != canonical:
             file_path.unlink(missing_ok=True)
+            self._store_duplicate_reference(c, source_id, canonical, duplicate, digest)
             self.skipped += 1
             log.info("Exact duplicate content: %s matches %s", url, duplicate["canonical_url"])
             return
+        if duplicate and duplicate.get("canonical_url") == canonical:
+            # This is the same previously failed/needs_ocr record being retried, not a second document.
+            previous_file = Path(existing_record["file_path"]) if existing_record and existing_record.get("file_path") else None
+            if previous_file and previous_file != file_path:
+                previous_file.unlink(missing_ok=True)
 
         if is_pdf:
             try:
                 text, pdf_meta = extract_pdf(file_path)
             except Exception as exc:
-                failure_status = "needs_ocr" if "scanned" in str(exc).lower() or "selectable text" in str(exc).lower() else "failed"
+                failure_status = (
+                    "needs_ocr"
+                    if isinstance(exc, OCRUnavailableError)
+                    or "scanned" in str(exc).lower()
+                    or "selectable" in str(exc).lower()
+                    or "ocr" in str(exc).lower()
+                    else "failed"
+                )
                 metadata["extraction_error"] = str(exc)
+                metadata["extraction"] = getattr(exc, "extraction_metadata", {})
+                metadata["acquisition_stage"] = "pdf_extraction"
                 failure_doc = {
                     "id": document_id, "source_id": source_id, "title": title or Path(final_url).stem or "Unextractable PDF",
                     "canonical_url": canonical, "original_url": url, "author": author,
@@ -337,18 +524,25 @@ class AcquisitionCrawler:
                     "score_json": {"error": str(exc)}, "metadata": metadata, "downloaded_at": datetime.now(timezone.utc),
                 }
                 insert_or_update_document(failure_doc)
-                self.failed += 1
+                if failure_status == "needs_ocr":
+                    self.needs_ocr += 1
+                else:
+                    self.failed += 1
                 log.warning("Stored %s record for %s: %s", failure_status, url, exc)
                 return
             title = title or str(pdf_meta.get("title") or file_path.stem)
             author = author or pdf_meta.get("author")
-            metadata["pdf_metadata"] = {k: v for k, v in pdf_meta.items() if v}
+            metadata["pdf_metadata"] = {
+                k: v for k, v in pdf_meta.items() if v and k != "_extraction"
+            }
+            metadata["extraction"] = pdf_meta.get("_extraction", {})
             content_type = "application/pdf"
-            metadata["extraction_type"] = "pymupdf"
+            metadata["extraction_type"] = metadata["extraction"].get("method", "pymupdf")
         else:
             html = raw.decode(response.encoding or "utf-8", errors="replace")
             # Render only the candidate URL in a browser; no click automation or access-control bypass.
             if len(re.sub(r"<[^>]+>", "", html)) < 500 or "javascript" in html[:3000].lower():
+                browser = await self._ensure_browser()
                 page = await browser.new_page(user_agent=self.settings.user_agent)
                 try:
                     await page.goto(final_url, wait_until="domcontentloaded", timeout=self.settings.request_timeout_seconds * 1000)

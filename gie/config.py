@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     playwright_headless: bool = True
     respect_robots_txt: bool = True
     allow_unverified_license_downloads: bool = False
+    ocr_enabled: bool = True
+    ocr_languages: str = "eng"
+    ocr_dpi: int = 200
+    ocr_max_pages: int = 500
+    ocr_min_page_chars: int = 30
     openalex_api_key: str = ""
     openalex_mailto: str = ""
     crossref_mailto: str = ""

@@ -3,11 +3,13 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from gie.discovery import Candidate
 from gie.crawler import (
     AcquisitionCrawler,
     DownloadTooLarge,
     _license_is_permissive,
     _may_download_scholarly_full_text,
+    _metadata_record_can_be_reacquired,
 )
 
 
@@ -88,21 +90,108 @@ def test_noncanonical_or_restrictive_licence_urls_are_not_accepted(url):
     assert not _license_is_permissive(url)
 
 
-@pytest.mark.parametrize("method", ["openalex_api", "crossref_api"])
+@pytest.mark.parametrize("method", ["openalex_api", "crossref_api", "arxiv_api"])
 def test_scholarly_api_download_requires_a_verified_reuse_licence_by_default(method):
     assert not _may_download_scholarly_full_text(method, None)
     assert not _may_download_scholarly_full_text(method, "https://creativecommons.org/licenses/by-nc/4.0/")
 
 
-@pytest.mark.parametrize("method", ["openalex_api", "crossref_api"])
+@pytest.mark.parametrize("method", ["openalex_api", "crossref_api", "arxiv_api"])
 def test_scholarly_api_download_accepts_canonical_permissive_licence(method):
     assert _may_download_scholarly_full_text(method, "https://creativecommons.org/licenses/by/4.0/")
 
 
-@pytest.mark.parametrize("method", ["openalex_api", "crossref_api"])
+@pytest.mark.parametrize("method", ["openalex_api", "crossref_api", "arxiv_api"])
 def test_explicit_override_allows_download_but_does_not_change_rights_review(method):
     assert _may_download_scholarly_full_text(method, None, allow_unverified=True)
 
 
 def test_non_api_sources_keep_their_source_registry_access_policy():
     assert _may_download_scholarly_full_text("seed_or_sitemap", None)
+
+
+def test_duplicate_reference_retains_provenance_without_reusing_file_hash(monkeypatch):
+    captured = []
+    monkeypatch.setattr("gie.crawler.insert_or_update_document", lambda row: captured.append(row))
+    crawler = object.__new__(AcquisitionCrawler)
+    crawler.duplicates = 0
+    candidate = Candidate(
+        url="https://second.example/paper.pdf",
+        title="Same paper from another repository",
+        source_name="Second Repository",
+        source_domain="second.example",
+        source_category="repository",
+        abstract="A short research abstract.",
+        doi="10.1000/duplicate",
+    )
+
+    crawler._store_duplicate_reference(
+        candidate,
+        12,
+        "https://second.example/paper.pdf",
+        {"id": "original-doc", "canonical_url": "https://first.example/paper.pdf"},
+        "a" * 64,
+    )
+
+    assert crawler.duplicates == 1
+    assert len(captured) == 1
+    assert captured[0]["status"] == "duplicate"
+    assert captured[0]["sha256"] is None
+    assert captured[0]["metadata"]["duplicate_of"] == "https://first.example/paper.pdf"
+    assert captured[0]["metadata"]["rights_review"] == "pending_human_review"
+
+
+def test_acquisition_failure_is_saved_as_retryable_document(monkeypatch):
+    captured = []
+    monkeypatch.setattr("gie.crawler.get_document_by_url", lambda url: None)
+    monkeypatch.setattr("gie.crawler.insert_or_update_document", lambda row: captured.append(row))
+    crawler = object.__new__(AcquisitionCrawler)
+    crawler._source_id = lambda candidate: 7
+    candidate = Candidate(
+        url="https://research.example/gold-paper",
+        title="Gold and interest rates",
+        source_name="Research Institute",
+        source_domain="research.example",
+        source_category="research_report",
+    )
+
+    crawler._record_candidate_failure(candidate, RuntimeError("temporary network failure"))
+
+    assert len(captured) == 1
+    assert captured[0]["status"] == "failed"
+    assert captured[0]["source_id"] == 7
+    assert captured[0]["metadata"]["rights_review"] == "pending_human_review"
+    assert "temporary network failure" in captured[0]["metadata"]["last_acquisition_error"]
+
+
+def test_metadata_only_openalex_record_becomes_reacquirable_when_licence_is_verified():
+    candidate = Candidate(
+        url="https://repository.example/gold-paper.pdf",
+        licence_url="https://creativecommons.org/licenses/by/4.0/",
+        metadata={
+            "discovery_method": "openalex_api",
+            "pdf_url": "https://repository.example/gold-paper.pdf",
+        },
+    )
+    assert _metadata_record_can_be_reacquired(candidate)
+
+
+def test_metadata_only_openalex_record_is_not_reacquired_without_reuse_licence():
+    candidate = Candidate(
+        url="https://repository.example/gold-paper.pdf",
+        metadata={
+            "discovery_method": "openalex_api",
+            "pdf_url": "https://repository.example/gold-paper.pdf",
+        },
+    )
+    assert not _metadata_record_can_be_reacquired(candidate)
+    assert _metadata_record_can_be_reacquired(candidate, allow_unverified=True)
+
+
+def test_metadata_only_scholarly_record_without_full_text_link_is_not_reacquired():
+    candidate = Candidate(
+        url="https://doi.org/10.1000/example",
+        licence_url="https://creativecommons.org/licenses/by/4.0/",
+        metadata={"discovery_method": "crossref_api"},
+    )
+    assert not _metadata_record_can_be_reacquired(candidate)

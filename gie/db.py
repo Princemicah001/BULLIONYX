@@ -382,6 +382,12 @@ def stats() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_review,
                 (SELECT COUNT(*) FROM documents WHERE status IN ('error','failed')) AS errors,
                 (SELECT COUNT(*) FROM documents WHERE status='needs_ocr') AS needs_ocr,
+                (SELECT COUNT(*) FROM documents WHERE status='failed') AS failed,
+                (SELECT COUNT(*) FROM documents WHERE status='duplicate') AS duplicates,
+                (SELECT COUNT(*) FROM documents WHERE content_type='metadata_only') AS metadata_only,
+                (SELECT COUNT(*) FROM documents WHERE
+                    COALESCE(metadata->>'rights_review','pending_human_review') NOT IN
+                    ('approved_internal_indexing','public_domain','open_license_verified','permission_granted','blocked')) AS rights_pending,
                 (SELECT COUNT(*) FROM documents WHERE human_decision='accept') AS human_accepted,
                 (SELECT COUNT(*) FROM documents WHERE metadata->>'rights_review' IN
                     ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')) AS rights_cleared,

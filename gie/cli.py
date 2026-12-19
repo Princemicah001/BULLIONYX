@@ -4,6 +4,7 @@ import asyncio
 import csv
 import json
 import logging
+from datetime import datetime, timezone
 from dataclasses import asdict
 from pathlib import Path
 
@@ -88,7 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("crawl", help="Acquire and extract a saved candidates JSONL file")
     p.add_argument("--sources", type=Path, default=DEFAULT_SOURCE_CONFIG)
     p.add_argument("--candidates", type=Path, default=Path("data/reports/candidates.jsonl"))
-    p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--limit", type=int, default=None, help="Maximum new candidate attempts; already-acquired records do not consume the limit")
+    p.add_argument("--report-out", type=Path, default=Path("data/reports/last_acquisition_report.json"))
 
     p = sub.add_parser("import-candidates", help="Import manually curated URLs from CSV into candidate JSONL")
     p.add_argument("csv_file", type=Path)
@@ -155,8 +157,32 @@ def main() -> None:
     elif args.command == "crawl":
         init_db()
         candidates = _load_candidates(args.candidates)
-        result = asyncio.run(AcquisitionCrawler(args.sources).run(candidates, args.limit or settings.max_documents_per_run))
-        print(json.dumps(result, indent=2))
+        result = asyncio.run(
+            AcquisitionCrawler(args.sources).run(
+                candidates, args.limit or settings.max_documents_per_run
+            )
+        )
+        acquisition_report = {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "candidate_file": str(args.candidates),
+            "candidate_count": len(candidates),
+            "run": result,
+            "corpus": stats(),
+            "rights_policy": (
+                "All acquired and metadata-only records remain pending human rights review. "
+                "Open-access status is not treated as a reuse licence."
+            ),
+            "next_step": (
+                "Review the acquisition report and export-review CSV. Do not index until "
+                "both human_decision=accept and rights_review is approved."
+            ),
+        }
+        json_dump(args.report_out, acquisition_report)
+        print(json.dumps({
+            "run": result,
+            "report": str(args.report_out),
+            "corpus": acquisition_report["corpus"],
+        }, indent=2, default=str))
 
     elif args.command == "import-candidates":
         candidates = _import_candidate_csv(args.csv_file)
