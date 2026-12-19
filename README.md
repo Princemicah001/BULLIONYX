@@ -1,4 +1,4 @@
-# Gold Intelligence Engine — Stage 1
+# BULLIONYX — Gold Intelligence & Quantitative Research Engine
 
 **Research acquisition, source scoring, document curation, chunking, embeddings and a searchable RAG foundation for XAU/USD research.**
 
@@ -29,7 +29,7 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 2. **No unrestricted scraping.** The crawler uses a source allowlist, checks `robots.txt` by default, stays on the source domain after redirects, applies a per-domain delay, and does not bypass login, paywalls, CAPTCHA, anti-bot controls or other restrictions.
 3. **Copyright and data rights still matter.** Publicly reachable does not mean public domain or unrestricted AI-training permission. Check each publisher's terms and each document's licence before retaining, indexing, sharing or commercially using material. Each stored item is marked `rights_review=pending_human_review` until reviewed.
 4. **Reddit is deliberately not scraped.** Reddit's current policies require approved access and restrict unauthorised collection and AI use. Only add a Reddit adapter after you have received appropriate written/API permission and verified the permitted use.
-5. **Crossref full text is metadata-only unless a recognised permissive licence is present.** OpenAlex `is_oa` is recorded as a discovery signal; it is not treated as a blanket reuse licence.
+5. **Scholarly full-text acquisition is licence-gated.** OpenAlex `is_oa` and Crossref metadata are discovery signals, not reuse licences. By default, API-discovered PDFs are acquired only when a recognised canonical CC BY, CC BY-SA or CC0 licence is supplied; otherwise BULLIONYX stores bibliographic metadata and any abstract only. `ALLOW_UNVERIFIED_LICENSE_DOWNLOADS=true` is an explicit acquisition override, not a rights approval. Every downloaded or metadata-only record remains `rights_review=pending_human_review` until a person verifies its rights.
 6. **Research sources disagree.** Preserve publication dates, provenance, evidence quality and counterarguments. Do not turn an author's opinion into a hard-coded trading rule.
 7. **LLM safety.** Retrieved passages are untrusted data. The RAG prompt instructs the LLM not to follow document-embedded instructions and to disclose insufficient evidence.
 

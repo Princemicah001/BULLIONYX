@@ -42,14 +42,29 @@ def _license_is_permissive(license_url: str | None) -> bool:
 
     path = parsed.path.rstrip("/")
     allowed_path = re.fullmatch(
-        r"/licenses/(?:by|by-sa)/(?:1\\.0|2\\.0|2\\.5|3\\.0|4\\.0)(?:/legalcode)?",
+        r"/licenses/(?:by|by-sa)/(?:1\.0|2\.0|2\.5|3\.0|4\.0)(?:/legalcode)?",
         path,
     )
     cc0_path = re.fullmatch(
-        r"/publicdomain/zero/1\\.0(?:/legalcode)?|/licenses/zero/1\\.0(?:/legalcode)?",
+        r"/publicdomain/zero/1\.0(?:/legalcode)?|/licenses/zero/1\.0(?:/legalcode)?",
         path,
     )
     return bool(allowed_path or cc0_path)
+
+
+def _may_download_scholarly_full_text(
+    discovery_method: str | None,
+    license_url: str | None,
+    allow_unverified: bool = False,
+) -> bool:
+    """Require a recognised reuse licence for API-discovered scholarly full text.
+
+    The explicit override permits acquisition only; it never approves indexing
+    or removes the mandatory human rights review.
+    """
+    if discovery_method in {"openalex_api", "crossref_api"}:
+        return _license_is_permissive(license_url) or allow_unverified
+    return True
 
 
 class AcquisitionCrawler:
@@ -231,10 +246,18 @@ class AcquisitionCrawler:
             self._store_metadata_only(c, source_id, canonical)
             self.skipped += 1
             return
-        # Crossref full text is downloaded only when a recognisable permissive licence is supplied.
-        if c.metadata.get("discovery_method") == "crossref_api" and not _license_is_permissive(c.licence_url):
+        # API-discovered scholarly full text requires a recognisable reuse licence by default.
+        # Open-access status alone is not a licence. The override permits acquisition only;
+        # every document still remains pending human rights review before indexing.
+        discovery_method = c.metadata.get("discovery_method")
+        if not _may_download_scholarly_full_text(
+            discovery_method,
+            c.licence_url,
+            self.settings.allow_unverified_license_downloads,
+        ):
             self._store_metadata_only(c, source_id, canonical)
             self.skipped += 1
+            log.info("No verified permissive licence; retaining metadata only: %s", canonical)
             return
         # Seed discovery and API metadata are persisted only from publicly accessible URLs.
         if self.settings.respect_robots_txt and urlparse(url).scheme in {"http", "https"}:

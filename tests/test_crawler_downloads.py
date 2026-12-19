@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from gie.crawler import AcquisitionCrawler, DownloadTooLarge, _license_is_permissive
+from gie.crawler import (AcquisitionCrawler, DownloadTooLarge, _license_is_permissive,\n                         _may_download_scholarly_full_text)
 
 
 class _ChunkedStream(httpx.AsyncByteStream):
@@ -81,3 +81,23 @@ def test_canonical_permissive_creative_commons_urls_are_recognised(url):
 ])
 def test_noncanonical_or_restrictive_licence_urls_are_not_accepted(url):
     assert not _license_is_permissive(url)
+
+
+@pytest.mark.parametrize("method", ["openalex_api", "crossref_api"])
+def test_scholarly_api_download_requires_a_verified_reuse_licence_by_default(method):
+    assert not _may_download_scholarly_full_text(method, None)
+    assert not _may_download_scholarly_full_text(method, "https://creativecommons.org/licenses/by-nc/4.0/")
+
+
+@pytest.mark.parametrize("method", ["openalex_api", "crossref_api"])
+def test_scholarly_api_download_accepts_canonical_permissive_licence(method):
+    assert _may_download_scholarly_full_text(method, "https://creativecommons.org/licenses/by/4.0/")
+
+
+@pytest.mark.parametrize("method", ["openalex_api", "crossref_api"])
+def test_explicit_override_allows_download_but_does_not_change_rights_review(method):
+    assert _may_download_scholarly_full_text(method, None, allow_unverified=True)
+
+
+def test_non_api_sources_keep_their_source_registry_access_policy():
+    assert _may_download_scholarly_full_text("seed_or_sitemap", None)
