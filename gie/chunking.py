@@ -133,13 +133,13 @@ def semantic_chunks(text: str, max_tokens: int = 420, overlap_tokens: int = 65) 
                         break
                     overlap.insert(0, previous)
                     overlap_size += added_size
+
+                # Do not emit an overlap-only chunk when the next sentence will not fit.
+                if overlap and overlap_size + 1 + sentence_chars > max_chars:
+                    overlap = []
+                    overlap_size = 0
                 current = overlap
                 current_chars = overlap_size
-
-            if current and current_chars + 1 + sentence_chars > max_chars:
-                # This can only happen when overlap plus the next piece is too large.
-                current = []
-                current_chars = 0
 
             current.append(sentence)
             current_chars += sentence_chars + (1 if len(current) > 1 else 0)
