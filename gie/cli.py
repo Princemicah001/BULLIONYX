@@ -89,7 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("crawl", help="Acquire and extract a saved candidates JSONL file")
     p.add_argument("--sources", type=Path, default=DEFAULT_SOURCE_CONFIG)
     p.add_argument("--candidates", type=Path, default=Path("data/reports/candidates.jsonl"))
-    p.add_argument("--limit", type=int, default=None, help="Maximum new candidate attempts; already-acquired records do not consume the limit")
+    p.add_argument("--limit", type=int, default=None, help="Maximum queued jobs to attempt in this run")
     p.add_argument("--report-out", type=Path, default=Path("data/reports/last_acquisition_report.json"))
 
     p = sub.add_parser("harvest", help="Discover and continuously acquire PDFs into the persistent queue")
@@ -227,7 +227,9 @@ def main() -> None:
                     "target_pdfs": args.target_pdfs,
                     "queue": qstats,
                 }, default=str), flush=True)
-                if batch.get("attempted", 0) == 0 or qstats.get("pending", 0) == 0:
+                if batch.get("attempted", 0) == 0 or (
+                    qstats.get("pending", 0) == 0 and qstats.get("retry_due", 0) == 0
+                ):
                     break
             final_corpus = stats()
             from .acquisition_queue import queue_stats

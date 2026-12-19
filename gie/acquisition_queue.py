@@ -60,7 +60,7 @@ def claim_jobs(limit: int, lease_minutes: int = 45) -> list[dict[str, Any]]:
                    lock_token=%s, updated_at=NOW()
                FROM picked
                WHERE q.id=picked.id
-               RETURNING q.id, q.canonical_url, q.candidate, q.attempts, q.max_attempts""",
+               RETURNING q.id, q.canonical_url, q.candidate, q.attempts, q.max_attempts, q.lock_token""",
             (lease_minutes, limit, token),
         ).fetchall()
     return list(rows)
@@ -73,6 +73,7 @@ def finish_job(
     error: str | None = None,
     retryable: bool = False,
     status_code: int | None = None,
+    lock_token: str | None = None,
 ) -> str:
     """Complete a job or place a transient failure into exponential-backoff retry."""
     if error:
@@ -92,11 +93,11 @@ def finish_job(
                          )
                          ELSE available_at END,
                        locked_at=NULL, lock_token=NULL, updated_at=NOW()
-                   WHERE id=%s
+                   WHERE id=%s AND status='processing' AND lock_token=%s
                    RETURNING status""",
                 (
                     retryable, "acquisition_error", error[:2000], status_code,
-                    retryable, RETRY_MAX_SECONDS, RETRY_BASE_SECONDS, job_id,
+                    retryable, RETRY_MAX_SECONDS, RETRY_BASE_SECONDS, job_id, lock_token,
                 ),
             ).fetchone()
             return str(row["status"]) if row else "missing"
@@ -115,8 +116,8 @@ def finish_job(
             """UPDATE acquisition_queue
                SET status=%s, outcome=%s, last_error=NULL, last_status_code=%s,
                    locked_at=NULL, lock_token=NULL, updated_at=NOW()
-               WHERE id=%s RETURNING status""",
-            (status, outcome, status_code, job_id),
+               WHERE id=%s AND status='processing' AND lock_token=%s RETURNING status""",
+            (status, outcome, status_code, job_id, lock_token),
         ).fetchone()
         return str(row["status"]) if row else "missing"
 

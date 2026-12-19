@@ -130,6 +130,14 @@ class AcquisitionCrawler:
 
     async def run(self, candidates: list[Candidate], limit: int | None = None) -> dict[str, Any]:
         """Enqueue candidates and process a durable, resumable batch from PostgreSQL."""
+        self.processed = 0
+        self.failed = 0
+        self.skipped = 0
+        self.metadata_only = 0
+        self.duplicates = 0
+        self.needs_ocr = 0
+        self.already_present = 0
+        self.discovered_pdf_links = 0
         newly_enqueued = enqueue_candidates(candidates)
         batch_limit = max(1, int(limit or self.settings.max_documents_per_run))
         jobs = claim_jobs(batch_limit)
@@ -167,16 +175,19 @@ class AcquisitionCrawler:
                             finish_job(
                                 int(job["id"]), error=str(error),
                                 retryable=True, status_code=status_code,
+                                lock_token=job["lock_token"],
                             )
                         elif error:
                             finish_job(
                                 int(job["id"]), error=str(error),
                                 retryable=False, status_code=status_code,
+                                lock_token=job["lock_token"],
                             )
                         else:
                             finish_job(
                                 int(job["id"]), outcome=outcome,
                                 status_code=status_code,
+                                lock_token=job["lock_token"],
                             )
                 finally:
                     if self._browser is not None:
@@ -682,26 +693,14 @@ class AcquisitionCrawler:
             "resumable_download": True,
         })
 
-        signature = raw.lstrip()[:32].lower()
-        looks_html = (
-            content_type in {"text/html", "application/xhtml+xml"}
-            or signature.startswith(b"<!doctype html")
-            or signature.startswith(b"<html")
-            or signature.startswith(b"<head")
-        )
-        is_pdf = raw.lstrip().startswith(b"%PDF-") or (
-            "application/pdf" in content_type and not looks_html
-        )
-        if not is_pdf and not looks_html:
-            self.skipped += 1
-            log.warning("Unsupported content type %s; expected PDF or HTML: %s", content_type or "unknown", url)
-            return
+        if is_pdf:
+            content_type = "application/pdf"
         ext = ".pdf" if is_pdf else ".html"
         file_path = domain_dir / f"{safe_filename(title or Path(urlparse(final_url).path).stem)}-{uuid.uuid4().hex[:8]}{ext}"
         digest = sha256_file(temporary_path)
         duplicate = existing_hash(digest)
         if duplicate and duplicate.get("canonical_url") != canonical:
-            file_path.unlink(missing_ok=True)
+            temporary_path.unlink(missing_ok=True)
             self._store_duplicate_reference(c, source_id, canonical, duplicate, digest)
             self.skipped += 1
             log.info("Exact duplicate content: %s matches %s", url, duplicate["canonical_url"])
@@ -760,18 +759,22 @@ class AcquisitionCrawler:
                 browser = await self._ensure_browser()
                 page = await browser.new_page(user_agent=self.settings.user_agent)
                 try:
-                    await page.goto(final_url, wait_until="domcontentloaded", timeout=self.settings.request_timeout_seconds * 1000)
-                    rendered_domain = domain_of(page.url)
-                    rendered_allowed = rendered_domain == final_domain or rendered_domain.endswith("." + final_domain)
-                    if c.metadata.get("discovered_by") == "OpenAlex":
-                        rendered_allowed = rendered_allowed or rendered_domain == "openalex.org" or rendered_domain.endswith(".openalex.org")
-                    if not rendered_allowed:
-                        raise ValueError(f"Playwright redirected to an unapproved domain: {page.url}")
-                    await page.wait_for_timeout(700)
-                    html = await page.content()
+                    try:
+                        await page.goto(final_url, wait_until="domcontentloaded", timeout=self.settings.request_timeout_seconds * 1000)
+                        rendered_domain = domain_of(page.url)
+                        rendered_allowed = rendered_domain == final_domain or rendered_domain.endswith("." + final_domain)
+                        if c.metadata.get("discovered_by") == "OpenAlex":
+                            rendered_allowed = rendered_allowed or rendered_domain == "openalex.org" or rendered_domain.endswith(".openalex.org")
+                        if not rendered_allowed:
+                            raise ValueError(f"Playwright redirected to an unapproved domain: {page.url}")
+                        await page.wait_for_timeout(700)
+                        html = await page.content()
+                        metadata["rendered_with_playwright"] = True
+                    except Exception as render_error:
+                        metadata["playwright_render_error"] = str(render_error)[:1000]
+                        log.warning("Browser rendering failed for %s; retaining original HTML: %s", final_url, render_error)
                 finally:
                     await page.close()
-                metadata["rendered_with_playwright"] = True
             linked_candidates = self._linked_pdf_candidates(html, final_url, c)
             if linked_candidates:
                 self.discovered_pdf_links += enqueue_candidates(linked_candidates)
