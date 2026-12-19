@@ -6,6 +6,18 @@ import pytest
 from gie.crawler import AcquisitionCrawler, DownloadTooLarge
 
 
+class _ChunkedStream(httpx.AsyncByteStream):
+    def __init__(self, chunks: list[bytes]):
+        self.chunks = chunks
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+
+    async def aclose(self):
+        return None
+
+
 def _crawler(max_download_mb: int = 1) -> AcquisitionCrawler:
     crawler = object.__new__(AcquisitionCrawler)
     crawler.settings = SimpleNamespace(max_download_mb=max_download_mb)
@@ -40,7 +52,10 @@ async def test_download_rejects_oversized_content_length_before_reading_body():
 @pytest.mark.asyncio
 async def test_download_rejects_oversized_stream_without_content_length():
     payload = b"x" * (1024 * 1024 + 1)
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=payload))
+    chunks = [payload[:400_000], payload[400_000:800_000], payload[800_000:]]
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, stream=_ChunkedStream(chunks))
+    )
     async with httpx.AsyncClient(transport=transport) as client:
         with pytest.raises(DownloadTooLarge, match="Stream exceeded"):
             await _crawler()._get_with_retries(client, "https://example.org/no-length.pdf")

@@ -126,13 +126,13 @@ class AcquisitionCrawler:
                         content_length = response.headers.get("content-length")
                         if content_length:
                             try:
-                                if int(content_length) > max_bytes:
-                                    raise DownloadTooLarge(
-                                        f"Content-Length exceeds configured limit ({max_bytes} bytes)"
-                                    )
-                            except ValueError as exc:
-                                if isinstance(exc, DownloadTooLarge):
-                                    raise
+                                declared_bytes = int(content_length)
+                            except ValueError:
+                                declared_bytes = None
+                            if declared_bytes is not None and declared_bytes > max_bytes:
+                                raise DownloadTooLarge(
+                                    f"Content-Length exceeds configured limit ({max_bytes} bytes)"
+                                )
 
                         body: list[bytes] = []
                         total_bytes = 0
