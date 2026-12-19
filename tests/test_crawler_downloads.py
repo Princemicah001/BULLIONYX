@@ -262,3 +262,41 @@ def test_linked_pdf_discovery_only_queues_same_source_pdf_links():
     assert len(links) == 1
     assert links[0].url == "https://research.example/files/gold-study.pdf"
     assert links[0].metadata["discovery_method"] == "linked_pdf"
+
+
+
+def test_sensitive_query_parameters_are_removed_from_persisted_download_urls():
+    from gie.crawler import _safe_metadata_url
+
+    raw = "https://content.openalex.org/works/W123.pdf?api_key=secret&token=other#part"
+    assert _safe_metadata_url(raw) == "https://content.openalex.org/works/W123.pdf"
+
+
+def test_openalex_signed_redirect_is_trusted_only_when_handed_off_by_openalex():
+    from gie.crawler import _trusted_openalex_handoff
+
+    original = httpx.Response(
+        302,
+        headers={"location": "https://storage.example/file.pdf?signature=secret"},
+        request=httpx.Request("GET", "https://content.openalex.org/works/W123.pdf"),
+    )
+    final = httpx.Response(
+        200,
+        request=httpx.Request("GET", "https://storage.example/file.pdf?signature=secret"),
+        history=[original],
+    )
+    assert _trusted_openalex_handoff(final)
+
+
+def test_external_download_redirect_without_openalex_handoff_is_not_trusted():
+    from gie.crawler import _trusted_openalex_handoff
+
+    response = httpx.Response(
+        200,
+        request=httpx.Request("GET", "https://storage.example/file.pdf"),
+        history=[httpx.Response(
+            302,
+            request=httpx.Request("GET", "https://publisher.example/paper.pdf"),
+        )],
+    )
+    assert not _trusted_openalex_handoff(response)

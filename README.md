@@ -53,7 +53,7 @@ The acquisition queue is stored in PostgreSQL. Candidate URLs are persisted once
 Run the continuous harvest command:
 
 ```bash
-gie harvest --target-pdfs 3000 --per-source-limit 150 --batch-size 250
+gie harvest --target-pdfs 3000 --per-source-limit 500 --batch-size 250
 ```
 
 The command performs one discovery pass, persists the results, and processes queued work in batches until the target is met or no immediately runnable jobs remain. Candidate pages can contribute up to 25 same-source PDF links each. Run it again to discover additional pages and resume queued work. Jobs waiting for retry backoff or marked as permanently failed remain visible:
@@ -122,10 +122,11 @@ The setup script copies `.env.example` to `.env`. Review it before running:
 
 - `DATABASE_URL`: local pgvector database connection.
 - `USER_AGENT`: use an identifiable user agent and a real contact email.
-- `PER_DOMAIN_DELAY_SECONDS`: default 2 seconds; increase where publisher terms or server load require it.
+- `PER_DOMAIN_DELAY_SECONDS`: default 2 seconds between request starts for the same host.
+- `ACQUISITION_CONCURRENCY`: default 4 simultaneous jobs across different hosts; keep it conservative and respect source-specific terms.
 - `RESPECT_ROBOTS_TXT=true`: keep enabled.
 - `MAX_DOWNLOAD_MB`: maximum response size.
-- `OPENALEX_API_KEY`: configure an OpenAlex API key for the cached full-text PDF endpoint. When available, BULLIONYX uses OpenAlex's `content_urls.pdf` for eligible, licensed works; the key is added only to the download request and is not stored in candidate URLs or document metadata.
+- `OPENALEX_API_KEY`: configure an OpenAlex API key for the cached full-text PDF endpoint. When available, BULLIONYX uses OpenAlex's `content_urls.pdf` for eligible, licensed works; the key is added only to the download request and is not stored in candidate URLs or document metadata. OpenAlex currently meters content-API PDF downloads at USD 0.01 per file; its published free API allowance is USD 1/day. A 3,000-file content-API run would represent approximately USD 30 in usage before free allowance and other API calls. Check your OpenAlex usage/budget before enabling this route at scale.
 - `OPENALEX_MAILTO`: contact address for the OpenAlex polite pool.
 - `CROSSREF_MAILTO`: optional polite-pool contact email.
 - `EMBEDDING_MODEL`: local embedding model. Default output dimension is 384.

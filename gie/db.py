@@ -396,7 +396,8 @@ def stats() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents) AS documents,
                 (SELECT COUNT(DISTINCT sha256) FROM documents
                     WHERE content_type='application/pdf' AND file_path IS NOT NULL
-                      AND sha256 IS NOT NULL AND status <> 'duplicate') AS pdfs_acquired,
+                      AND sha256 IS NOT NULL AND status <> 'duplicate'
+                      AND COALESCE(metadata->>'pdf_validation','legacy_unverified') <> 'failed') AS pdfs_acquired,
                 (SELECT COUNT(*) FROM documents WHERE status IN ('downloaded','extracted','scored','indexed')) AS processed,
                 (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
                 (SELECT COUNT(*) FROM chunks) AS chunks,

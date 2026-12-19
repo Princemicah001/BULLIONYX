@@ -28,6 +28,29 @@ class DownloadTooLarge(ValueError):
     """Raised when a response exceeds the configured download byte limit."""
 
 
+def _safe_metadata_url(url: str) -> str:
+    """Remove query strings and fragments before persisting resolved download URLs."""
+    parsed = urlsplit(url)
+    return parsed._replace(query="", fragment="").geturl()
+
+
+def _trusted_openalex_handoff(response: httpx.Response) -> bool:
+    """Check that an external signed storage URL was handed off by OpenAlex itself."""
+    history = response.history
+    if not history:
+        return False
+    first = history[0]
+    final = urlsplit(str(response.url))
+    return (
+        domain_of(str(first.url)) == "content.openalex.org"
+        and first.status_code in {301, 302, 303, 307, 308}
+        and final.scheme.lower() == "https"
+        and not final.username
+        and not final.password
+    )
+
+
+
 def _license_is_permissive(license_url: str | None) -> bool:
     """Recognise only canonical CC BY, BY-SA and CC0 licence URLs.
 
@@ -92,6 +115,8 @@ class AcquisitionCrawler:
         self.settings = get_settings()
         self.registry = SourceRegistry(source_config)
         self._last_request: dict[str, float] = {}
+        self._domain_locks: dict[str, asyncio.Lock] = {}
+        self._browser_lock = asyncio.Lock()
         self._source_ids: dict[str, int] = {}
         self.processed = 0
         self.failed = 0
@@ -155,40 +180,46 @@ class AcquisitionCrawler:
                 self._playwright = playwright
                 self._browser = None
                 try:
-                    for job in jobs:
-                        candidate_data = job["candidate"]
-                        allowed = set(Candidate.__dataclass_fields__)
-                        candidate = Candidate(**{
-                            key: value for key, value in candidate_data.items() if key in allowed
-                        })
-                        error: Exception | None = None
-                        try:
-                            await self._acquire_one(client, robots, candidate)
-                        except Exception as exc:
-                            error = exc
-                            self.failed += 1
-                            log.error("Failed candidate %s: %s", candidate.url, self._safe_error_message(exc))
-                            self._record_candidate_failure(candidate, exc)
+                    semaphore = asyncio.Semaphore(max(1, int(self.settings.acquisition_concurrency)))
 
-                        outcome, retryable, status_code = self._queue_result(candidate, error)
-                        if error and retryable:
-                            finish_job(
-                                int(job["id"]), error=self._safe_error_message(error),
-                                retryable=True, status_code=status_code,
-                                lock_token=job["lock_token"],
-                            )
-                        elif error:
-                            finish_job(
-                                int(job["id"]), error=str(error),
-                                retryable=False, status_code=status_code,
-                                lock_token=job["lock_token"],
-                            )
-                        else:
-                            finish_job(
-                                int(job["id"]), outcome=outcome,
-                                status_code=status_code,
-                                lock_token=job["lock_token"],
-                            )
+                    async def process_job(job: dict[str, Any]) -> None:
+                        async with semaphore:
+                            candidate_data = job["candidate"]
+                            allowed = set(Candidate.__dataclass_fields__)
+                            candidate = Candidate(**{
+                                key: value for key, value in candidate_data.items() if key in allowed
+                            })
+                            error: Exception | None = None
+                            try:
+                                await self._acquire_one(client, robots, candidate)
+                            except Exception as exc:
+                                error = exc
+                                self.failed += 1
+                                safe_error = self._safe_error_message(exc)
+                                log.error("Failed candidate %s: %s", candidate.url, safe_error)
+                                self._record_candidate_failure(candidate, exc)
+
+                            outcome, retryable, status_code = self._queue_result(candidate, error)
+                            if error and retryable:
+                                finish_job(
+                                    int(job["id"]), error=self._safe_error_message(error),
+                                    retryable=True, status_code=status_code,
+                                    lock_token=job["lock_token"],
+                                )
+                            elif error:
+                                finish_job(
+                                    int(job["id"]), error=self._safe_error_message(error),
+                                    retryable=False, status_code=status_code,
+                                    lock_token=job["lock_token"],
+                                )
+                            else:
+                                finish_job(
+                                    int(job["id"]), outcome=outcome,
+                                    status_code=status_code,
+                                    lock_token=job["lock_token"],
+                                )
+
+                    await asyncio.gather(*(process_job(job) for job in jobs))
                 finally:
                     if self._browser is not None:
                         await self._browser.close()
@@ -333,14 +364,15 @@ class AcquisitionCrawler:
         raise RuntimeError(f"Download did not complete: {url}")
 
     async def _ensure_browser(self) -> Browser:
-        """Launch Chromium only when an HTML candidate actually needs rendering."""
-        if self._browser is None:
-            if self._playwright is None:
-                raise RuntimeError("Playwright context is not active")
-            self._browser = await self._playwright.chromium.launch(
-                headless=self.settings.playwright_headless
-            )
-        return self._browser
+        """Launch Chromium once even when several HTML jobs arrive concurrently."""
+        async with self._browser_lock:
+            if self._browser is None:
+                if self._playwright is None:
+                    raise RuntimeError("Playwright context is not active")
+                self._browser = await self._playwright.chromium.launch(
+                    headless=self.settings.playwright_headless
+                )
+            return self._browser
 
     @staticmethod
     def _safe_error_message(error: Exception) -> str:
@@ -394,13 +426,15 @@ class AcquisitionCrawler:
 
 
     async def _polite_wait(self, domain: str) -> None:
-        loop = asyncio.get_running_loop()
-        now = loop.time()
-        last = self._last_request.get(domain, 0.0)
-        wait = self.settings.per_domain_delay_seconds - (now - last)
-        if wait > 0:
-            await asyncio.sleep(wait)
-        self._last_request[domain] = loop.time()
+        lock = self._domain_locks.setdefault(domain, asyncio.Lock())
+        async with lock:
+            loop = asyncio.get_running_loop()
+            now = loop.time()
+            last = self._last_request.get(domain, 0.0)
+            wait = self.settings.per_domain_delay_seconds - (now - last)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._last_request[domain] = loop.time()
 
     async def _get_with_retries(
         self, client: httpx.AsyncClient, url: str
@@ -653,11 +687,14 @@ class AcquisitionCrawler:
             log.info("HTTP %s; not retrying or bypassing access controls: %s", response.status_code, url)
             return
         response.raise_for_status()
-        final_url = str(response.url)
-        final_domain = domain_of(final_url)
+        response_url = str(response.url)
+        final_url = _safe_metadata_url(response_url)
+        final_domain = domain_of(response_url)
         allowed_redirect = final_domain == domain or final_domain.endswith("." + domain)
         if c.metadata.get("discovered_by") == "OpenAlex":
             allowed_redirect = allowed_redirect or final_domain == "openalex.org" or final_domain.endswith(".openalex.org")
+        if c.metadata.get("content_api_download"):
+            allowed_redirect = allowed_redirect or _trusted_openalex_handoff(response)
         if not allowed_redirect:
             temporary_path.unlink(missing_ok=True)
             self.skipped += 1
@@ -735,9 +772,12 @@ class AcquisitionCrawler:
                     or "ocr" in str(exc).lower()
                     else "failed"
                 )
-                metadata["extraction_error"] = str(exc)
+                metadata["extraction_error"] = self._safe_error_message(exc)
                 metadata["extraction"] = getattr(exc, "extraction_metadata", {})
                 metadata["acquisition_stage"] = "pdf_extraction"
+                metadata["pdf_validation"] = (
+                    "passed" if isinstance(exc, OCRUnavailableError) else "failed"
+                )
                 failure_doc = {
                     "id": document_id, "source_id": source_id, "title": title or Path(final_url).stem or "Unextractable PDF",
                     "canonical_url": canonical, "original_url": url, "author": author,
@@ -746,14 +786,14 @@ class AcquisitionCrawler:
                     "extracted_text": None, "abstract": abstract, "doi": c.doi,
                     "licence_url": c.licence_url, "open_access": c.open_access,
                     "status": failure_status, "score_total": None, "score_band": failure_status,
-                    "score_json": {"error": str(exc)}, "metadata": metadata, "downloaded_at": datetime.now(timezone.utc),
+                    "score_json": {"error": self._safe_error_message(exc)}, "metadata": metadata, "downloaded_at": datetime.now(timezone.utc),
                 }
                 insert_or_update_document(failure_doc)
                 if failure_status == "needs_ocr":
                     self.needs_ocr += 1
                 else:
                     self.failed += 1
-                log.warning("Stored %s record for %s: %s", failure_status, url, exc)
+                log.warning("Stored %s record for %s: %s", failure_status, url, self._safe_error_message(exc))
                 return
             title = title or str(pdf_meta.get("title") or file_path.stem)
             author = author or pdf_meta.get("author")
@@ -761,6 +801,7 @@ class AcquisitionCrawler:
                 k: v for k, v in pdf_meta.items() if v and k != "_extraction"
             }
             metadata["extraction"] = pdf_meta.get("_extraction", {})
+            metadata["pdf_validation"] = "passed"
             content_type = "application/pdf"
             metadata["extraction_type"] = metadata["extraction"].get("method", "pymupdf")
         else:

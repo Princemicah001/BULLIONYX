@@ -94,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("harvest", help="Discover and continuously acquire PDFs into the persistent queue")
     p.add_argument("--sources", type=Path, default=DEFAULT_SOURCE_CONFIG)
-    p.add_argument("--per-source-limit", type=int, default=150)
+    p.add_argument("--per-source-limit", type=int, default=500)
     p.add_argument("--batch-size", type=int, default=250)
     p.add_argument("--target-pdfs", type=int, default=3000)
     p.add_argument("--no-scholarly", action="store_true")
