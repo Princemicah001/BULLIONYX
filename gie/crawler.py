@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import httpx
 from playwright.async_api import async_playwright, Browser
@@ -26,14 +26,30 @@ class DownloadTooLarge(ValueError):
 
 
 def _license_is_permissive(license_url: str | None) -> bool:
+    """Recognise only canonical CC BY, BY-SA and CC0 licence URLs.
+
+    This is an acquisition allowlist, not a legal rights approval. Every acquired
+    record remains pending human rights review before indexing.
+    """
     if not license_url:
         return False
-    value = license_url.lower()
-    return any(token in value for token in (
-        "creativecommons.org/licenses/by/", "creativecommons.org/licenses/by-sa/",
-        "creativecommons.org/publicdomain/", "creativecommons.org/zero/", "publicdomain",
-        "cc0", "cc-by", "cc-by-sa",
-    ))
+    try:
+        parsed = urlsplit(license_url.strip())
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https" or (parsed.hostname or "").lower() != "creativecommons.org":
+        return False
+
+    path = parsed.path.rstrip("/")
+    allowed_path = re.fullmatch(
+        r"/licenses/(?:by|by-sa)/(?:1\\.0|2\\.0|2\\.5|3\\.0|4\\.0)(?:/legalcode)?",
+        path,
+    )
+    cc0_path = re.fullmatch(
+        r"/publicdomain/zero/1\\.0(?:/legalcode)?|/licenses/zero/1\\.0(?:/legalcode)?",
+        path,
+    )
+    return bool(allowed_path or cc0_path)
 
 
 class AcquisitionCrawler:

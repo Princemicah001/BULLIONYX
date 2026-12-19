@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from gie.crawler import AcquisitionCrawler, DownloadTooLarge
+from gie.crawler import AcquisitionCrawler, DownloadTooLarge, _license_is_permissive
 
 
 class _ChunkedStream(httpx.AsyncByteStream):
@@ -59,3 +59,25 @@ async def test_download_rejects_oversized_stream_without_content_length():
     async with httpx.AsyncClient(transport=transport) as client:
         with pytest.raises(DownloadTooLarge, match="Stream exceeded"):
             await _crawler()._get_with_retries(client, "https://example.org/no-length.pdf")
+
+
+@pytest.mark.parametrize("url", [
+    "https://creativecommons.org/licenses/by/4.0/",
+    "https://creativecommons.org/licenses/by-sa/4.0/",
+    "https://creativecommons.org/publicdomain/zero/1.0/",
+])
+def test_canonical_permissive_creative_commons_urls_are_recognised(url):
+    assert _license_is_permissive(url)
+
+
+@pytest.mark.parametrize("url", [
+    "https://notcreativecommons.org/licenses/by/4.0/",
+    "https://example.org/download?next=https://creativecommons.org/licenses/by/4.0/",
+    "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+    "https://creativecommons.org/licenses/by-nc/4.0/",
+    "http://creativecommons.org/licenses/by/4.0/",
+    "https://creativecommons.org/terms/",
+    None,
+])
+def test_noncanonical_or_restrictive_licence_urls_are_not_accepted(url):
+    assert not _license_is_permissive(url)
