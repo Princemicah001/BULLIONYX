@@ -52,8 +52,8 @@ def claim_jobs(limit: int, lease_minutes: int = 45) -> list[dict[str, Any]]:
                        OR (status='processing' AND locked_at < NOW() - (%s * INTERVAL '1 minute'))
                    )
                    ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, available_at, id
-                   FOR UPDATE SKIP LOCKED
                    LIMIT %s
+                   FOR UPDATE SKIP LOCKED
                )
                UPDATE acquisition_queue AS q
                SET status='processing', attempts=q.attempts+1, locked_at=NOW(),
@@ -89,7 +89,7 @@ def finish_job(
                        available_at = CASE
                          WHEN %s AND attempts < max_attempts
                          THEN NOW() + (
-                           LEAST(%s, %s * POWER(2, GREATEST(attempts-1, 0))) * INTERVAL '1 second'
+                           LEAST(%s::double precision, %s::double precision * POWER(2, GREATEST(attempts-1, 0))) * INTERVAL '1 second'
                          )
                          ELSE available_at END,
                        locked_at=NULL, lock_token=NULL, updated_at=NOW()
