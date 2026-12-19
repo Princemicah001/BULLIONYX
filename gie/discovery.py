@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 try:
     import feedparser
@@ -20,6 +20,39 @@ from .config import get_settings
 from .utils import canonicalize_url, domain_of, is_domain_allowed
 
 log = logging.getLogger(__name__)
+
+# OpenAlex uses normalized licence vocabulary values such as "cc-by".
+OPENALEX_REUSE_LICENSES = {
+    "cc-by": "https://creativecommons.org/licenses/by/4.0/",
+    "cc-by-sa": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "public-domain": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "cc0": "https://creativecommons.org/publicdomain/zero/1.0/",
+}
+
+
+def normalize_openalex_license(value: str | None) -> str | None:
+    """Map known reusable OpenAlex identifiers to canonical licence URLs.
+
+    Unknown or restrictive identifiers remain unapproved. Normalization is
+    not legal approval; crawler rights checks and human review remain required.
+    """
+    if not value:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() == "https" and (parsed.hostname or "").lower() == "creativecommons.org":
+        return raw
+    slug = raw.lower().rstrip("/").rsplit("/", 1)[-1]
+    if parsed.hostname and parsed.hostname.lower() == "openalex.org":
+        if not parsed.path.startswith("/licenses/"):
+            return None
+    return OPENALEX_REUSE_LICENSES.get(slug)
+
 
 @dataclass
 class Candidate:
@@ -278,10 +311,14 @@ class DiscoveryEngine:
             for _page in range(pages_per_query):
                 params: dict[str, Any] = {
                     "search": query,
-                    "filter": "is_oa:true,type:article|preprint|book-chapter|report",
+                    "filter": (
+                        "has_content.pdf:true,"
+                        "locations.license:cc-by|cc-by-sa|public-domain,"
+                        "type:article|preprint|book-chapter|report"
+                    ),
                     "per-page": per_page,
                     "cursor": cursor,
-                    "select": "id,doi,title,publication_year,authorships,primary_location,best_oa_location,cited_by_count,type,open_access,abstract_inverted_index",
+                    "select": "id,doi,title,publication_year,authorships,primary_location,best_oa_location,locations,cited_by_count,type,open_access,abstract_inverted_index",
                 }
                 if self.settings.openalex_api_key:
                     params["api_key"] = self.settings.openalex_api_key
@@ -292,30 +329,70 @@ class DiscoveryEngine:
                     response.raise_for_status()
                     payload = response.json()
                     for work in payload.get("results", []):
-                        location = work.get("best_oa_location") or work.get("primary_location") or {}
-                        pdf_url = location.get("pdf_url")
-                        landing = location.get("landing_page_url")
-                        url = pdf_url or landing or work.get("doi") or ""
-                        if not url:
+                        # The best OA location may not be the location with a
+                        # reusable licence. Inspect all returned copies.
+                        location_candidates = [
+                            work.get("best_oa_location") or {},
+                            work.get("primary_location") or {},
+                            *(work.get("locations") or []),
+                        ]
+                        selected_location = None
+                        selected_license_url = None
+                        seen_pdf_urls: set[str] = set()
+                        for location_candidate in location_candidates:
+                            if not isinstance(location_candidate, dict):
+                                continue
+                            pdf_candidate = location_candidate.get("pdf_url")
+                            if not pdf_candidate or pdf_candidate in seen_pdf_urls:
+                                continue
+                            seen_pdf_urls.add(pdf_candidate)
+                            raw_license = (
+                                location_candidate.get("license")
+                                or location_candidate.get("license_id")
+                            )
+                            license_url = normalize_openalex_license(raw_license)
+                            if license_url:
+                                selected_location = location_candidate
+                                selected_license_url = license_url
+                                break
+                        if not selected_location:
                             continue
-                        if url.startswith("https://doi.org/") and not pdf_url:
-                            landing = url
+
+                        pdf_url = selected_location.get("pdf_url")
+                        url = pdf_url
                         abstract = self._reconstruct_abstract(work.get("abstract_inverted_index"))
                         authors = [a.get("author", {}).get("display_name") for a in work.get("authorships", [])[:5]]
+                        raw_license = (
+                            selected_location.get("license")
+                            or selected_location.get("license_id")
+                        )
+                        source_name = (
+                            (selected_location.get("source") or {}).get("display_name")
+                            or "OpenAlex-discovered scholarly work"
+                        )
                         results.append(Candidate(
                             url=url, title=work.get("title") or "Untitled scholarly work",
-                            source_name=(location.get("source", {}) or {}).get("display_name") or "OpenAlex-discovered scholarly work",
+                            source_name=source_name,
                             source_domain=domain_of(url),
                             source_category="scholarly_research", authority_base=62.0,
                             trust_tier="B2", author=", ".join(filter(None, authors)) or None,
                             published_at=str(work.get("publication_year")) if work.get("publication_year") else None,
                             abstract=abstract, doi=work.get("doi"),
-                            licence_url=location.get("license"), open_access=bool(work.get("open_access", {}).get("is_oa")),
+                            licence_url=selected_license_url,
+                            open_access=bool(work.get("open_access", {}).get("is_oa")),
                             document_type="research_report" if work.get("type") == "report" else "peer_reviewed_article",
-                            metadata={"discovery_method": "openalex_api", "openalex_id": work.get("id"),
-                                      "cited_by_count": work.get("cited_by_count"), "is_oa": bool(work.get("open_access", {}).get("is_oa")),
-                                      "pdf_url": pdf_url, "landing_page_url": landing, "license": location.get("license"),
-                                      "discovered_by": "OpenAlex", "publisher": (location.get("source", {}) or {}).get("display_name")},
+                            metadata={
+                                "discovery_method": "openalex_api",
+                                "openalex_id": work.get("id"),
+                                "cited_by_count": work.get("cited_by_count"),
+                                "is_oa": bool(work.get("open_access", {}).get("is_oa")),
+                                "pdf_url": pdf_url,
+                                "license": raw_license,
+                                "license_url": selected_license_url,
+                                "location_version": selected_location.get("version"),
+                                "discovered_by": "OpenAlex",
+                                "publisher": source_name,
+                            },
                         ))
                     cursor = payload.get("meta", {}).get("next_cursor")
                     if not cursor or not payload.get("results"):

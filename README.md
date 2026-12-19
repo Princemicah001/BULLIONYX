@@ -9,6 +9,7 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - Controlled source discovery from a curated YAML allowlist.
 - Conservative topical filtering of scholarly API candidates and sitemap URL slugs to reduce unrelated downloads before acquisition.
 - OpenAlex and Crossref scholarly metadata discovery, plus arXiv preprint discovery.
+- OpenAlex acquisition discovery is narrowed to direct PDFs with identified CC BY, CC BY-SA or CC0 licences; licence identifiers are normalized without granting rights approval.
 - Sitemap and seed-page discovery for configured institutions.
 - Playwright rendering for public JavaScript-rendered article pages.
 - PDF and HTML acquisition with file-size limits, domain checks, robots.txt checks, retries through HTTP client defaults, and per-domain delays.
