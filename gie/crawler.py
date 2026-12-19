@@ -167,13 +167,13 @@ class AcquisitionCrawler:
                         except Exception as exc:
                             error = exc
                             self.failed += 1
-                            log.exception("Failed candidate %s: %s", candidate.url, exc)
+                            log.error("Failed candidate %s: %s", candidate.url, self._safe_error_message(exc))
                             self._record_candidate_failure(candidate, exc)
 
                         outcome, retryable, status_code = self._queue_result(candidate, error)
                         if error and retryable:
                             finish_job(
-                                int(job["id"]), error=str(error),
+                                int(job["id"]), error=self._safe_error_message(error),
                                 retryable=True, status_code=status_code,
                                 lock_token=job["lock_token"],
                             )
@@ -254,7 +254,8 @@ class AcquisitionCrawler:
         return "skipped", False, None
 
     async def _download_to_file(
-        self, client: httpx.AsyncClient, url: str, path: Path
+        self, client: httpx.AsyncClient, url: str, path: Path,
+        params: dict[str, str] | None = None,
     ) -> tuple[httpx.Response, int]:
         """Stream to disk and resume interrupted transfers with HTTP Range requests."""
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -266,7 +267,7 @@ class AcquisitionCrawler:
             offset = path.stat().st_size if path.exists() else 0
             request_headers = {"Range": f"bytes={offset}-"} if offset else {}
             try:
-                async with client.stream("GET", url, headers=request_headers) as response:
+                async with client.stream("GET", url, headers=request_headers, params=params) as response:
                     if response.status_code in retryable_statuses and attempt < 4:
                         retry_after = response.headers.get("retry-after")
                         try:
@@ -341,8 +342,13 @@ class AcquisitionCrawler:
             )
         return self._browser
 
+    @staticmethod
+    def _safe_error_message(error: Exception) -> str:
+        return re.sub(r"(?i)([?&]api_key=)[^&\\s]+", r"\\1[REDACTED]", str(error))[:1500]
+
     def _record_candidate_failure(self, candidate: Candidate, error: Exception) -> None:
         """Persist transient acquisition failures so they can be retried on the next run."""
+        safe_error = self._safe_error_message(error)
         try:
             canonical = canonicalize_url(candidate.url)
             existing = get_document_by_url(canonical)
@@ -354,7 +360,7 @@ class AcquisitionCrawler:
                 "source_category": candidate.source_category,
                 "trust_tier": candidate.trust_tier,
                 "rights_review": "pending_human_review",
-                "last_acquisition_error": str(error)[:1500],
+                "last_acquisition_error": safe_error,
                 "last_acquisition_attempt_at": datetime.now(timezone.utc).isoformat(),
             })
             record = {
@@ -378,7 +384,7 @@ class AcquisitionCrawler:
                 "status": "failed",
                 "score_total": existing.get("score_total") if existing else None,
                 "score_band": "failed",
-                "score_json": {"acquisition_error": str(error)[:1500]},
+                "score_json": {"acquisition_error": safe_error},
                 "metadata": metadata,
                 "downloaded_at": existing.get("downloaded_at") if existing else None,
             }
@@ -629,8 +635,13 @@ class AcquisitionCrawler:
         partial_name = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24] + ".part"
         temporary_path = domain_dir / ".partial" / partial_name
         await self._polite_wait(domain)
+        download_params = None
+        if c.metadata.get("content_api_download") and self.settings.openalex_api_key:
+            download_params = {"api_key": self.settings.openalex_api_key}
         try:
-            response, downloaded_size = await self._download_to_file(client, url, temporary_path)
+            response, downloaded_size = await self._download_to_file(
+                client, url, temporary_path, params=download_params
+            )
         except DownloadTooLarge as exc:
             self.skipped += 1
             log.warning("Download size limit reached; skipping %s: %s", url, exc)

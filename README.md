@@ -125,7 +125,8 @@ The setup script copies `.env.example` to `.env`. Review it before running:
 - `PER_DOMAIN_DELAY_SECONDS`: default 2 seconds; increase where publisher terms or server load require it.
 - `RESPECT_ROBOTS_TXT=true`: keep enabled.
 - `MAX_DOWNLOAD_MB`: maximum response size.
-- `OPENALEX_API_KEY` and `OPENALEX_MAILTO`: optional OpenAlex API credentials/contact.
+- `OPENALEX_API_KEY`: configure an OpenAlex API key for the cached full-text PDF endpoint. When available, BULLIONYX uses OpenAlex's `content_urls.pdf` for eligible, licensed works; the key is added only to the download request and is not stored in candidate URLs or document metadata.
+- `OPENALEX_MAILTO`: contact address for the OpenAlex polite pool.
 - `CROSSREF_MAILTO`: optional polite-pool contact email.
 - `EMBEDDING_MODEL`: local embedding model. Default output dimension is 384.
 - `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: optional LLM provider settings. Obtain a currently supported model ID from the provider's own console/docs; no model ID is hard-coded.

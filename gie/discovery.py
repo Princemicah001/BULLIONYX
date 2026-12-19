@@ -324,7 +324,7 @@ class DiscoveryEngine:
                     ),
                     "per-page": per_page,
                     "cursor": cursor,
-                    "select": "id,doi,title,publication_year,authorships,primary_location,best_oa_location,locations,cited_by_count,type,open_access,abstract_inverted_index",
+                    "select": "id,doi,title,publication_year,authorships,primary_location,best_oa_location,locations,content_urls,cited_by_count,type,open_access,abstract_inverted_index",
                 }
                 if self.settings.openalex_api_key:
                     params["api_key"] = self.settings.openalex_api_key
@@ -342,6 +342,8 @@ class DiscoveryEngine:
                             work.get("primary_location") or {},
                             *(work.get("locations") or []),
                         ]
+                        content_pdf_url = (work.get("content_urls") or {}).get("pdf")
+                        use_content_api = bool(content_pdf_url and self.settings.openalex_api_key)
                         selected_location = None
                         selected_license_url = None
                         seen_pdf_urls: set[str] = set()
@@ -349,22 +351,28 @@ class DiscoveryEngine:
                             if not isinstance(location_candidate, dict):
                                 continue
                             pdf_candidate = location_candidate.get("pdf_url")
-                            if not pdf_candidate or pdf_candidate in seen_pdf_urls:
+                            if pdf_candidate and pdf_candidate in seen_pdf_urls:
                                 continue
-                            seen_pdf_urls.add(pdf_candidate)
+                            if pdf_candidate:
+                                seen_pdf_urls.add(pdf_candidate)
                             raw_license = (
                                 location_candidate.get("license")
                                 or location_candidate.get("license_id")
                             )
                             license_url = normalize_openalex_license(raw_license)
-                            if license_url:
+                            if license_url and (pdf_candidate or use_content_api):
                                 selected_location = location_candidate
                                 selected_license_url = license_url
                                 break
                         if not selected_location:
                             continue
 
-                        pdf_url = selected_location.get("pdf_url")
+                        source_pdf_url = selected_location.get("pdf_url")
+                        # Prefer OpenAlex's own cached PDF endpoint when an API key is
+                        # configured; otherwise use the licensed repository copy.
+                        pdf_url = content_pdf_url if use_content_api else source_pdf_url
+                        if not pdf_url:
+                            continue
                         url = pdf_url
                         abstract = self._reconstruct_abstract(work.get("abstract_inverted_index"))
                         authors = [a.get("author", {}).get("display_name") for a in work.get("authorships", [])[:5]]
@@ -376,10 +384,15 @@ class DiscoveryEngine:
                             (selected_location.get("source") or {}).get("display_name")
                             or "OpenAlex-discovered scholarly work"
                         )
+                        source_url = (
+                            selected_location.get("landing_page_url")
+                            or source_pdf_url
+                            or content_pdf_url
+                        )
                         results.append(Candidate(
                             url=url, title=work.get("title") or "Untitled scholarly work",
                             source_name=source_name,
-                            source_domain=domain_of(url),
+                            source_domain=domain_of(source_url),
                             source_category="scholarly_research", authority_base=62.0,
                             trust_tier="B2", author=", ".join(filter(None, authors)) or None,
                             published_at=str(work.get("publication_year")) if work.get("publication_year") else None,
@@ -393,6 +406,11 @@ class DiscoveryEngine:
                                 "cited_by_count": work.get("cited_by_count"),
                                 "is_oa": bool(work.get("open_access", {}).get("is_oa")),
                                 "pdf_url": pdf_url,
+                                "content_api_url": content_pdf_url,
+                                "content_api_download": use_content_api,
+                                "source_pdf_url": source_pdf_url,
+                                "source_landing_page": selected_location.get("landing_page_url"),
+                                "source_domain": domain_of(source_url),
                                 "license": raw_license,
                                 "license_url": selected_license_url,
                                 "location_version": selected_location.get("version"),
@@ -405,7 +423,8 @@ class DiscoveryEngine:
                         break
                     await asyncio.sleep(max(0.5, self.settings.per_domain_delay_seconds))
                 except (httpx.HTTPError, ValueError) as exc:
-                    log.warning("OpenAlex query failed (%s): %s", query, exc)
+                    safe_error = re.sub(r"(?i)([?&]api_key=)[^&\\s]+", r"\\1[REDACTED]", str(exc))
+                    log.warning("OpenAlex query failed (%s): %s", query, safe_error)
                     break
         return results
 
