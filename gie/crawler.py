@@ -205,6 +205,7 @@ class AcquisitionCrawler:
                                 finish_job(
                                     int(job["id"]), error=self._safe_error_message(error),
                                     retryable=True, status_code=status_code,
+                                    retry_delay_seconds=self._retry_delay_seconds(error),
                                     lock_token=job["lock_token"],
                                 )
                             elif error:
@@ -257,6 +258,19 @@ class AcquisitionCrawler:
             return True, status_code
         return False, status_code
 
+    @staticmethod
+    def _retry_delay_seconds(error: Exception) -> float | None:
+        """Defer OpenAlex daily-credit exhaustion until the next daily allowance."""
+        if not isinstance(error, httpx.HTTPStatusError) or error.response.status_code != 429:
+            return None
+        headers = error.response.headers
+        try:
+            remaining = int(headers.get("X-RateLimit-Remaining", "-1"))
+            required = int(headers.get("X-RateLimit-Credits-Required", "0"))
+        except ValueError:
+            return None
+        return 86400.0 if remaining >= 0 and remaining < required else None
+
     def _queue_result(
         self, candidate: Candidate, error: Exception | None
     ) -> tuple[str, bool, int | None]:
@@ -300,6 +314,16 @@ class AcquisitionCrawler:
             request_headers = {"Range": f"bytes={offset}-"} if offset else {}
             try:
                 async with client.stream("GET", url, headers=request_headers, params=params) as response:
+                    if response.status_code == 429:
+                        try:
+                            remaining = int(response.headers.get("X-RateLimit-Remaining", "-1"))
+                            required = int(response.headers.get("X-RateLimit-Credits-Required", "0"))
+                        except ValueError:
+                            remaining, required = -1, 0
+                        if remaining >= 0 and remaining < required:
+                            current_size = path.stat().st_size if path.exists() else 0
+                            return response, current_size
+
                     if response.status_code in retryable_statuses and attempt < 4:
                         retry_after = response.headers.get("retry-after")
                         try:
@@ -387,8 +411,8 @@ class AcquisitionCrawler:
                 raw_url = raw_url[:-1]
             return _safe_metadata_url(raw_url) + trailing
 
-        message = re.sub(r"https?://[^\\s'\"<>]+", clean_url, message)
-        message = re.sub(r"(?i)([?&]api_key=)[^&\\s]+", r"\\1[REDACTED]", message)
+        message = re.sub(r"https?://[^\s'\"<>]+", clean_url, message)
+        message = re.sub(r"(?i)([?&]api_key=)[^&\s]+", r"\1[REDACTED]", message)
         return message[:1500]
 
     def _record_candidate_failure(self, candidate: Candidate, error: Exception) -> None:

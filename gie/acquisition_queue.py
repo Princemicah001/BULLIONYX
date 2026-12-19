@@ -74,6 +74,7 @@ def finish_job(
     retryable: bool = False,
     status_code: int | None = None,
     lock_token: str | None = None,
+    retry_delay_seconds: float | None = None,
 ) -> str:
     """Complete a job or place a transient failure into exponential-backoff retry."""
     if error:
@@ -89,7 +90,10 @@ def finish_job(
                        available_at = CASE
                          WHEN %s AND attempts < max_attempts
                          THEN NOW() + (
-                           LEAST(%s::double precision, %s::double precision * POWER(2, GREATEST(attempts-1, 0))) * INTERVAL '1 second'
+                           COALESCE(
+                             %s::double precision,
+                             LEAST(%s::double precision, %s::double precision * POWER(2, GREATEST(attempts-1, 0)))
+                           ) * INTERVAL '1 second'
                          )
                          ELSE available_at END,
                        locked_at=NULL, lock_token=NULL, updated_at=NOW()
@@ -97,7 +101,7 @@ def finish_job(
                    RETURNING status""",
                 (
                     retryable, "acquisition_error", error[:2000], status_code,
-                    retryable, RETRY_MAX_SECONDS, RETRY_BASE_SECONDS, job_id, lock_token,
+                    retryable, retry_delay_seconds, RETRY_MAX_SECONDS, RETRY_BASE_SECONDS, job_id, lock_token,
                 ),
             ).fetchone()
             return str(row["status"]) if row else "missing"
