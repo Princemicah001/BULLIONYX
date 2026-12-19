@@ -21,6 +21,10 @@ from .utils import canonicalize_url, domain_of, safe_filename, sha256_file, norm
 log = logging.getLogger(__name__)
 
 
+class DownloadTooLarge(ValueError):
+    """Raised when a response exceeds the configured download byte limit."""
+
+
 def _license_is_permissive(license_url: str | None) -> bool:
     if not license_url:
         return False
@@ -97,27 +101,64 @@ class AcquisitionCrawler:
             await asyncio.sleep(wait)
         self._last_request[domain] = loop.time()
 
-    async def _get_with_retries(self, client: httpx.AsyncClient, url: str) -> httpx.Response:
+    async def _get_with_retries(
+        self, client: httpx.AsyncClient, url: str
+    ) -> tuple[httpx.Response, bytes]:
+        """Fetch a response incrementally and enforce the byte limit while streaming."""
         last_error: Exception | None = None
+        max_bytes = self.settings.max_download_mb * 1024 * 1024
+        retryable_statuses = {429, 500, 502, 503, 504}
+        skip_body_statuses = {401, 403, 404, 410, 451}
+
         for attempt in range(5):
             try:
-                response = await client.get(url)
-                if response.status_code not in {429, 500, 502, 503, 504}:
-                    return response
-                retry_after = response.headers.get("retry-after")
-                try:
-                    wait = float(retry_after) if retry_after else min(2 ** attempt, 20)
-                except ValueError:
-                    wait = min(2 ** attempt, 20)
-                if attempt == 4:
-                    return response
-                log.warning("HTTP %s for %s; retrying after %.1fs", response.status_code, url, wait)
-                await asyncio.sleep(wait)
+                retry_wait: float | None = None
+                async with client.stream("GET", url) as response:
+                    if response.status_code in retryable_statuses and attempt < 4:
+                        retry_after = response.headers.get("retry-after")
+                        try:
+                            retry_wait = float(retry_after) if retry_after else min(2 ** attempt, 20)
+                        except ValueError:
+                            retry_wait = min(2 ** attempt, 20)
+                    elif response.status_code in skip_body_statuses or response.is_error:
+                        return response, b""
+                    else:
+                        content_length = response.headers.get("content-length")
+                        if content_length:
+                            try:
+                                if int(content_length) > max_bytes:
+                                    raise DownloadTooLarge(
+                                        f"Content-Length exceeds configured limit ({max_bytes} bytes)"
+                                    )
+                            except ValueError as exc:
+                                if isinstance(exc, DownloadTooLarge):
+                                    raise
+
+                        body: list[bytes] = []
+                        total_bytes = 0
+                        async for chunk in response.aiter_bytes():
+                            total_bytes += len(chunk)
+                            if total_bytes > max_bytes:
+                                raise DownloadTooLarge(
+                                    f"Stream exceeded configured limit ({max_bytes} bytes)"
+                                )
+                            body.append(chunk)
+                        return response, b"".join(body)
+
+                if retry_wait is not None:
+                    log.warning(
+                        "HTTP %s for %s; retrying after %.1fs",
+                        response.status_code, url, retry_wait
+                    )
+                    await asyncio.sleep(retry_wait)
+                    continue
+                return response, b""
             except httpx.RequestError as exc:
                 last_error = exc
                 if attempt == 4:
                     raise
                 await asyncio.sleep(min(2 ** attempt, 20))
+
         if last_error:
             raise last_error
         raise RuntimeError(f"Request failed without a response: {url}")
@@ -186,7 +227,12 @@ class AcquisitionCrawler:
                 log.info("Robots disallowed: %s", url)
                 return
         await self._polite_wait(domain)
-        response = await self._get_with_retries(client, url)
+        try:
+            response, raw = await self._get_with_retries(client, url)
+        except DownloadTooLarge as exc:
+            self.skipped += 1
+            log.warning("Download size limit reached; skipping %s: %s", url, exc)
+            return
         if response.status_code in (401, 403, 404, 410, 451):
             self.skipped += 1
             log.info("HTTP %s; skipping %s", response.status_code, url)
@@ -200,21 +246,6 @@ class AcquisitionCrawler:
         if not allowed_redirect:
             self.skipped += 1
             log.warning("Cross-domain redirect rejected: %s -> %s", url, final_url)
-            return
-        max_bytes = self.settings.max_download_mb * 1024 * 1024
-        content_length = response.headers.get("content-length")
-        if content_length:
-            try:
-                if int(content_length) > max_bytes:
-                    self.skipped += 1
-                    log.warning("Content-Length exceeds configured limit: %s", url)
-                    return
-            except ValueError:
-                pass
-        raw = response.content
-        if len(raw) > max_bytes:
-            self.skipped += 1
-            log.warning("Oversized document (%s bytes): %s", len(raw), url)
             return
         content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
         title = c.title or ""

@@ -1,0 +1,46 @@
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from gie.crawler import AcquisitionCrawler, DownloadTooLarge
+
+
+def _crawler(max_download_mb: int = 1) -> AcquisitionCrawler:
+    crawler = object.__new__(AcquisitionCrawler)
+    crawler.settings = SimpleNamespace(max_download_mb=max_download_mb)
+    return crawler
+
+
+@pytest.mark.asyncio
+async def test_streamed_download_returns_body_when_within_limit():
+    payload = b"research paper"
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=payload))
+    async with httpx.AsyncClient(transport=transport) as client:
+        response, body = await _crawler()._get_with_retries(client, "https://example.org/paper.pdf")
+
+    assert response.status_code == 200
+    assert body == payload
+
+
+@pytest.mark.asyncio
+async def test_download_rejects_oversized_content_length_before_reading_body():
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            headers={"content-length": str(1024 * 1024 + 1)},
+            content=b"x",
+        )
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(DownloadTooLarge, match="Content-Length"):
+            await _crawler()._get_with_retries(client, "https://example.org/oversized.pdf")
+
+
+@pytest.mark.asyncio
+async def test_download_rejects_oversized_stream_without_content_length():
+    payload = b"x" * (1024 * 1024 + 1)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=payload))
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(DownloadTooLarge, match="Stream exceeded"):
+            await _crawler()._get_with_retries(client, "https://example.org/no-length.pdf")
