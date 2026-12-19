@@ -1,18 +1,21 @@
 from __future__ import annotations
 import asyncio
+import hashlib
 import logging
 import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urljoin, urlparse, urlsplit
 
 import httpx
+from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright, Browser
 
 from .config import get_settings
 from .db import upsert_source, insert_or_update_document, existing_hash, get_document_by_url
+from .acquisition_queue import enqueue_candidates, claim_jobs, finish_job, queue_stats
 from .discovery import Candidate, SourceRegistry, RobotsCache
 from .extract import extract_pdf, extract_html, OCRUnavailableError
 from .scoring import score_document
@@ -97,6 +100,7 @@ class AcquisitionCrawler:
         self.duplicates = 0
         self.needs_ocr = 0
         self.already_present = 0
+        self.discovered_pdf_links = 0
         self._playwright = None
         self._browser: Browser | None = None
 
@@ -124,10 +128,14 @@ class AcquisitionCrawler:
         self._source_ids[candidate.source_domain] = source_id
         return source_id
 
-    async def run(self, candidates: list[Candidate], limit: int | None = None) -> dict[str, int]:
-        """Acquire candidates sequentially and retain a durable result for each failure."""
+    async def run(self, candidates: list[Candidate], limit: int | None = None) -> dict[str, Any]:
+        """Enqueue candidates and process a durable, resumable batch from PostgreSQL."""
+        newly_enqueued = enqueue_candidates(candidates)
+        batch_limit = max(1, int(limit or self.settings.max_documents_per_run))
+        jobs = claim_jobs(batch_limit)
         headers = {"User-Agent": self.settings.user_agent}
         timeout = httpx.Timeout(self.settings.request_timeout_seconds)
+
         async with httpx.AsyncClient(
             headers=headers,
             timeout=timeout,
@@ -139,38 +147,178 @@ class AcquisitionCrawler:
                 self._playwright = playwright
                 self._browser = None
                 try:
-                    considered = 0
-                    attempted = 0
-                    for candidate in candidates:
-                        if limit is not None and attempted >= limit:
-                            break
-                        considered += 1
-                        already_present_before = self.already_present
+                    for job in jobs:
+                        candidate_data = job["candidate"]
+                        allowed = set(Candidate.__dataclass_fields__)
+                        candidate = Candidate(**{
+                            key: value for key, value in candidate_data.items() if key in allowed
+                        })
+                        error: Exception | None = None
                         try:
                             await self._acquire_one(client, robots, candidate)
                         except Exception as exc:
+                            error = exc
                             self.failed += 1
                             log.exception("Failed candidate %s: %s", candidate.url, exc)
                             self._record_candidate_failure(candidate, exc)
-                        if self.already_present == already_present_before:
-                            attempted += 1
-                    return {
-                        "considered": considered,
-                        "attempted": attempted,
-                        "already_present": self.already_present,
-                        "acquired": self.processed,
-                        "processed": self.processed,
-                        "metadata_only": self.metadata_only,
-                        "duplicates": self.duplicates,
-                        "needs_ocr": self.needs_ocr,
-                        "failed": self.failed,
-                        "skipped": self.skipped,
-                    }
+
+                        outcome, retryable, status_code = self._queue_result(candidate, error)
+                        if error and retryable:
+                            finish_job(
+                                int(job["id"]), error=str(error),
+                                retryable=True, status_code=status_code,
+                            )
+                        elif error:
+                            finish_job(
+                                int(job["id"]), error=str(error),
+                                retryable=False, status_code=status_code,
+                            )
+                        else:
+                            finish_job(
+                                int(job["id"]), outcome=outcome,
+                                status_code=status_code,
+                            )
                 finally:
                     if self._browser is not None:
                         await self._browser.close()
                     self._browser = None
                     self._playwright = None
+
+        qstats = queue_stats()
+        return {
+            "enqueued": newly_enqueued,
+            "considered": len(jobs),
+            "attempted": len(jobs),
+            "already_present": self.already_present,
+            "acquired": self.processed,
+            "processed": self.processed,
+            "metadata_only": self.metadata_only,
+            "duplicates": self.duplicates,
+            "needs_ocr": self.needs_ocr,
+            "failed": self.failed,
+            "skipped": self.skipped,
+            "discovered_pdf_links": self.discovered_pdf_links,
+            "retry_wait": qstats["retry_wait"],
+            "permanent_failure": qstats["permanent_failure"],
+            "queue": qstats,
+        }
+
+    @staticmethod
+    def _retryable_exception(error: Exception) -> tuple[bool, int | None]:
+        status_code = None
+        if isinstance(error, httpx.HTTPStatusError):
+            status_code = error.response.status_code
+            return status_code in {408, 425, 429, 500, 502, 503, 504}, status_code
+        if isinstance(error, (httpx.TimeoutException, httpx.NetworkError,
+                              httpx.RemoteProtocolError, TimeoutError, ConnectionError, OSError)):
+            return True, status_code
+        return False, status_code
+
+    def _queue_result(
+        self, candidate: Candidate, error: Exception | None
+    ) -> tuple[str, bool, int | None]:
+        existing = get_document_by_url(candidate.canonical_url)
+        if error is not None:
+            retryable, status_code = self._retryable_exception(error)
+            if existing and existing.get("file_path") and Path(existing["file_path"]).is_file():
+                return "downloaded_extraction_failed", False, status_code
+            return "acquisition_error", retryable, status_code
+
+        if not existing:
+            return "skipped", False, None
+        status = existing.get("status")
+        content_type = existing.get("content_type")
+        if status == "duplicate" or content_type == "duplicate_reference":
+            return "duplicate", False, None
+        if content_type == "metadata_only":
+            return "metadata_only", False, None
+        if status == "needs_ocr":
+            return "needs_ocr", False, None
+        if existing.get("file_path") and existing.get("sha256"):
+            if status == "failed":
+                return "downloaded_extraction_failed", False, None
+            return "acquired", False, None
+        if status in {"scored", "extracted", "downloaded", "indexed"}:
+            return "acquired", False, None
+        return "skipped", False, None
+
+    async def _download_to_file(
+        self, client: httpx.AsyncClient, url: str, path: Path
+    ) -> tuple[httpx.Response, int]:
+        """Stream to disk and resume interrupted transfers with HTTP Range requests."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        max_bytes = self.settings.max_download_mb * 1024 * 1024
+        retryable_statuses = {408, 425, 429, 500, 502, 503, 504}
+        last_error: Exception | None = None
+
+        for attempt in range(5):
+            offset = path.stat().st_size if path.exists() else 0
+            request_headers = {"Range": f"bytes={offset}-"} if offset else {}
+            try:
+                async with client.stream("GET", url, headers=request_headers) as response:
+                    if response.status_code in retryable_statuses and attempt < 4:
+                        retry_after = response.headers.get("retry-after")
+                        try:
+                            delay = float(retry_after) if retry_after else min(2 ** attempt, 20)
+                        except ValueError:
+                            delay = min(2 ** attempt, 20)
+                        log.warning("HTTP %s for %s; retrying in %.1fs", response.status_code, url, delay)
+                        await asyncio.sleep(max(0.0, delay))
+                        continue
+
+                    if response.status_code == 416 and offset:
+                        path.unlink(missing_ok=True)
+                        continue
+
+                    if response.status_code in {401, 402, 403, 404, 410, 451} or response.is_error:
+                        current_size = path.stat().st_size if path.exists() else 0
+                        return response, current_size
+
+                    resume = False
+                    if offset and response.status_code == 206:
+                        content_range = response.headers.get("content-range", "")
+                        if not content_range.startswith(f"bytes {offset}-"):
+                            path.unlink(missing_ok=True)
+                            continue
+                        resume = True
+
+                    base_size = offset if resume else 0
+                    mode = "ab" if resume else "wb"
+                    declared_length = response.headers.get("content-length")
+                    if declared_length:
+                        try:
+                            expected = base_size + int(declared_length)
+                        except ValueError:
+                            expected = None
+                        if expected is not None and expected > max_bytes:
+                            path.unlink(missing_ok=True)
+                            raise DownloadTooLarge(
+                                f"Content-Length exceeds configured limit ({max_bytes} bytes)"
+                            )
+
+                    total = base_size
+                    try:
+                        with path.open(mode) as handle:
+                            async for chunk in response.aiter_bytes():
+                                total += len(chunk)
+                                if total > max_bytes:
+                                    raise DownloadTooLarge(
+                                        f"Stream exceeded configured limit ({max_bytes} bytes)"
+                                    )
+                                handle.write(chunk)
+                    except DownloadTooLarge:
+                        path.unlink(missing_ok=True)
+                        raise
+                    return response, total
+            except httpx.RequestError as exc:
+                last_error = exc
+                if attempt == 4:
+                    raise
+                await asyncio.sleep(min(2 ** attempt, 20))
+
+        if last_error:
+            raise last_error
+        raise RuntimeError(f"Download did not complete: {url}")
 
     async def _ensure_browser(self) -> Browser:
         """Launch Chromium only when an HTML candidate actually needs rendering."""
@@ -366,6 +514,51 @@ class AcquisitionCrawler:
         })
         self.duplicates += 1
 
+    @staticmethod
+    def _linked_pdf_candidates(html: str, base_url: str, parent: Candidate) -> list[Candidate]:
+        """Extract obvious same-source PDF links from a publicly retrieved article page."""
+        soup = BeautifulSoup(html, "html.parser")
+        allowed_domain = (parent.source_domain or domain_of(base_url)).lower().removeprefix("www.")
+        seen: set[str] = set()
+        results: list[Candidate] = []
+        for anchor in soup.find_all("a", href=True):
+            link = urljoin(base_url, str(anchor.get("href") or "").strip())
+            parsed = urlsplit(link)
+            host = (parsed.hostname or "").lower().removeprefix("www.")
+            if parsed.scheme not in {"http", "https"}:
+                continue
+            if not parsed.path.lower().endswith(".pdf"):
+                continue
+            if not (host == allowed_domain or host.endswith("." + allowed_domain)):
+                continue
+            canonical = canonicalize_url(link)
+            if canonical in seen or canonical == parent.canonical_url:
+                continue
+            seen.add(canonical)
+            anchor_text = " ".join(anchor.stripped_strings).strip()
+            title = parent.title or anchor_text or "Linked research PDF"
+            results.append(Candidate(
+                url=link,
+                title=title,
+                source_name=parent.source_name,
+                source_domain=allowed_domain,
+                source_category=parent.source_category,
+                authority_base=parent.authority_base,
+                trust_tier=parent.trust_tier,
+                author=parent.author,
+                published_at=parent.published_at,
+                document_type=parent.document_type,
+                metadata={
+                    "discovery_method": "linked_pdf",
+                    "parent_url": base_url,
+                    "parent_title": parent.title,
+                    "pdf_link_text": anchor_text,
+                },
+            ))
+            if len(results) >= 25:
+                break
+        return results
+
     async def _acquire_one(self, client: httpx.AsyncClient, robots: RobotsCache, c: Candidate) -> None:
         url = c.url
         if urlparse(url).scheme not in {"http", "https"}:
@@ -420,16 +613,22 @@ class AcquisitionCrawler:
                 self.skipped += 1
                 log.info("Robots disallowed: %s", url)
                 return
+        domain_dir = self.settings.raw_dir / safe_filename(c.source_domain)
+        domain_dir.mkdir(parents=True, exist_ok=True)
+        partial_name = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24] + ".part"
+        temporary_path = domain_dir / ".partial" / partial_name
         await self._polite_wait(domain)
         try:
-            response, raw = await self._get_with_retries(client, url)
+            response, downloaded_size = await self._download_to_file(client, url, temporary_path)
         except DownloadTooLarge as exc:
             self.skipped += 1
             log.warning("Download size limit reached; skipping %s: %s", url, exc)
             return
-        if response.status_code in (401, 403, 404, 410, 451):
+
+        if response.status_code in (401, 402, 403, 404, 410, 451):
+            temporary_path.unlink(missing_ok=True)
             self.skipped += 1
-            log.info("HTTP %s; skipping %s", response.status_code, url)
+            log.info("HTTP %s; not retrying or bypassing access controls: %s", response.status_code, url)
             return
         response.raise_for_status()
         final_url = str(response.url)
@@ -438,6 +637,7 @@ class AcquisitionCrawler:
         if c.metadata.get("discovered_by") == "OpenAlex":
             allowed_redirect = allowed_redirect or final_domain == "openalex.org" or final_domain.endswith(".openalex.org")
         if not allowed_redirect:
+            temporary_path.unlink(missing_ok=True)
             self.skipped += 1
             log.warning("Cross-domain redirect rejected: %s -> %s", url, final_url)
             return
@@ -446,6 +646,24 @@ class AcquisitionCrawler:
         abstract = c.abstract or ""
         author = c.author
         published_at = normalize_date_value(c.published_at)
+        with temporary_path.open("rb") as handle:
+            signature = handle.read(1024)
+        signature_lower = signature.lstrip()[:32].lower()
+        is_pdf = b"%PDF-" in signature[:1024]
+        looks_html = (
+            content_type in {"text/html", "application/xhtml+xml"}
+            or signature_lower.startswith(b"<!doctype html")
+            or signature_lower.startswith(b"<html")
+            or signature_lower.startswith(b"<head")
+        )
+        if is_pdf:
+            looks_html = False
+        if not is_pdf and not looks_html:
+            temporary_path.unlink(missing_ok=True)
+            self.skipped += 1
+            log.warning("Invalid PDF or unsupported content type %s: %s", content_type or "unknown", url)
+            return
+        raw = temporary_path.read_bytes() if looks_html else b""
         metadata: dict[str, Any] = dict(c.metadata)
         metadata.update({
             "final_url": final_url,
@@ -460,7 +678,8 @@ class AcquisitionCrawler:
             "trust_tier": c.trust_tier,
             "authority_base": c.authority_base,
             "acquired_at": datetime.now(timezone.utc).isoformat(),
-            "bytes_downloaded": len(raw),
+            "bytes_downloaded": downloaded_size,
+            "resumable_download": True,
         })
 
         signature = raw.lstrip()[:32].lower()
@@ -477,14 +696,9 @@ class AcquisitionCrawler:
             self.skipped += 1
             log.warning("Unsupported content type %s; expected PDF or HTML: %s", content_type or "unknown", url)
             return
-        domain_dir = self.settings.raw_dir / safe_filename(c.source_domain)
-        domain_dir.mkdir(parents=True, exist_ok=True)
         ext = ".pdf" if is_pdf else ".html"
         file_path = domain_dir / f"{safe_filename(title or Path(urlparse(final_url).path).stem)}-{uuid.uuid4().hex[:8]}{ext}"
-        temporary_path = file_path.with_name(file_path.name + ".part")
-        temporary_path.write_bytes(raw)
-        temporary_path.replace(file_path)
-        digest = sha256_file(file_path)
+        digest = sha256_file(temporary_path)
         duplicate = existing_hash(digest)
         if duplicate and duplicate.get("canonical_url") != canonical:
             file_path.unlink(missing_ok=True)
@@ -498,6 +712,7 @@ class AcquisitionCrawler:
             if previous_file and previous_file != file_path:
                 previous_file.unlink(missing_ok=True)
 
+        temporary_path.replace(file_path)
         if is_pdf:
             try:
                 text, pdf_meta = extract_pdf(file_path)
@@ -557,6 +772,9 @@ class AcquisitionCrawler:
                 finally:
                     await page.close()
                 metadata["rendered_with_playwright"] = True
+            linked_candidates = self._linked_pdf_candidates(html, final_url, c)
+            if linked_candidates:
+                self.discovered_pdf_links += enqueue_candidates(linked_candidates)
             try:
                 text, html_meta = extract_html(html, final_url)
             except Exception as exc:

@@ -195,3 +195,70 @@ def test_metadata_only_scholarly_record_without_full_text_link_is_not_reacquired
         metadata={"discovery_method": "crossref_api"},
     )
     assert not _metadata_record_can_be_reacquired(candidate)
+
+
+@pytest.mark.asyncio
+async def test_download_to_file_resumes_with_http_range(tmp_path):
+    payload = b"complete-pdf-payload"
+    calls = []
+
+    def handler(request):
+        calls.append(request.headers.get("range"))
+        if request.headers.get("range") == "bytes=7-":
+            return httpx.Response(
+                206,
+                headers={"content-range": f"bytes 7-{len(payload)-1}/{len(payload)}"},
+                content=payload[7:],
+                request=request,
+            )
+        return httpx.Response(200, content=payload, request=request)
+
+    transport = httpx.MockTransport(handler)
+    partial = tmp_path / "paper.part"
+    partial.write_bytes(payload[:7])
+    async with httpx.AsyncClient(transport=transport) as client:
+        response, size = await _crawler()._download_to_file(
+            client, "https://example.org/paper.pdf", partial
+        )
+
+    assert response.status_code == 206
+    assert calls == ["bytes=7-"]
+    assert size == len(payload)
+    assert partial.read_bytes() == payload
+
+
+@pytest.mark.asyncio
+async def test_download_to_file_restarts_when_server_ignores_range(tmp_path):
+    payload = b"full-file-from-server"
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=payload, request=request)
+    )
+    partial = tmp_path / "paper.part"
+    partial.write_bytes(b"stale-partial-data")
+    async with httpx.AsyncClient(transport=transport) as client:
+        _, size = await _crawler()._download_to_file(
+            client, "https://example.org/paper.pdf", partial
+        )
+    assert size == len(payload)
+    assert partial.read_bytes() == payload
+
+
+def test_linked_pdf_discovery_only_queues_same_source_pdf_links():
+    parent = Candidate(
+        url="https://research.example/article",
+        title="Gold and real yields",
+        source_name="Research Institute",
+        source_domain="research.example",
+        source_category="research_report",
+    )
+    html = '''
+      <a href="/files/gold-study.pdf">Download PDF</a>
+      <a href="https://cdn.other.example/paper.pdf">External PDF</a>
+      <a href="/about">About</a>
+    '''
+    links = AcquisitionCrawler._linked_pdf_candidates(
+        html, "https://research.example/article", parent
+    )
+    assert len(links) == 1
+    assert links[0].url == "https://research.example/files/gold-study.pdf"
+    assert links[0].metadata["discovery_method"] == "linked_pdf"

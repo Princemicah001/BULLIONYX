@@ -310,7 +310,8 @@ class DiscoveryEngine:
         headers = {}
         results: list[Candidate] = []
         per_page = min(25, max(5, limit))
-        pages_per_query = max(1, min(8, (limit + per_page - 1) // per_page))
+        # Allow deep, resumable discovery runs; 40 pages x 25 works per query is the hard safety cap.
+        pages_per_query = max(1, min(40, (limit + per_page - 1) // per_page))
         for query in self.registry.queries:
             cursor = "*"
             for _page in range(pages_per_query):

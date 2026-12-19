@@ -92,6 +92,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=None, help="Maximum new candidate attempts; already-acquired records do not consume the limit")
     p.add_argument("--report-out", type=Path, default=Path("data/reports/last_acquisition_report.json"))
 
+    p = sub.add_parser("harvest", help="Discover and continuously acquire PDFs into the persistent queue")
+    p.add_argument("--sources", type=Path, default=DEFAULT_SOURCE_CONFIG)
+    p.add_argument("--per-source-limit", type=int, default=150)
+    p.add_argument("--batch-size", type=int, default=250)
+    p.add_argument("--target-pdfs", type=int, default=3000)
+    p.add_argument("--no-scholarly", action="store_true")
+    p.add_argument("--out", type=Path, default=Path("data/reports/harvest_candidates.jsonl"))
+
+    sub.add_parser("queue-status", help="Show persistent acquisition queue state")
+
     p = sub.add_parser("import-candidates", help="Import manually curated URLs from CSV into candidate JSONL")
     p.add_argument("csv_file", type=Path)
     p.add_argument("--out", type=Path, default=Path("data/reports/user_candidates.jsonl"))
@@ -183,6 +193,68 @@ def main() -> None:
             "report": str(args.report_out),
             "corpus": acquisition_report["corpus"],
         }, indent=2, default=str))
+
+    elif args.command == "harvest":
+        init_db()
+        register_sources(args.sources)
+
+        async def harvest():
+            discovery = DiscoveryEngine(args.sources)
+            candidates = await discovery.discover(
+                args.per_source_limit, not args.no_scholarly
+            )
+            _export_candidates(args.out, candidates)
+            crawler = AcquisitionCrawler(args.sources)
+            batches = []
+            first_batch = True
+            while True:
+                corpus_before = stats()
+                current_pdfs = int(corpus_before.get("pdfs_acquired", 0))
+                if current_pdfs >= args.target_pdfs:
+                    break
+                batch = await crawler.run(
+                    candidates if first_batch else [],
+                    args.batch_size,
+                )
+                first_batch = False
+                batches.append(batch)
+                corpus_after = stats()
+                qstats = batch.get("queue") or {}
+                print(json.dumps({
+                    "batch": len(batches),
+                    "attempted": batch.get("attempted", 0),
+                    "pdfs_acquired": corpus_after.get("pdfs_acquired", 0),
+                    "target_pdfs": args.target_pdfs,
+                    "queue": qstats,
+                }, default=str), flush=True)
+                if batch.get("attempted", 0) == 0 or qstats.get("pending", 0) == 0:
+                    break
+            final_corpus = stats()
+            from .acquisition_queue import queue_stats
+            return {
+                "discovered": len(candidates),
+                "candidate_file": str(args.out),
+                "batches": len(batches),
+                "batch_totals": {
+                    key: sum(int(batch.get(key, 0)) for batch in batches)
+                    for key in (
+                        "attempted", "acquired", "metadata_only", "duplicates",
+                        "needs_ocr", "failed", "skipped", "discovered_pdf_links",
+                    )
+                },
+                "pdfs_acquired": final_corpus.get("pdfs_acquired", 0),
+                "target_pdfs": args.target_pdfs,
+                "remaining_to_target": max(0, args.target_pdfs - int(final_corpus.get("pdfs_acquired", 0))),
+                "queue": queue_stats(),
+                "corpus": final_corpus,
+            }
+
+        print(json.dumps(asyncio.run(harvest()), indent=2, default=str))
+
+    elif args.command == "queue-status":
+        init_db()
+        from .acquisition_queue import queue_stats
+        print(json.dumps(queue_stats(), indent=2))
 
     elif args.command == "import-candidates":
         candidates = _import_candidate_csv(args.csv_file)

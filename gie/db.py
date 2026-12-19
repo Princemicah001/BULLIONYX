@@ -123,6 +123,24 @@ def init_db() -> None:
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             UNIQUE(document_id, chunk_index)
         )""",
+        """CREATE TABLE IF NOT EXISTS acquisition_queue (
+            id BIGSERIAL PRIMARY KEY,
+            canonical_url TEXT NOT NULL UNIQUE,
+            candidate JSONB NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            outcome TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 5,
+            available_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            locked_at TIMESTAMPTZ,
+            lock_token TEXT,
+            last_error TEXT,
+            last_status_code INTEGER,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_acquisition_queue_ready ON acquisition_queue(status, available_at, id)",
+        "CREATE INDEX IF NOT EXISTS idx_acquisition_queue_lease ON acquisition_queue(status, locked_at)",
         "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS search_text TEXT",
         "UPDATE chunks SET search_text=content WHERE search_text IS NULL",
         "ALTER TABLE chunks ALTER COLUMN search_text SET NOT NULL",
@@ -376,6 +394,9 @@ def stats() -> dict[str, Any]:
             """SELECT
                 (SELECT COUNT(*) FROM sources WHERE is_enabled) AS sources,
                 (SELECT COUNT(*) FROM documents) AS documents,
+                (SELECT COUNT(DISTINCT sha256) FROM documents
+                    WHERE content_type='application/pdf' AND file_path IS NOT NULL
+                      AND sha256 IS NOT NULL AND status <> 'duplicate') AS pdfs_acquired,
                 (SELECT COUNT(*) FROM documents WHERE status IN ('downloaded','extracted','scored','indexed')) AS processed,
                 (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
                 (SELECT COUNT(*) FROM chunks) AS chunks,

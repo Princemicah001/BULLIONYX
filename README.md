@@ -46,6 +46,24 @@ sudo apt install -y tesseract-ocr tesseract-ocr-eng
 
 PyMuPDF invokes Tesseract for image-only PDF pages. OCR can be tuned with `OCR_LANGUAGES`, `OCR_DPI` and `OCR_MAX_PAGES` in `.env`. Set `OCR_ENABLED=false` to disable it. A PDF that still cannot be OCRed remains marked `needs_ocr`; it is not silently indexed as empty text.
 
+## Large-scale PDF harvest
+
+The acquisition queue is stored in PostgreSQL. Candidate URLs are persisted once, jobs are claimed with database leases, interrupted worker leases become reclaimable, and transient network/server failures use exponential backoff. File downloads stream to disk and resume with HTTP Range when the host supports it. PDF counts include only validated PDF files with a recorded checksum; HTML captures and metadata-only records do not count toward the 3,000-PDF target.
+
+Run the continuous harvest command:
+
+```bash
+gie harvest --target-pdfs 3000 --per-source-limit 150 --batch-size 250
+```
+
+The command performs one discovery pass, persists the results, and processes queued work in batches until the target is met or no immediately runnable jobs remain. Candidate pages can contribute up to 25 same-source PDF links each. Run it again to discover additional pages and resume queued work. Jobs waiting for retry backoff or marked as permanently failed remain visible:
+
+```bash
+gie queue-status
+```
+
+HTTP 401/402/403/404/410/451 responses are not bypassed. Transient network errors and HTTP 408/425/429/5xx responses are retried with bounded exponential backoff. The crawler continues to respect robots.txt, domain redirect controls, download-size limits and the scholarly API licence gate. Rights review remains a separate human decision.
+
 ## Acquisition batches
 
 Run the saved candidate catalogue in controlled batches:
