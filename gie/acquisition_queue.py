@@ -136,6 +136,46 @@ def finish_job(
         return str(row["status"]) if row else "missing"
 
 
+def retry_permanent_failures(limit: int | None = None) -> int:
+    """Return exhausted transient jobs to the queue for an operator-approved retry."""
+    with connect() as conn:
+        if limit is None:
+            row = conn.execute(
+                """WITH retried AS (
+                       UPDATE acquisition_queue
+                       SET status='pending', attempts=0, available_at=NOW(),
+                           locked_at=NULL, lock_token=NULL, last_error=NULL,
+                           last_status_code=NULL, outcome='operator_requeued',
+                           updated_at=NOW()
+                       WHERE status='permanent_failure'
+                       RETURNING id
+                   )
+                   SELECT COUNT(*) AS count FROM retried"""
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """WITH picked AS (
+                       SELECT id FROM acquisition_queue
+                       WHERE status='permanent_failure'
+                       ORDER BY updated_at, id
+                       LIMIT %s
+                       FOR UPDATE SKIP LOCKED
+                   ), retried AS (
+                       UPDATE acquisition_queue q
+                       SET status='pending', attempts=0, available_at=NOW(),
+                           locked_at=NULL, lock_token=NULL, last_error=NULL,
+                           last_status_code=NULL, outcome='operator_requeued',
+                           updated_at=NOW()
+                       FROM picked
+                       WHERE q.id=picked.id
+                       RETURNING q.id
+                   )
+                   SELECT COUNT(*) AS count FROM retried""",
+                (max(1, int(limit)),),
+            ).fetchone()
+    return int(row["count"]) if row else 0
+
+
 def queue_stats() -> dict[str, int]:
     with connect() as conn:
         rows = conn.execute(

@@ -356,3 +356,18 @@ async def test_download_to_file_applies_auth_header_without_query_parameter(tmp_
     assert seen["authorization"] == "Bearer test-secret"
     assert "api_key" not in seen["url"]
     assert "test-secret" not in seen["url"]
+
+
+
+def test_arxiv_public_pdf_endpoint_can_be_acquired_without_cc_reuse_license():
+    from gie.crawler import _may_download_scholarly_full_text
+
+    assert _may_download_scholarly_full_text(
+        "arxiv_api", None, full_text_url="https://arxiv.org/pdf/2401.01234"
+    )
+    assert not _may_download_scholarly_full_text(
+        "arxiv_api", None, full_text_url="https://evil.example/pdf/2401.01234"
+    )
+    assert not _may_download_scholarly_full_text(
+        "arxiv_api", None, full_text_url="http://arxiv.org/pdf/2401.01234"
+    )

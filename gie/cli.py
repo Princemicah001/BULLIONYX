@@ -101,6 +101,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, default=Path("data/reports/harvest_candidates.jsonl"))
 
     sub.add_parser("queue-status", help="Show persistent acquisition queue state")
+    p = sub.add_parser("queue-retry-failed", help="Requeue jobs that exhausted transient retries")
+    p.add_argument("--limit", type=int, default=None)
 
     p = sub.add_parser("import-candidates", help="Import manually curated URLs from CSV into candidate JSONL")
     p.add_argument("csv_file", type=Path)
@@ -257,6 +259,12 @@ def main() -> None:
         init_db()
         from .acquisition_queue import queue_stats
         print(json.dumps(queue_stats(), indent=2))
+
+    elif args.command == "queue-retry-failed":
+        init_db()
+        from .acquisition_queue import retry_permanent_failures, queue_stats
+        count = retry_permanent_failures(args.limit)
+        print(json.dumps({"requeued": count, "queue": queue_stats()}, indent=2))
 
     elif args.command == "import-candidates":
         candidates = _import_candidate_csv(args.csv_file)

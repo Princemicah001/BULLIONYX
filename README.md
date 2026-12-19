@@ -60,7 +60,10 @@ The command performs one discovery pass, persists the results, and processes que
 
 ```bash
 gie queue-status
+gie queue-retry-failed
 ```
+
+Use `gie queue-retry-failed --limit 100` to manually requeue up to 100 jobs that exhausted transient retries. Permanent access denials and robots exclusions are not silently retried.
 
 HTTP 401/402/403/404/410/451 responses are not bypassed. Transient network errors and HTTP 408/425/429/5xx responses are retried with bounded exponential backoff. The crawler continues to respect robots.txt, domain redirect controls, download-size limits and the scholarly API licence gate. Rights review remains a separate human decision.
 

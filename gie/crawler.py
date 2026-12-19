@@ -84,16 +84,26 @@ def _may_download_scholarly_full_text(
     discovery_method: str | None,
     license_url: str | None,
     allow_unverified: bool = False,
+    full_text_url: str | None = None,
 ) -> bool:
-    """Require a recognised reuse licence for API-discovered scholarly full text.
+    """Apply source-specific acquisition rules; downloading never approves reuse.
 
-    The explicit override permits acquisition only; it never approves indexing
-    or removes the mandatory human rights review.
+    OpenAlex and Crossref publisher copies require a recognised reuse licence.
+    arXiv PDFs are public preprint distribution endpoints, restricted here to
+    HTTPS arxiv.org PDF paths. Rights review remains pending for every record.
     """
-    if discovery_method in {"openalex_api", "crossref_api", "arxiv_api"}:
+    if discovery_method == "arxiv_api":
+        if allow_unverified:
+            return True
+        parsed = urlsplit(full_text_url or "")
+        return (
+            parsed.scheme.lower() == "https"
+            and (parsed.hostname or "").lower() in {"arxiv.org", "export.arxiv.org"}
+            and parsed.path.startswith("/pdf/")
+        )
+    if discovery_method in {"openalex_api", "crossref_api"}:
         return _license_is_permissive(license_url) or allow_unverified
     return True
-
 
 def _metadata_record_can_be_reacquired(candidate: Candidate, allow_unverified: bool = False) -> bool:
     """Return true only when a metadata-only record now has eligible full text."""
@@ -108,7 +118,7 @@ def _metadata_record_can_be_reacquired(candidate: Candidate, allow_unverified: b
         else False
     )
     return has_full_text and _may_download_scholarly_full_text(
-        method, candidate.licence_url, allow_unverified
+        method, candidate.licence_url, allow_unverified, candidate.url
     )
 
 
@@ -692,6 +702,7 @@ class AcquisitionCrawler:
             discovery_method,
             c.licence_url,
             self.settings.allow_unverified_license_downloads,
+            c.url,
         ):
             self._store_metadata_only(c, source_id, canonical)
             self.skipped += 1
