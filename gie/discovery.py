@@ -343,7 +343,11 @@ class DiscoveryEngine:
                             *(work.get("locations") or []),
                         ]
                         content_pdf_url = (work.get("content_urls") or {}).get("pdf")
-                        use_content_api = bool(content_pdf_url and self.settings.openalex_api_key)
+                        use_content_api = bool(
+                            content_pdf_url
+                            and self.settings.openalex_api_key
+                            and self.settings.openalex_content_api_enabled
+                        )
                         selected_location = None
                         selected_license_url = None
                         seen_pdf_urls: set[str] = set()

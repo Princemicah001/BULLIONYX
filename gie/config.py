@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     ocr_max_pages: int = 500
     ocr_min_page_chars: int = 30
     openalex_api_key: str = ""
+    openalex_content_api_enabled: bool = False
     openalex_mailto: str = ""
     crossref_mailto: str = ""
     embedding_model: str = "BAAI/bge-small-en-v1.5"
