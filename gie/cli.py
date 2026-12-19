@@ -201,11 +201,27 @@ def main() -> None:
         register_sources(args.sources)
 
         async def harvest():
+            from .acquisition_queue import enqueue_candidates
+
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text("", encoding="utf-8")
+            checkpointed_candidates = 0
+            queued_candidates = 0
+
+            def checkpoint(batch: list[Candidate]) -> None:
+                nonlocal checkpointed_candidates, queued_candidates
+                queued_candidates += enqueue_candidates(batch)
+                with args.out.open("a", encoding="utf-8") as handle:
+                    for candidate in batch:
+                        handle.write(json.dumps(asdict(candidate), ensure_ascii=False) + "\\n")
+                checkpointed_candidates += len(batch)
+
             discovery = DiscoveryEngine(args.sources)
             candidates = await discovery.discover(
-                args.per_source_limit, not args.no_scholarly
+                args.per_source_limit,
+                not args.no_scholarly,
+                on_batch=checkpoint,
             )
-            _export_candidates(args.out, candidates)
             crawler = AcquisitionCrawler(args.sources)
             batches = []
             first_batch = True
@@ -237,6 +253,8 @@ def main() -> None:
             from .acquisition_queue import queue_stats
             return {
                 "discovered": len(candidates),
+                "checkpointed_candidates": checkpointed_candidates,
+                "queued_candidates": queued_candidates,
                 "candidate_file": str(args.out),
                 "batches": len(batches),
                 "batch_totals": {
