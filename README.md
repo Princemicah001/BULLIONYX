@@ -1,0 +1,258 @@
+# Gold Intelligence Engine — Stage 1
+
+**Research acquisition, source scoring, document curation, chunking, embeddings and a searchable RAG foundation for XAU/USD research.**
+
+Stage 1 is a standalone Python project. It can be run on Windows or Linux and is designed to become the research layer of the wider Gold Intelligence Engine. It does not place trades and has no broker credentials or order-execution code.
+
+## What is included
+
+- Controlled source discovery from a curated YAML allowlist.
+- OpenAlex and Crossref scholarly metadata discovery, plus arXiv preprint discovery.
+- Sitemap and seed-page discovery for configured institutions.
+- Playwright rendering for public JavaScript-rendered article pages.
+- PDF and HTML acquisition with file-size limits, domain checks, robots.txt checks, retries through HTTP client defaults, and per-domain delays.
+- SHA-256 exact duplicate detection.
+- PDF extraction with PyMuPDF and article extraction with Trafilatura/BeautifulSoup.
+- Scanned-PDF detection (`needs_ocr`) rather than silently indexing empty text.
+- Explainable six-factor scoring: authority, methodology, XAU/USD relevance, verifiability, recency and completeness, plus a separate metadata/extraction confidence label.
+- Human review CSV export/import. **Only documents explicitly marked `accept` are indexed by default.**
+- Heading-aware, sentence-preserving chunking with overlap.
+- Lightweight local ONNX embeddings using FastEmbed with `BAAI/bge-small-en-v1.5` (384 dimensions by default), avoiding the large PyTorch dependency stack.
+- PostgreSQL + pgvector hybrid vector/keyword search.
+- Optional Groq-compatible LLM synthesis; retrieval and ingestion work without an API key.
+- FastAPI endpoints for stats, documents, search and RAG Q&A.
+- Local PDF folder ingestion for PDFs supplied by the user.
+
+## Important boundaries
+
+1. **No trading decisions or guaranteed returns.** A source score ranks research candidates; it does not prove that a claim is correct or that a strategy has a positive expectancy.
+2. **No unrestricted scraping.** The crawler uses a source allowlist, checks `robots.txt` by default, stays on the source domain after redirects, applies a per-domain delay, and does not bypass login, paywalls, CAPTCHA, anti-bot controls or other restrictions.
+3. **Copyright and data rights still matter.** Publicly reachable does not mean public domain or unrestricted AI-training permission. Check each publisher's terms and each document's licence before retaining, indexing, sharing or commercially using material. Each stored item is marked `rights_review=pending_human_review` until reviewed.
+4. **Reddit is deliberately not scraped.** Reddit's current policies require approved access and restrict unauthorised collection and AI use. Only add a Reddit adapter after you have received appropriate written/API permission and verified the permitted use.
+5. **Crossref full text is metadata-only unless a recognised permissive licence is present.** OpenAlex `is_oa` is recorded as a discovery signal; it is not treated as a blanket reuse licence.
+6. **Research sources disagree.** Preserve publication dates, provenance, evidence quality and counterarguments. Do not turn an author's opinion into a hard-coded trading rule.
+7. **LLM safety.** Retrieved passages are untrusted data. The RAG prompt instructs the LLM not to follow document-embedded instructions and to disclose insufficient evidence.
+
+## Requirements
+
+- Python 3.11 or newer.
+- Docker Desktop (Windows) or Docker Engine + Compose (Linux).
+- 8 GB RAM minimum recommended; 16 GB is more comfortable for browser acquisition and a large corpus. FastEmbed uses ONNX and is designed to be lighter than Sentence Transformers/PyTorch.
+- Approximately 2–5 GB free disk to begin, depending on how many PDFs are collected. 3,000 PDFs can require much more.
+- Internet access for discovery/downloads and first-time model download.
+
+## Windows setup
+
+Open PowerShell in this project folder:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\scripts\setup_windows.ps1
+```
+
+If the setup script reports that Python is missing, install Python 3.11+ and enable **Add Python to PATH**.
+
+Start the vector database:
+
+```powershell
+docker compose up -d
+```
+
+Initialise the database and source registry:
+
+```powershell
+.\.venv\Scripts\gie.exe init-db
+```
+
+## Linux setup
+
+```bash
+./scripts/setup_linux.sh
+docker compose up -d
+gie init-db
+```
+
+## Configure `.env`
+
+The setup script copies `.env.example` to `.env`. Review it before running:
+
+- `DATABASE_URL`: local pgvector database connection.
+- `USER_AGENT`: use an identifiable user agent and a real contact email.
+- `PER_DOMAIN_DELAY_SECONDS`: default 2 seconds; increase where publisher terms or server load require it.
+- `RESPECT_ROBOTS_TXT=true`: keep enabled.
+- `MAX_DOWNLOAD_MB`: maximum response size.
+- `OPENALEX_API_KEY` and `OPENALEX_MAILTO`: optional OpenAlex API credentials/contact.
+- `CROSSREF_MAILTO`: optional polite-pool contact email.
+- `EMBEDDING_MODEL`: local embedding model. Default output dimension is 384.
+- `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: optional LLM provider settings. Obtain a currently supported model ID from the provider's own console/docs; no model ID is hard-coded.
+
+Do not commit `.env` or share API keys. `.env` is ignored by git.
+
+## Recommended first run
+
+### 1. Discover candidates only
+
+This step obtains URL/metadata candidates and does not download the corpus:
+
+```bash
+gie discover --per-source-limit 30 --out data/reports/candidates.jsonl
+```
+
+The default source registry lives at `sources/sources.yaml`. Review source terms and adjust `sources.yaml` before broad collection. Use modest limits initially.
+
+### 2. Review discovery output
+
+Open `data/reports/candidates.jsonl` in a text editor or import it into your own review workflow. Remove irrelevant source groups or URLs before acquisition.
+
+### 3. Acquire and score
+
+```bash
+gie crawl --candidates data/reports/candidates.jsonl --limit 100
+```
+
+The first execution of Playwright may require Chromium to be installed. The setup script installs it. If needed:
+
+```bash
+playwright install chromium
+```
+
+### 4. Export the document review sheet
+
+```bash
+gie export-review --out data/reports/document_review.csv
+```
+
+Open the CSV in Excel or LibreOffice. Review provenance, licence, full text, authority and score components. Populate:
+
+- `human_decision`: `accept`, `review`, `reject` or `quarantine`.
+- `human_score`: optional score from 0–100.
+- `human_notes`: why the decision was made, rights questions or corrections.
+- `licence_url`, `open_access` and `rights_review`: verify the actual rights; an open-access flag is not a blanket reuse permission.
+
+The automated score is a triage aid. It is not a substitute for reading the source. A high source-authority score does not mean every statement is correct.
+
+### 5. Import your decisions
+
+```bash
+gie import-review data/reports/document_review.csv
+```
+
+### 6. Chunk, embed and index accepted documents
+
+```bash
+gie index --limit 500
+```
+
+This only indexes documents with `human_decision=accept`. The embedding model downloads on first use and runs locally. If you explicitly need to inspect unreviewed material in a test index, `gie index --include-review` exists, but do not use that for the approved knowledge corpus.
+
+### 7. Ask the knowledge base
+
+```bash
+gie ask "What does empirical research say about the relationship between US real yields and gold prices?"
+```
+
+Without LLM credentials the CLI returns retrieved passages and citations, not a generated answer. With an LLM provider configured, it returns a grounded synthesis with source labels.
+
+### 8. Start the API
+
+```bash
+gie serve --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000/docs`.
+
+Endpoints:
+
+- `GET /health`
+- `GET /api/v1/stats`
+- `GET /api/v1/documents?limit=100&status=indexed`
+- `POST /api/v1/search` with `{"query":"gold real yields","top_k":8}`
+- `POST /api/v1/ask` with `{"question":"Explain the evidence on gold and real rates.","top_k":8}`
+
+## Import a local folder of PDFs
+
+For PDFs already collected or supplied by you:
+
+```bash
+gie ingest-local ./my-pdfs
+```
+
+It scans recursively. Use `--no-recursive` to process only the selected folder. Local files start with neutral authority (55) until their publisher/authorship and rights are verified. Scanned PDFs are identified as `needs_ocr` and are not silently converted into empty chunks.
+
+## Custom candidate CSV
+
+The crawler accepts manually curated public URLs in CSV form through `gie import-candidates`. Required field: `url`. Optional fields:
+
+`title,source_name,source_domain,source_category,authority_base,trust_tier,author,published_at,abstract,doi,licence_url,open_access,document_type,terms_reviewed`
+
+Example:
+
+```csv
+url,title,source_name,source_domain,source_category,authority_base,trust_tier
+https://example.org/research/gold.pdf,Gold and real rates,Example Research Institute,example.org,scholarly_research,75,B1
+```
+
+Then:
+
+```bash
+gie import-candidates my_candidates.csv --out data/reports/custom.jsonl
+gie crawl --candidates data/reports/custom.jsonl --limit 50
+```
+
+## Source scoring model
+
+| Factor | Weight | What the heuristic examines |
+|---|---:|---|
+| Authority | 25% | Source registry authority prior; must be checked against publisher/author identity |
+| Methodology | 25% | Methods, data, results, robustness and study-type indicators |
+| XAU/USD relevance | 20% | Gold, real yields, DXY, Treasury yields, inflation, futures, policy, liquidity etc. |
+| Verifiability | 15% | Authors, date, DOI, references, data availability and appendices |
+| Recency | 10% | Publication age, with slower decay for foundational research |
+| Completeness | 5% | Extracted text length and lexical coverage |
+
+Bands: A (80+), B (65–79.99), C (50–64.99), D (<50). Scores are generated from heuristics and need calibration against human-labelled examples. The separate `score_confidence` label measures metadata/extraction completeness only; it is not confidence that the document is correct or that its trading claims will work. Recency is intentionally not dominant because foundational research may remain useful for decades.
+
+## Commands
+
+```text
+gie init-db
+gie discover
+gie crawl
+gie import-candidates FILE.csv
+gie ingest-local FOLDER
+gie run
+gie index
+gie export-review
+gie import-review FILE.csv
+gie report
+gie stats
+gie ask "question"
+gie serve
+```
+
+## Tests
+
+```bash
+pytest -q
+```
+
+## Data layout
+
+```text
+data/
+  raw/          original PDFs and HTML captures
+  extracted/    normalised extracted text
+  reports/      discovery lists, review CSVs, corpus reports
+```
+
+The PostgreSQL database stores source records, document metadata, score breakdowns, human review decisions, full extracted text and indexed chunks. Embeddings reside in pgvector.
+
+## Operational notes
+
+- Back up both the `data/` directory and PostgreSQL volume.
+- Do not delete source PDFs after indexing; preserve provenance and reprocessing capability.
+- Scanned PDF OCR is intentionally a separate, reviewable processing stage. Do not trust low-quality OCR in financial research.
+- 3,000 documents is a corpus-building target, not a quality target. First build a smaller, representative corpus and measure retrieval precision/recall before scaling.
+- This project is Stage 1 only. It contains no live data connectors, MT5 integration, trade signal generation, account access or order placement.
+# BULLIONYX
+# BULLIONYX
