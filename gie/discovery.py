@@ -157,6 +157,12 @@ class DiscoveryEngine:
                 if new_items and on_batch:
                     on_batch(new_items)
 
+            def accept_relevant_batch(batch: list[Candidate]) -> None:
+                accept_batch([
+                    candidate for candidate in batch
+                    if self._candidate_is_relevant(candidate)
+                ])
+
             for source in self.registry.sources:
                 if source.get("access_mode") == "api":
                     continue
@@ -167,19 +173,19 @@ class DiscoveryEngine:
 
             if use_scholarly_apis:
                 academic = await self._discover_openalex(
-                    client, per_source_limit, on_batch=accept_batch
+                    client, per_source_limit, on_batch=accept_relevant_batch
                 )
-                accept_batch(academic)
+                accept_relevant_batch(academic)
 
                 arxiv = await self._discover_arxiv(
-                    client, per_source_limit, on_batch=accept_batch
+                    client, per_source_limit, on_batch=accept_relevant_batch
                 )
-                accept_batch(arxiv)
+                accept_relevant_batch(arxiv)
 
                 crossref = await self._discover_crossref(
-                    client, per_source_limit, on_batch=accept_batch
+                    client, per_source_limit, on_batch=accept_relevant_batch
                 )
-                accept_batch(crossref)
+                accept_relevant_batch(crossref)
 
             return list(found.values())
 
