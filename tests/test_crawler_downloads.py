@@ -371,3 +371,20 @@ def test_arxiv_public_pdf_endpoint_can_be_acquired_without_cc_reuse_license():
     assert not _may_download_scholarly_full_text(
         "arxiv_api", None, full_text_url="http://arxiv.org/pdf/2401.01234"
     )
+
+
+
+def test_metadata_only_arxiv_preprint_can_be_reacquired():
+    candidate = Candidate(
+        url="https://arxiv.org/pdf/2401.01234",
+        metadata={"discovery_method": "arxiv_api"},
+    )
+    assert _metadata_record_can_be_reacquired(candidate)
+
+
+def test_arxiv_reacquisition_rejects_non_arxiv_hosts():
+    candidate = Candidate(
+        url="https://evil.example/pdf/2401.01234",
+        metadata={"discovery_method": "arxiv_api"},
+    )
+    assert not _metadata_record_can_be_reacquired(candidate)

@@ -113,7 +113,11 @@ def _metadata_record_can_be_reacquired(candidate: Candidate, allow_unverified: b
         if method == "openalex_api"
         else bool(candidate.metadata.get("pdf_link"))
         if method == "crossref_api"
-        else bool(candidate.url and candidate.url.lower().split("?", 1)[0].endswith(".pdf"))
+        else bool(
+            urlsplit(candidate.url).scheme.lower() == "https"
+            and (urlsplit(candidate.url).hostname or "").lower() in {"arxiv.org", "export.arxiv.org"}
+            and urlsplit(candidate.url).path.startswith("/pdf/")
+        )
         if method == "arxiv_api"
         else False
     )
