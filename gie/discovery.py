@@ -360,7 +360,7 @@ class DiscoveryEngine:
                                 or location_candidate.get("license_id")
                             )
                             license_url = normalize_openalex_license(raw_license)
-                            if license_url and (pdf_candidate or use_content_api):
+                            if license_url and pdf_candidate:
                                 selected_location = location_candidate
                                 selected_license_url = license_url
                                 break

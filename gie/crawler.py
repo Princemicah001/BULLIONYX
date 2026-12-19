@@ -29,9 +29,10 @@ class DownloadTooLarge(ValueError):
 
 
 def _safe_metadata_url(url: str) -> str:
-    """Remove query strings and fragments before persisting resolved download URLs."""
+    """Remove credentials, query strings and fragments before persisting resolved URLs."""
     parsed = urlsplit(url)
-    return parsed._replace(query="", fragment="").geturl()
+    safe_netloc = parsed.netloc.rsplit("@", 1)[-1]
+    return parsed._replace(netloc=safe_netloc, query="", fragment="").geturl()
 
 
 def _trusted_openalex_handoff(response: httpx.Response) -> bool:
@@ -376,7 +377,19 @@ class AcquisitionCrawler:
 
     @staticmethod
     def _safe_error_message(error: Exception) -> str:
-        return re.sub(r"(?i)([?&]api_key=)[^&\\s]+", r"\\1[REDACTED]", str(error))[:1500]
+        message = str(error)
+
+        def clean_url(match: re.Match[str]) -> str:
+            raw_url = match.group(0)
+            trailing = ""
+            while raw_url and raw_url[-1] in ".,;:)]}":
+                trailing = raw_url[-1] + trailing
+                raw_url = raw_url[:-1]
+            return _safe_metadata_url(raw_url) + trailing
+
+        message = re.sub(r"https?://[^\\s'\"<>]+", clean_url, message)
+        message = re.sub(r"(?i)([?&]api_key=)[^&\\s]+", r"\\1[REDACTED]", message)
+        return message[:1500]
 
     def _record_candidate_failure(self, candidate: Candidate, error: Exception) -> None:
         """Persist transient acquisition failures so they can be retried on the next run."""
