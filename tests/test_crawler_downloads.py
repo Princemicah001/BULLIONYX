@@ -332,3 +332,27 @@ def test_error_sanitizer_removes_api_keys_and_signed_url_query_strings():
     assert "SECRET" not in message
     assert "PRIVATE" not in message
     assert "file.pdf" in message
+
+
+
+@pytest.mark.asyncio
+async def test_download_to_file_applies_auth_header_without_query_parameter(tmp_path):
+    seen = {}
+
+    def handler(request):
+        seen["authorization"] = request.headers.get("authorization")
+        seen["url"] = str(request.url)
+        return httpx.Response(200, content=b"%PDF-1.7 test", request=request)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        await _crawler()._download_to_file(
+            client,
+            "https://content.openalex.org/works/W123.pdf",
+            tmp_path / "work.part",
+            headers={"Authorization": "Bearer test-secret"},
+        )
+
+    assert seen["authorization"] == "Bearer test-secret"
+    assert "api_key" not in seen["url"]
+    assert "test-secret" not in seen["url"]

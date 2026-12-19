@@ -302,7 +302,7 @@ class AcquisitionCrawler:
 
     async def _download_to_file(
         self, client: httpx.AsyncClient, url: str, path: Path,
-        params: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> tuple[httpx.Response, int]:
         """Stream to disk and resume interrupted transfers with HTTP Range requests."""
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -314,7 +314,8 @@ class AcquisitionCrawler:
             offset = path.stat().st_size if path.exists() else 0
             request_headers = {"Range": f"bytes={offset}-"} if offset else {}
             try:
-                async with client.stream("GET", url, headers=request_headers, params=params) as response:
+                request_headers.update(headers or {})
+                async with client.stream("GET", url, headers=request_headers) as response:
                     if response.status_code == 429:
                         try:
                             remaining = int(response.headers.get("X-RateLimit-Remaining", "-1"))
@@ -707,12 +708,14 @@ class AcquisitionCrawler:
         partial_name = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24] + ".part"
         temporary_path = domain_dir / ".partial" / partial_name
         await self._polite_wait(domain)
-        download_params = None
+        download_headers = None
         if c.metadata.get("content_api_download") and self.settings.openalex_api_key:
-            download_params = {"api_key": self.settings.openalex_api_key}
+            download_headers = {
+                "Authorization": f"Bearer {self.settings.openalex_api_key}"
+            }
         try:
             response, downloaded_size = await self._download_to_file(
-                client, url, temporary_path, params=download_params
+                client, url, temporary_path, headers=download_headers
             )
         except DownloadTooLarge as exc:
             self.skipped += 1
