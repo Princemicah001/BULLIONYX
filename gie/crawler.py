@@ -38,7 +38,7 @@ def _safe_metadata_url(url: str) -> str:
 def _trusted_openalex_handoff(response: httpx.Response) -> bool:
     """Check that an external signed storage URL was handed off by OpenAlex itself."""
     history = response.history
-    if not history:
+    if len(history) != 1:
         return False
     first = history[0]
     final = urlsplit(str(response.url))
@@ -46,6 +46,7 @@ def _trusted_openalex_handoff(response: httpx.Response) -> bool:
         domain_of(str(first.url)) == "content.openalex.org"
         and first.status_code in {301, 302, 303, 307, 308}
         and final.scheme.lower() == "https"
+        and bool(final.hostname)
         and not final.username
         and not final.password
     )
@@ -412,7 +413,7 @@ class AcquisitionCrawler:
             return _safe_metadata_url(raw_url) + trailing
 
         message = re.sub(r"https?://[^\s'\"<>]+", clean_url, message)
-        message = re.sub(r"(?i)([?&]api_key=)[^&\s]+", r"\1[REDACTED]", message)
+        message = re.sub(r"(?i)(api_key=)[^&\s]+", r"\1[REDACTED]", message)
         return message[:1500]
 
     def _record_candidate_failure(self, candidate: Candidate, error: Exception) -> None:
@@ -849,7 +850,7 @@ class AcquisitionCrawler:
                 page = await browser.new_page(user_agent=self.settings.user_agent)
                 try:
                     try:
-                        await page.goto(final_url, wait_until="domcontentloaded", timeout=self.settings.request_timeout_seconds * 1000)
+                        await page.goto(response_url, wait_until="domcontentloaded", timeout=self.settings.request_timeout_seconds * 1000)
                         rendered_domain = domain_of(page.url)
                         rendered_allowed = rendered_domain == final_domain or rendered_domain.endswith("." + final_domain)
                         if c.metadata.get("discovered_by") == "OpenAlex":

@@ -14,30 +14,40 @@ RETRY_MAX_SECONDS = 3600
 
 
 def enqueue_candidates(candidates: Iterable[Any]) -> int:
-    """Persist candidates without resetting jobs that have already reached a terminal state."""
-    inserted = 0
+    """Bulk-persist candidates without resetting terminal queue states."""
+    unique: dict[str, dict[str, Any]] = {}
+    for item in candidates:
+        payload = asdict(item) if is_dataclass(item) else dict(item)
+        url = str(payload.get("url") or "").strip()
+        if not url:
+            continue
+        unique[canonicalize_url(url)] = payload
+
+    if not unique:
+        return 0
+
+    parameters = [
+        (
+            canonical,
+            json.dumps(payload, ensure_ascii=False),
+            QUEUE_MAX_ATTEMPTS,
+        )
+        for canonical, payload in unique.items()
+    ]
     with connect() as conn:
-        for item in candidates:
-            payload = asdict(item) if is_dataclass(item) else dict(item)
-            url = str(payload.get("url") or "").strip()
-            if not url:
-                continue
-            canonical = canonicalize_url(url)
-            row = conn.execute(
+        with conn.cursor() as cur:
+            cur.executemany(
                 """INSERT INTO acquisition_queue(canonical_url, candidate, status, max_attempts)
                    VALUES (%s, %s::jsonb, 'pending', %s)
                    ON CONFLICT(canonical_url) DO UPDATE
                    SET candidate=EXCLUDED.candidate, updated_at=NOW()
-                   WHERE acquisition_queue.status IN ('pending','retry_wait')
-                   RETURNING id""",
-                (canonical, json.dumps(payload, ensure_ascii=False), QUEUE_MAX_ATTEMPTS),
-            ).fetchone()
-            if row:
-                inserted += 1
-    return inserted
+                   WHERE acquisition_queue.status IN ('pending','retry_wait')""",
+                parameters,
+            )
+            return max(0, int(cur.rowcount))
 
 
-def claim_jobs(limit: int, lease_minutes: int = 45) -> list[dict[str, Any]]:
+def claim_jobs(limit: int, lease_minutes: int = 120) -> list[dict[str, Any]]:
     """Atomically claim due jobs; abandoned worker leases become claimable again."""
     if limit < 1:
         return []

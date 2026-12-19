@@ -300,3 +300,35 @@ def test_external_download_redirect_without_openalex_handoff_is_not_trusted():
         )],
     )
     assert not _trusted_openalex_handoff(response)
+
+
+
+def test_openalex_handoff_rejects_multi_hop_redirects():
+    from gie.crawler import _trusted_openalex_handoff
+
+    first = httpx.Response(
+        302,
+        request=httpx.Request("GET", "https://content.openalex.org/works/W123.pdf"),
+    )
+    second = httpx.Response(
+        302,
+        request=httpx.Request("GET", "https://redirector.example/file"),
+    )
+    final = httpx.Response(
+        200,
+        request=httpx.Request("GET", "https://storage.example/file.pdf"),
+        history=[first, second],
+    )
+    assert not _trusted_openalex_handoff(final)
+
+
+def test_error_sanitizer_removes_api_keys_and_signed_url_query_strings():
+    crawler = object.__new__(AcquisitionCrawler)
+    message = crawler._safe_error_message(
+        RuntimeError(
+            "api_key=SECRET and https://storage.example/file.pdf?X-Amz-Signature=PRIVATE"
+        )
+    )
+    assert "SECRET" not in message
+    assert "PRIVATE" not in message
+    assert "file.pdf" in message
