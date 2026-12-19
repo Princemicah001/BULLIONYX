@@ -52,3 +52,32 @@ def test_metadata_only_records_are_labelled_abstract_only():
     sources, context = _prepare_evidence([row], 10000)
     assert sources[0]["evidence_scope"] == "abstract_only"
     assert "ABSTRACT ONLY" in context
+
+
+def test_prepare_evidence_excludes_sources_truncated_out_of_context():
+    first = {
+        "id": 11, "document_id": "doc-1", "title": "First paper",
+        "canonical_url": "https://example.org/first", "original_url": "https://example.org/first",
+        "doi": "10.1000/first", "author": "A Author", "published_at": "2021-01-01",
+        "source_name": "Example Journal", "source_domain": "example.org",
+        "source_category": "journal", "document_type": "article",
+        "content_type": "application/pdf", "score_total": 80, "score_band": "A",
+        "rights_review": "permission_granted", "heading": "Findings",
+        "chunk_index": 0, "content": "First paper evidence passage.",
+    }
+    second = {
+        **first, "id": 22, "document_id": "doc-2", "title": "Second paper",
+        "canonical_url": "https://other.example/second",
+        "original_url": "https://other.example/second",
+        "doi": "10.1000/second", "source_name": "Other Journal",
+        "source_domain": "other.example", "content": "Second paper evidence passage.",
+    }
+
+    _, first_context = _prepare_evidence([first], 10000)
+    sources, combined_context = _prepare_evidence([first, second], len(first_context))
+
+    assert len(sources) == 1
+    assert sources[0]["title"] == "First paper"
+    assert "[S1]" in combined_context
+    assert "[S2]" not in combined_context
+    assert "Second paper evidence passage" not in combined_context

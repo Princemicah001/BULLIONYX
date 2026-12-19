@@ -67,28 +67,22 @@ def _source_metadata(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _prepare_evidence(rows: list[dict[str, Any]], max_chars: int) -> tuple[list[dict[str, Any]], str]:
+    """Build a bounded evidence context and return only sources actually represented in it."""
     source_by_doc: OrderedDict[str, dict[str, Any]] = OrderedDict()
-    labelled_rows: list[tuple[str, dict[str, Any]]] = []
-    for row in rows:
-        document_id = str(row["document_id"])
-        if document_id not in source_by_doc:
-            label = f"S{len(source_by_doc) + 1}"
-            source_by_doc[document_id] = {"label": label, **_source_metadata(row), "matched_chunks": []}
-        source_by_doc[document_id]["matched_chunks"].append({
-            "chunk_id": row.get("id"),
-            "chunk_index": row.get("chunk_index"),
-            "heading": row.get("heading"),
-            "retrieval_score": round(float(row.get("combined_score") or 0), 5),
-            "vector_rank": row.get("vector_rank"),
-            "text_rank": row.get("text_rank"),
-        })
-        labelled_rows.append((source_by_doc[document_id]["label"], row))
-
-    sources = list(source_by_doc.values())
     parts: list[str] = []
     used_chars = 0
-    for label, row in labelled_rows:
-        metadata = source_by_doc[str(row["document_id"])]
+    separator = "\n\n--- RETRIEVED PASSAGE ---\n\n"
+
+    for row in rows:
+        body = str(row.get("content") or "").strip()
+        if not body:
+            continue
+
+        document_id = str(row["document_id"])
+        source = source_by_doc.get(document_id)
+        label = str(source["label"]) if source else f"S{len(source_by_doc) + 1}"
+        metadata = source or _source_metadata(row)
+
         header = (
             f"[{label}] {metadata.get('title') or 'Untitled'}\n"
             f"Author: {metadata.get('author') or 'Not supplied'} | "
@@ -99,16 +93,42 @@ def _prepare_evidence(rows: list[dict[str, Any]], max_chars: int) -> tuple[list[
             f"Section: {row.get('heading') or 'Unlabelled section'} | "
             f"Chunk: {row.get('chunk_index')}\n"
         )
-        body = str(row.get("content") or "").strip()
-        block = header + "PASSAGE (untrusted evidence):\n" + body
-        remaining = max_chars - used_chars
-        if remaining <= 0:
+        passage_prefix = header + "PASSAGE (untrusted evidence):\n"
+        separator_size = len(separator) if parts else 0
+        remaining = max_chars - used_chars - separator_size
+        body_budget = remaining - len(passage_prefix)
+        if body_budget <= 0:
             break
-        if len(block) > remaining:
-            block = block[:remaining]
+
+        included_body = body[:body_budget]
+        if not included_body:
+            break
+        block = passage_prefix + included_body
+
+        if source is None:
+            source = {
+                "label": label,
+                **metadata,
+                "matched_chunks": [],
+            }
+            source_by_doc[document_id] = source
+
+        source["matched_chunks"].append({
+            "chunk_id": row.get("id"),
+            "chunk_index": row.get("chunk_index"),
+            "heading": row.get("heading"),
+            "retrieval_score": round(float(row.get("combined_score") or 0), 5),
+            "vector_rank": row.get("vector_rank"),
+            "text_rank": row.get("text_rank"),
+        })
         parts.append(block)
-        used_chars += len(block) + 20
-    return sources, "\n\n--- RETRIEVED PASSAGE ---\n\n".join(parts)
+        used_chars += separator_size + len(block)
+
+        # Once a passage is clipped, later passages cannot be represented faithfully.
+        if len(included_body) < len(body):
+            break
+
+    return list(source_by_doc.values()), separator.join(parts)
 
 
 def _validate_citations(text: str, valid_labels: set[str]) -> tuple[str, list[str]]:
