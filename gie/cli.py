@@ -141,6 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("rag-eval", help="Measure retrieval against a DOI-labelled JSONL benchmark")
     p.add_argument("--dataset", type=Path, default=Path("data/evaluation/xauusd_rag_eval.jsonl"))
     p.add_argument("--top-k", type=int, default=8)
+    p.add_argument("--out", type=Path, default=Path("data/reports/retrieval_evaluation.json"))
 
     p = sub.add_parser("serve", help="Start the FastAPI RAG API")
     p.add_argument("--host", default="127.0.0.1")
@@ -335,8 +336,12 @@ def main() -> None:
         print(json.dumps(answer(args.question, args.top_k), indent=2, default=str))
 
     elif args.command == "rag-eval":
-        init_db()
-        print(json.dumps(evaluate_retrieval(args.dataset, args.top_k), indent=2, default=str))
+        # Retrieval evaluation is read-only; schema initialization is unnecessary.
+        report = evaluate_retrieval(args.dataset, args.top_k)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+        print(json.dumps(report, indent=2, default=str))
+        print(f"\\nSaved retrieval evaluation to {args.out}")
 
     elif args.command == "serve":
         import uvicorn
