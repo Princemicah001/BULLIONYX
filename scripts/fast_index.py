@@ -16,7 +16,6 @@ from typing import Any
 
 from pgvector import Vector
 
-from gie.config import get_settings
 from gie.db import connect
 from gie.embeddings import embed_texts
 from gie.chunking import semantic_chunks
