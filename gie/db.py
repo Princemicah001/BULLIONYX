@@ -238,7 +238,7 @@ def update_rights_review(canonical_url: str, rights_review: str, rights_notes: s
         cur = conn.execute(
             """UPDATE documents
                SET metadata = metadata || jsonb_build_object(
-                   'rights_review', %s,
+                   'rights_review', %s::text,
                    'rights_reviewed_at', NOW()::text
                ) || CASE WHEN %s::text IS NULL THEN '{}'::jsonb
                          ELSE jsonb_build_object('rights_notes', %s::text) END,
