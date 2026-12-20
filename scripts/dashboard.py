@@ -66,7 +66,7 @@ class Store:
                     WHERE extracted_text IS NOT NULL AND length(extracted_text) >= 150
                   ) AS extracted_docs,
                   (SELECT COUNT(*) FROM documents
-                    WHERE extracted_text IS NOT NULL AND length(extracted_text) >= 150
+                    WHERE extracted_text IS NOT NULL AND length(btrim(extracted_text)) >= 150
                       AND status IN ('scored','extracted','downloaded')
                       AND human_decision='accept'
                       AND metadata->>'rights_review' = ANY(%s)
