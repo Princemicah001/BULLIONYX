@@ -80,6 +80,26 @@ gie crawl --candidates data/reports/candidates.jsonl --limit 250 \
 
 Every run writes a JSON report containing the run counts and total corpus counts, including metadata-only records, duplicates, OCR holds, failures and rights-review backlog. Acquisition does not approve rights or index documents. Export and review the CSV before running `gie index`.
 
+## Corpus quality and retrieval evaluation
+
+Run the read-only corpus audit:
+
+```bash
+python scripts/corpus_audit.py
+```
+
+It reports extraction completeness, DOI coverage, score bands, source domains, chunk/embedding integrity and the number of documents currently eligible for retrieval. The report is saved to `data/reports/corpus_audit.json`. It does not modify PostgreSQL.
+
+Run the DOI-labelled XAU/USD retrieval benchmark:
+
+```bash
+gie rag-eval --top-k 8
+```
+
+The benchmark is stored in `data/evaluation/xauusd_rag_eval.jsonl`; the report is saved to `data/reports/retrieval_evaluation.json`. It measures document-level Hit Rate, MRR, Precision, Recall and nDCG. It also reports **corpus DOI coverage** separately: a reference absent from the indexed corpus is a corpus coverage gap, not a ranking failure. Retrieval evaluation does not call the LLM and does not measure synthesis accuracy or trading performance.
+
+Both tools use the existing indexed/accepted/retrieval-eligible set. The `rights_review` field is a database workflow flag, not independent verification of legal reuse rights.
+
 ## Live corpus dashboard
 
 Run the dashboard in a separate terminal while acquisition, extraction, chunking or embedding continues:
