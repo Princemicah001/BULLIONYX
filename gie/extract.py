@@ -29,6 +29,11 @@ class OCRUnavailableError(ValueError):
         super().__init__(message)
         self.extraction_metadata = extraction_metadata or {}
 
+    def __reduce__(self):
+        # Preserve page-level OCR diagnostics when this error crosses a
+        # ProcessPoolExecutor boundary.
+        return (self.__class__, (str(self), self.extraction_metadata))
+
 
 class OCRIncompleteError(OCRUnavailableError):
     """A PDF contains pages that were skipped or not successfully OCRed."""
