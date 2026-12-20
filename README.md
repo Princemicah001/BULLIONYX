@@ -139,6 +139,7 @@ The setup script copies `.env.example` to `.env`. Review it before running:
 - `USER_AGENT`: use an identifiable user agent and a real contact email.
 - `PER_DOMAIN_DELAY_SECONDS`: default 2 seconds between request starts for the same host.
 - `ACQUISITION_CONCURRENCY`: default 4 simultaneous jobs across different hosts; keep it conservative and respect source-specific terms.
+- `EXTRACTION_CONCURRENCY`: default 8 PDF/HTML extraction threads, independently bounded from downloads; can be raised to 20 on machines with sufficient CPU and RAM. Lower it when scanned-PDF OCR is active or memory pressure appears.
 - `RESPECT_ROBOTS_TXT=true`: keep enabled.
 - `MAX_DOWNLOAD_MB`: maximum response size.
 - `OPENALEX_API_KEY`: API key for OpenAlex discovery and (when separately enabled) cached full-text downloads.
@@ -200,6 +201,14 @@ gie import-review data/reports/document_review.csv
 ```
 
 ### 6. Chunk, embed and index accepted documents
+
+For faster local indexing, use the parallel indexer. Document chunk preparation runs in a bounded thread pool; embedding remains one batched model pipeline and PostgreSQL writes remain single-writer and transactional:
+
+```bash
+python scripts/fast_index.py --workers 20 --embed-batch 200
+```
+
+On an 8 GB machine, begin with `--workers 8` and increase only if CPU and memory remain stable. Do not run two indexer processes against the same corpus at the same time. The indexer commits each completed embedding batch, so a graceful stop can be resumed without reprocessing already indexed documents.
 
 ```bash
 gie index --limit 500
