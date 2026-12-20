@@ -80,6 +80,18 @@ gie crawl --candidates data/reports/candidates.jsonl --limit 250 \
 
 Every run writes a JSON report containing the run counts and total corpus counts, including metadata-only records, duplicates, OCR holds, failures and rights-review backlog. Acquisition does not approve rights or index documents. Export and review the CSV before running `gie index`.
 
+## Live corpus dashboard
+
+Run the dashboard in a separate terminal while acquisition, extraction, chunking or embedding continues:
+
+```bash
+cd ~/Downloads/gold-intelligence-stage1
+source .venv/bin/activate
+python scripts/dashboard.py
+```
+
+Open http://127.0.0.1:8050. The dashboard polls PostgreSQL every three seconds using separate **read-only transactions**. It does not start, pause, resume or modify any BULLIONYX job. Indexing ETA is estimated from the observed indexed-document throughput; it begins calculating after progress is observed and is not a guaranteed completion time.
+
 ## Requirements
 
 - Python 3.11 or newer.
