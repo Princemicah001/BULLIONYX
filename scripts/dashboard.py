@@ -40,8 +40,8 @@ class Store:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._data: dict[str, Any] = {}
-        self._last_indexed: int | None = None
-        self._last_time: float | None = None
+        self._last_progress_indexed: int | None = None
+        self._last_progress_time: float | None = None
         self._rate_per_sec = 0.0
 
     def refresh(self) -> dict[str, Any]:
@@ -123,18 +123,35 @@ class Store:
         now = time.monotonic()
         indexed = int(data.get("indexed") or 0)
         with self._lock:
-            if self._last_indexed is not None and self._last_time is not None:
-                elapsed = now - self._last_time
+            if self._last_progress_indexed is None:
+                self._last_progress_indexed = indexed
+                self._last_progress_time = now
+            elif indexed < self._last_progress_indexed:
+                # An index rebuild/reset invalidates the previous throughput sample.
+                self._last_progress_indexed = indexed
+                self._last_progress_time = now
+                self._rate_per_sec = 0.0
+            elif indexed > self._last_progress_indexed:
+                # Measure from the last observed commit, not the last 3-second poll.
+                # This prevents long embedding batches from artificially driving
+                # the estimated throughput toward zero between database commits.
+                elapsed = now - (self._last_progress_time or now)
+                delta = indexed - self._last_progress_indexed
                 if elapsed > 0:
-                    delta = indexed - self._last_indexed
-                    # Ignore negative deltas (e.g. an operator intentionally
-                    # rebuilds an index) rather than poisoning the rate estimate.
-                    instant = max(0.0, delta / elapsed)
+                    instant = delta / elapsed
                     self._rate_per_sec = (
-                        0.25 * instant + 0.75 * self._rate_per_sec
+                        instant if self._rate_per_sec <= 0
+                        else 0.30 * instant + 0.70 * self._rate_per_sec
                     )
-            self._last_indexed = indexed
-            self._last_time = now
+                self._last_progress_indexed = indexed
+                self._last_progress_time = now
+
+            # Do not present an old throughput sample as live after a prolonged pause.
+            if (
+                self._last_progress_time is not None
+                and now - self._last_progress_time > 300
+            ):
+                self._rate_per_sec = 0.0
             rate = self._rate_per_sec
 
         eligible = int(data.get("index_eligible") or 0)
