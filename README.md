@@ -210,11 +210,7 @@ python scripts/fast_index.py --workers 20 --embed-batch 200
 
 On an 8 GB machine, begin with `--workers 8` and increase only if CPU and memory remain stable. Do not run two indexer processes against the same corpus at the same time. The indexer commits each completed embedding batch, so a graceful stop can be resumed without reprocessing already indexed documents.
 
-```bash
-gie index --limit 500
-```
-
-This only indexes documents with `human_decision=accept`. The embedding model downloads on first use and runs locally. If you explicitly need to inspect unreviewed material in a test index, `gie index --include-review` exists, but do not use that for the approved knowledge corpus.
+The parallel indexer preserves the same eligibility rules: only documents with `human_decision=accept` and an allowed `rights_review` state are indexed. The embedding model downloads on first use and runs locally. The older `gie index` command remains available for small, sequential runs.
 
 ### 7. Ask the knowledge base
 
