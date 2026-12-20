@@ -39,8 +39,20 @@ def collect_audit() -> dict[str, Any]:
                   WHERE content_type='application/pdf'
                     AND file_path IS NOT NULL AND sha256 IS NOT NULL
                     AND status <> 'duplicate'
-                    AND COALESCE(metadata->>'pdf_validation','legacy_unverified') <> 'failed'
-                ) AS validated_pdf_records,
+                ) AS pdf_files_with_checksum,
+                (SELECT COUNT(*) FROM documents
+                  WHERE content_type='application/pdf'
+                    AND metadata->>'pdf_validation'='passed'
+                ) AS pdfs_validation_passed,
+                (SELECT COUNT(*) FROM documents
+                  WHERE content_type='application/pdf'
+                    AND metadata->>'pdf_validation'='failed'
+                ) AS pdfs_validation_failed,
+                (SELECT COUNT(*) FROM documents
+                  WHERE content_type='application/pdf'
+                    AND (metadata->>'pdf_validation' IS NULL
+                         OR metadata->>'pdf_validation'='legacy_unverified')
+                ) AS pdfs_legacy_unverified,
                 (SELECT COUNT(*) FROM documents
                   WHERE extracted_text IS NOT NULL
                     AND length(btrim(extracted_text)) >= 150
@@ -129,11 +141,14 @@ def collect_audit() -> dict[str, Any]:
                    ) AS extraction_method,
                    COUNT(*) AS documents,
                    COUNT(*) FILTER (
-                       WHERE COALESCE((metadata #>> '{extraction,complete}')::boolean, true)
-                   ) AS marked_complete,
+                       WHERE metadata #>> '{extraction,complete}' = 'true'
+                   ) AS explicitly_complete,
                    COUNT(*) FILTER (
-                       WHERE COALESCE((metadata #>> '{extraction,complete}')::boolean, true) = false
-                   ) AS marked_incomplete
+                       WHERE metadata #>> '{extraction,complete}' = 'false'
+                   ) AS explicitly_incomplete,
+                   COUNT(*) FILTER (
+                       WHERE metadata #>> '{extraction,complete}' IS NULL
+                   ) AS completeness_not_recorded
                  FROM documents
                 WHERE extracted_text IS NOT NULL
                 GROUP BY 1
