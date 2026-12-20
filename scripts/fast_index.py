@@ -52,8 +52,8 @@ def chunk_doc(row: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     inputs = []
     for chunk in chunks:
         inp = (
-            "Title: " + (row.get("title") or "") + "\\nSection: "
-            + (chunk.heading or "") + "\\n" + chunk.content
+            "Title: " + (row.get("title") or "") + "\nSection: "
+            + (chunk.heading or "") + "\n" + chunk.content
         )
         records.append({
             "index": chunk.index,
