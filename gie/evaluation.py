@@ -22,9 +22,12 @@ def normalize_doi(value: str | None) -> str:
     if not value:
         return ""
     doi = str(value).strip().lower()
-    doi = re.sub(r"^https?://(dx\\.)?doi\\.org/", "", doi)
     doi = re.sub(r"^doi:\\s*", "", doi)
-    return doi.rstrip(" .;/")
+    doi = re.sub(r"^https?://(dx\\.)?doi\\.org/", "", doi)
+    doi = doi.rstrip(" .;/")
+    # DOI registrants use 4–9 digits after the 10. prefix; reject titles,
+    # URLs and other accidental labels rather than treating them as DOIs.
+    return doi if re.fullmatch(r"10\\.\\d{4,9}/\\S+", doi) else ""
 
 
 def _indexed_corpus_dois() -> set[str]:
