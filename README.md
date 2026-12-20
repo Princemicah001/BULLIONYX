@@ -139,7 +139,7 @@ The setup script copies `.env.example` to `.env`. Review it before running:
 - `USER_AGENT`: use an identifiable user agent and a real contact email.
 - `PER_DOMAIN_DELAY_SECONDS`: default 2 seconds between request starts for the same host.
 - `ACQUISITION_CONCURRENCY`: default 4 simultaneous jobs across different hosts; keep it conservative and respect source-specific terms.
-- `EXTRACTION_CONCURRENCY`: default 8 PDF/HTML extraction threads, independently bounded from downloads; can be raised to 20 on machines with sufficient CPU and RAM. Lower it when scanned-PDF OCR is active or memory pressure appears.
+- `EXTRACTION_CONCURRENCY`: default 4 isolated PDF worker processes (plus a small HTML thread pool), independently bounded from downloads; can be raised to 20 on machines with sufficient CPU and RAM. Keep it conservative when scanned-PDF OCR is active because each PDF worker has its own process memory.
 - `RESPECT_ROBOTS_TXT=true`: keep enabled.
 - `MAX_DOWNLOAD_MB`: maximum response size.
 - `OPENALEX_API_KEY`: API key for OpenAlex discovery and (when separately enabled) cached full-text downloads.
