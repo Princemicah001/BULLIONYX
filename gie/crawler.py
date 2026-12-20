@@ -1,7 +1,8 @@
 from __future__ import annotations
 import asyncio
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from multiprocessing import get_context
 import logging
 import re
 import uuid
@@ -27,6 +28,11 @@ log = logging.getLogger(__name__)
 
 class DownloadTooLarge(ValueError):
     """Raised when a response exceeds the configured download byte limit."""
+
+
+def _extract_pdf_worker(path: str) -> tuple[str, dict[str, Any]]:
+    """Process-pool entry point; each worker opens its own PyMuPDF document."""
+    return extract_pdf(Path(path))
 
 
 def _safe_metadata_url(url: str) -> str:
@@ -148,17 +154,28 @@ class AcquisitionCrawler:
         self._download_semaphore: asyncio.Semaphore | None = None
         self._job_semaphore: asyncio.Semaphore | None = None
         self._extraction_semaphore: asyncio.Semaphore | None = None
-        self._extraction_executor: ThreadPoolExecutor | None = None
+        self._pdf_extraction_pool: ProcessPoolExecutor | None = None
+        self._html_extraction_pool: ThreadPoolExecutor | None = None
 
-    async def _run_extraction(self, function, *args):
-        """Run blocking PDF/HTML parsing in the bounded extraction thread pool."""
+    async def _run_pdf_extraction(self, path: Path) -> tuple[str, dict[str, Any]]:
+        """Run PyMuPDF in its own process because MuPDF is not thread-safe."""
         semaphore = self._extraction_semaphore
-        executor = self._extraction_executor
-        if semaphore is None or executor is None:
-            return function(*args)
+        pool = self._pdf_extraction_pool
+        if semaphore is None or pool is None:
+            return extract_pdf(path)
         async with semaphore:
             loop = asyncio.get_running_loop()
-            return await loop.run_in_executor(executor, function, *args)
+            return await loop.run_in_executor(pool, _extract_pdf_worker, str(path))
+
+    async def _run_html_extraction(self, html: str, url: str) -> tuple[str, dict[str, Any]]:
+        """Run HTML parsing outside the asyncio event loop."""
+        semaphore = self._extraction_semaphore
+        pool = self._html_extraction_pool
+        if semaphore is None or pool is None:
+            return extract_html(html, url)
+        async with semaphore:
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(pool, extract_html, html, url)
 
     def _source_id(self, candidate: Candidate) -> int | None:
         if candidate.source_domain in self._source_ids:
@@ -216,9 +233,13 @@ class AcquisitionCrawler:
                     self._download_semaphore = asyncio.Semaphore(download_workers)
                     self._job_semaphore = asyncio.Semaphore(download_workers + extraction_workers)
                     self._extraction_semaphore = asyncio.Semaphore(extraction_workers)
-                    self._extraction_executor = ThreadPoolExecutor(
+                    self._pdf_extraction_pool = ProcessPoolExecutor(
                         max_workers=extraction_workers,
-                        thread_name_prefix="gie-extract",
+                        mp_context=get_context("spawn"),
+                    )
+                    self._html_extraction_pool = ThreadPoolExecutor(
+                        max_workers=max(1, min(4, extraction_workers)),
+                        thread_name_prefix="gie-html-extract",
                     )
 
                     async def process_job(job: dict[str, Any]) -> None:
@@ -262,9 +283,12 @@ class AcquisitionCrawler:
                     try:
                         await asyncio.gather(*(process_job(job) for job in jobs))
                     finally:
-                        if self._extraction_executor is not None:
-                            self._extraction_executor.shutdown(wait=True)
-                        self._extraction_executor = None
+                        if self._pdf_extraction_pool is not None:
+                            self._pdf_extraction_pool.shutdown(wait=True, cancel_futures=True)
+                        if self._html_extraction_pool is not None:
+                            self._html_extraction_pool.shutdown(wait=True, cancel_futures=True)
+                        self._pdf_extraction_pool = None
+                        self._html_extraction_pool = None
                         self._extraction_semaphore = None
                         self._download_semaphore = None
                         self._job_semaphore = None
@@ -856,7 +880,7 @@ class AcquisitionCrawler:
         temporary_path.replace(file_path)
         if is_pdf:
             try:
-                text, pdf_meta = await self._run_extraction(extract_pdf, file_path)
+                text, pdf_meta = await self._run_pdf_extraction(file_path)
             except Exception as exc:
                 failure_status = (
                     "needs_ocr"
@@ -925,7 +949,7 @@ class AcquisitionCrawler:
             if linked_candidates:
                 self.discovered_pdf_links += enqueue_candidates(linked_candidates)
             try:
-                text, html_meta = await self._run_extraction(extract_html, html, final_url)
+                text, html_meta = await self._run_html_extraction(html, final_url)
             except Exception as exc:
                 metadata["extraction_error"] = str(exc)
                 failure_doc = {
