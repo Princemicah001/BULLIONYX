@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import re
 import uuid
@@ -144,6 +145,20 @@ class AcquisitionCrawler:
         self.discovered_pdf_links = 0
         self._playwright = None
         self._browser: Browser | None = None
+        self._download_semaphore: asyncio.Semaphore | None = None
+        self._job_semaphore: asyncio.Semaphore | None = None
+        self._extraction_semaphore: asyncio.Semaphore | None = None
+        self._extraction_executor: ThreadPoolExecutor | None = None
+
+    async def _run_extraction(self, function, *args):
+        """Run blocking PDF/HTML parsing in the bounded extraction thread pool."""
+        semaphore = self._extraction_semaphore
+        executor = self._extraction_executor
+        if semaphore is None or executor is None:
+            return function(*args)
+        async with semaphore:
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(executor, function, *args)
 
     def _source_id(self, candidate: Candidate) -> int | None:
         if candidate.source_domain in self._source_ids:
@@ -196,10 +211,18 @@ class AcquisitionCrawler:
                 self._playwright = playwright
                 self._browser = None
                 try:
-                    semaphore = asyncio.Semaphore(max(1, int(self.settings.acquisition_concurrency)))
+                    download_workers = max(1, int(self.settings.acquisition_concurrency))
+                    extraction_workers = max(1, min(20, int(self.settings.extraction_concurrency)))
+                    self._download_semaphore = asyncio.Semaphore(download_workers)
+                    self._job_semaphore = asyncio.Semaphore(download_workers + extraction_workers)
+                    self._extraction_semaphore = asyncio.Semaphore(extraction_workers)
+                    self._extraction_executor = ThreadPoolExecutor(
+                        max_workers=extraction_workers,
+                        thread_name_prefix="gie-extract",
+                    )
 
                     async def process_job(job: dict[str, Any]) -> None:
-                        async with semaphore:
+                        async with self._job_semaphore:
                             candidate_data = job["candidate"]
                             allowed = set(Candidate.__dataclass_fields__)
                             candidate = Candidate(**{
@@ -236,7 +259,15 @@ class AcquisitionCrawler:
                                     lock_token=job["lock_token"],
                                 )
 
-                    await asyncio.gather(*(process_job(job) for job in jobs))
+                    try:
+                        await asyncio.gather(*(process_job(job) for job in jobs))
+                    finally:
+                        if self._extraction_executor is not None:
+                            self._extraction_executor.shutdown(wait=True)
+                        self._extraction_executor = None
+                        self._extraction_semaphore = None
+                        self._download_semaphore = None
+                        self._job_semaphore = None
                 finally:
                     if self._browser is not None:
                         await self._browser.close()
@@ -722,16 +753,23 @@ class AcquisitionCrawler:
         domain_dir.mkdir(parents=True, exist_ok=True)
         partial_name = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24] + ".part"
         temporary_path = domain_dir / ".partial" / partial_name
-        await self._polite_wait(domain)
         download_headers = None
         if c.metadata.get("content_api_download") and self.settings.openalex_api_key:
             download_headers = {
                 "Authorization": f"Bearer {self.settings.openalex_api_key}"
             }
         try:
-            response, downloaded_size = await self._download_to_file(
-                client, url, temporary_path, headers=download_headers
-            )
+            if self._download_semaphore is None:
+                await self._polite_wait(domain)
+                response, downloaded_size = await self._download_to_file(
+                    client, url, temporary_path, headers=download_headers
+                )
+            else:
+                async with self._download_semaphore:
+                    await self._polite_wait(domain)
+                    response, downloaded_size = await self._download_to_file(
+                        client, url, temporary_path, headers=download_headers
+                    )
         except DownloadTooLarge as exc:
             self.skipped += 1
             log.warning("Download size limit reached; skipping %s: %s", url, exc)
@@ -818,7 +856,7 @@ class AcquisitionCrawler:
         temporary_path.replace(file_path)
         if is_pdf:
             try:
-                text, pdf_meta = extract_pdf(file_path)
+                text, pdf_meta = await self._run_extraction(extract_pdf, file_path)
             except Exception as exc:
                 failure_status = (
                     "needs_ocr"
@@ -887,7 +925,7 @@ class AcquisitionCrawler:
             if linked_candidates:
                 self.discovered_pdf_links += enqueue_candidates(linked_candidates)
             try:
-                text, html_meta = extract_html(html, final_url)
+                text, html_meta = await self._run_extraction(extract_html, html, final_url)
             except Exception as exc:
                 metadata["extraction_error"] = str(exc)
                 failure_doc = {
