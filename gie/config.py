@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     max_download_mb: int = 60
     max_documents_per_run: int = 250
     acquisition_concurrency: int = 4
-    extraction_concurrency: int = 8
+    extraction_concurrency: int = 4
     request_timeout_seconds: int = 35
     per_domain_delay_seconds: float = 2.0
     user_agent: str = "GoldIntelligenceResearchBot/0.1 (+mailto:research-contact@example.com)"
