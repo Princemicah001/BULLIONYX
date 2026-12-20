@@ -1,26 +1,25 @@
-"""Fast batch indexer for accepted, rights-cleared documents.
+"""Parallel chunking and batched indexing for accepted, rights-cleared documents.
 
-Single PostgreSQL connection; embeds chunks in batches and saves
-incrementally so progress is visible.
+Chunk preparation runs in a bounded thread pool. Embedding remains a single,
+batched model pipeline and PostgreSQL writes remain serial and transactional.
 
 Usage:
-
-    .venv/bin/python scripts/fast_index.py [--embed-batch 200] [--limit N]
+    .venv/bin/python scripts/fast_index.py --workers 20 --embed-batch 200
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from pgvector import Vector
-from psycopg.rows import dict_row
 
-from gie.chunking import semantic_chunks
 from gie.config import get_settings
-from gie.db import connect, docs_for_index, stats
+from gie.db import connect
 from gie.embeddings import embed_texts
+from gie.chunking import semantic_chunks
 
 
 RIGHTS_STATES = {
@@ -30,56 +29,137 @@ RIGHTS_STATES = {
 
 
 def eligible_docs(conn, limit: int | None = None) -> list[dict[str, Any]]:
-    """Return accepted, rights-cleared docs not yet indexed."""
-    return list(conn.execute(
-        """SELECT id,title,canonical_url,author,published_at,extracted_text,
-                  metadata,score_total,human_decision,document_type,content_type
-             FROM documents
-            WHERE extracted_text IS NOT NULL
-              AND status IN ('scored','extracted','downloaded')
-              AND human_decision='accept'
-              AND metadata->>'rights_review' = ANY(%s)
-            ORDER BY COALESCE(human_score, score_total) DESC NULLS LAST
-            """ + (f"LIMIT {int(limit)}" if limit else ""),
-        (list(RIGHTS_STATES),),
-    ).fetchall())
+    """Return accepted, rights-cleared documents that have not been indexed."""
+    sql = """SELECT id,title,canonical_url,author,published_at,extracted_text,
+                    metadata,score_total,human_decision,document_type,content_type
+               FROM documents
+              WHERE extracted_text IS NOT NULL
+                AND length(btrim(extracted_text)) >= 150
+                AND status IN ('scored','extracted','downloaded')
+                AND human_decision='accept'
+                AND metadata->>'rights_review' = ANY(%s)
+              ORDER BY COALESCE(human_score, score_total) DESC NULLS LAST"""
+    if limit is not None:
+        sql += f" LIMIT {max(1, int(limit))}"
+    return list(conn.execute(sql, (list(RIGHTS_STATES),)).fetchall())
 
 
 def chunk_doc(row: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Chunk a single document; return (chunk records, embedding inputs)."""
+    """Chunk one document. Safe to run concurrently; no DB/model calls occur here."""
     text = row.get("extracted_text") or ""
     chunks = semantic_chunks(text)
     records = []
     inputs = []
     for chunk in chunks:
         inp = (
-            "Title: " + row["title"] + "\nSection: " + (chunk.heading or "") + "\n" + chunk.content
+            "Title: " + (row.get("title") or "") + "\\nSection: "
+            + (chunk.heading or "") + "\\n" + chunk.content
         )
         records.append({
-            "index": chunk.index, "heading": chunk.heading, "content": chunk.content,
-            "search_text": inp, "approx_tokens": chunk.approx_tokens,
+            "index": chunk.index,
+            "heading": chunk.heading,
+            "content": chunk.content,
+            "search_text": inp,
+            "approx_tokens": chunk.approx_tokens,
             "metadata": {
-                "title": row["title"], "canonical_url": row["canonical_url"],
+                "title": row.get("title") or "",
+                "canonical_url": row.get("canonical_url"),
                 "published_at": str(row.get("published_at") or ""),
-                "author": row.get("author") or "", "source_score": row.get("score_total"),
+                "author": row.get("author") or "",
+                "source_score": row.get("score_total"),
                 "document_type": row.get("document_type") or "",
                 "content_type": row.get("content_type") or "",
-                "evidence_scope": "abstract_only" if row.get("content_type") == "metadata_only" else "full_text",
+                "evidence_scope": (
+                    "abstract_only"
+                    if row.get("content_type") == "metadata_only"
+                    else "full_text"
+                ),
             },
         })
         inputs.append(inp)
     return records, inputs
 
 
+def flush_buffer(
+    conn,
+    cur,
+    buffer: list[tuple[str, list[dict[str, Any]]]],
+    inputs_buffer: list[str],
+    counters: dict[str, int],
+) -> None:
+    """Embed one shared batch, then persist all its documents in one transaction."""
+    if not buffer:
+        return
+
+    vectors = embed_texts(inputs_buffer)
+    if len(vectors) != len(inputs_buffer):
+        raise RuntimeError(
+            f"Embedding count mismatch: expected {len(inputs_buffer)}, received {len(vectors)}"
+        )
+
+    offset = 0
+    for doc_id, records in buffer:
+        doc_vectors = vectors[offset:offset + len(records)]
+        if len(doc_vectors) != len(records):
+            raise RuntimeError(f"Embedding/document chunk mismatch for document {doc_id}")
+        offset += len(records)
+
+        cur.execute("DELETE FROM chunks WHERE document_id=%s", (doc_id,))
+        for record, vector in zip(records, doc_vectors, strict=True):
+            cur.execute(
+                """INSERT INTO chunks(document_id, chunk_index, heading, content,
+                                       search_text, approx_tokens, embedding, metadata)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
+                (
+                    doc_id, record["index"], record["heading"], record["content"],
+                    record["search_text"], record["approx_tokens"],
+                    Vector(vector), json.dumps(record["metadata"]),
+                ),
+            )
+        cur.execute(
+            """UPDATE documents
+                  SET indexed_at=NOW(), status='indexed', updated_at=NOW()
+                WHERE id=%s""",
+            (doc_id,),
+        )
+        counters["chunks"] += len(records)
+        counters["docs"] += 1
+
+    conn.commit()
+    print(
+        f"  flushed: {counters['docs']} docs / {counters['chunks']} chunks",
+        flush=True,
+    )
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Fast batch index accepted documents into pgvector")
-    parser.add_argument("--embed-batch", type=int, default=200, help="texts per embedding call")
-    parser.add_argument("--limit", type=int, default=None, help="max documents to index")
+    parser = argparse.ArgumentParser(
+        description="Parallel chunking with serial batched embeddings and database writes"
+    )
+    parser.add_argument(
+        "--embed-batch", type=int, default=200,
+        help="chunk texts per embedding call (default: 200)",
+    )
+    parser.add_argument("--limit", type=int, default=None, help="maximum documents to index")
+    parser.add_argument(
+        "--workers", type=int, default=20,
+        help="parallel document chunking threads (1-20; default: 20)",
+    )
     args = parser.parse_args()
+
+    if args.embed_batch < 1:
+        parser.error("--embed-batch must be at least 1")
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
+    workers = min(20, args.workers)
+    if args.workers > 20:
+        print("Capping --workers at 20 to protect local memory and CPU.")
 
     with connect() as conn:
         docs = eligible_docs(conn, limit=args.limit)
         print(f"Eligible accepted docs to index: {len(docs)}")
+        print(f"Chunk preparation workers: {workers}")
+        print("Embedding workers: 1 (batched); database writers: 1")
         if not docs:
             print("Nothing to index.")
             return 0
@@ -89,72 +169,33 @@ def main() -> int:
         inputs_buffer: list[str] = []
         inputs_len = 0
 
-        with conn.cursor() as cur:
-            for row in docs:
-                doc_id = str(row["id"])
-                if len(row.get("extracted_text") or "") < 150:
-                    continue
-                records, inputs = chunk_doc(row)
-                if not records:
-                    continue
-                buffer.append((doc_id, records))
-                inputs_buffer.extend(inputs)
-                inputs_len += len(inputs)
+        with ThreadPoolExecutor(
+            max_workers=workers,
+            thread_name_prefix="gie-chunk",
+        ) as pool:
+            with conn.cursor() as cur:
+                # Bound in-flight chunk results to one worker-sized window. While
+                # the main thread embeds a full batch, remaining workers can keep
+                # preparing the other documents in this window.
+                window_size = workers
+                for start in range(0, len(docs), window_size):
+                    window = docs[start:start + window_size]
+                    results = pool.map(chunk_doc, window)
+                    for row, (records, inputs) in zip(window, results, strict=True):
+                        if not records:
+                            continue
+                        buffer.append((str(row["id"]), records))
+                        inputs_buffer.extend(inputs)
+                        inputs_len += len(inputs)
 
-                if inputs_len >= args.embed_batch:
-                    vecs = embed_texts(inputs_buffer)
-                    offset = 0
-                    for bid, (doc_id, recs) in enumerate(buffer):
-                        doc_vecs = vecs[offset:offset + len(recs)]
-                        offset += len(recs)
-                        # Delete existing chunks for this doc (idempotent re-index)
-                        cur.execute("DELETE FROM chunks WHERE document_id=%s", (doc_id,))
-                        for rec, vec in zip(recs, doc_vecs):
-                            cur.execute(
-                                """INSERT INTO chunks(document_id, chunk_index, heading, content,
-                                                       search_text, approx_tokens, embedding, metadata)
-                                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
-                                (doc_id, rec["index"], rec["heading"], rec["content"],
-                                 rec["search_text"], rec["approx_tokens"],
-                                 Vector(vec), json.dumps(rec["metadata"])),
-                            )
-                        cur.execute(
-                            "UPDATE documents SET indexed_at=NOW(), status='indexed', updated_at=NOW() WHERE id=%s",
-                            (doc_id,),
-                        )
-                        counters["chunks"] += len(recs)
-                        counters["docs"] += 1
-                    conn.commit()
-                    print(f"  flushed: {counters['docs']} docs / {counters['chunks']} chunks", flush=True)
-                    buffer = []
-                    inputs_buffer = []
-                    inputs_len = 0
+                        if inputs_len >= args.embed_batch:
+                            flush_buffer(conn, cur, buffer, inputs_buffer, counters)
+                            buffer = []
+                            inputs_buffer = []
+                            inputs_len = 0
 
-            # Flush remainder.
-            if buffer:
-                vecs = embed_texts(inputs_buffer)
-                offset = 0
-                for doc_id, recs in buffer:
-                    doc_vecs = vecs[offset:offset + len(recs)]
-                    offset += len(recs)
-                    cur.execute("DELETE FROM chunks WHERE document_id=%s", (doc_id,))
-                    for rec, vec in zip(recs, doc_vecs):
-                        cur.execute(
-                            """INSERT INTO chunks(document_id, chunk_index, heading, content,
-                                                   search_text, approx_tokens, embedding, metadata)
-                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
-                            (doc_id, rec["index"], rec["heading"], rec["content"],
-                             rec["search_text"], rec["approx_tokens"],
-                             Vector(vec), json.dumps(rec["metadata"])),
-                        )
-                    cur.execute(
-                        "UPDATE documents SET indexed_at=NOW(), status='indexed', updated_at=NOW() WHERE id=%s",
-                        (doc_id,),
-                    )
-                    counters["chunks"] += len(recs)
-                    counters["docs"] += 1
-                conn.commit()
-                print(f"  flushed final: {counters['docs']} docs / {counters['chunks']} chunks", flush=True)
+                if buffer:
+                    flush_buffer(conn, cur, buffer, inputs_buffer, counters)
 
     print(json.dumps({
         "documents_indexed": counters["docs"],
