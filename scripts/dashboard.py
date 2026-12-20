@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""Apple-style dashboard for the Gold Intelligence corpus.
+"""Read-only live dashboard for BULLIONYX corpus processing.
 
-Read-only: connects to the same PostgreSQL DB and only runs SELECT queries,
-so it cannot affect ingestion, indexing, or the main project.
+The dashboard opens a separate PostgreSQL connection for SELECT-only snapshots.
+It never writes to documents, chunks, queues, or indexing state.
 
-Run:
-
+Run from the repository root:
     .venv/bin/python scripts/dashboard.py
-
-Then open http://127.0.0.1:8050
-
-Requires only: psycopg (already installed).
+Open http://127.0.0.1:8050
 """
 from __future__ import annotations
 
@@ -26,668 +22,320 @@ from psycopg.rows import dict_row
 
 from gie.config import get_settings
 
+HOST = "127.0.0.1"
 PORT = 8050
 REFRESH_SECONDS = 3
 TARGET_PDFS = 3000
+RIGHTS_STATES = (
+    "approved_internal_indexing",
+    "public_domain",
+    "open_license_verified",
+    "permission_granted",
+)
 
 
-# --------------------------------------------------------------------------- #
-# Data layer (read-only)
-# --------------------------------------------------------------------------- #
 class Store:
-    """In-memory cache with a rolling index-rate estimate for ETA."""
+    """Thread-safe read-only snapshots and a smoothed indexing throughput."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._data: dict[str, Any] = {}
         self._last_indexed: int | None = None
         self._last_time: float | None = None
-        self._rate_per_sec: float = 0.0
+        self._rate_per_sec = 0.0
 
     def refresh(self) -> dict[str, Any]:
         settings = get_settings()
-        with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
-            cur = conn.cursor()
-            row = cur.execute(
+        with psycopg.connect(
+            settings.database_url, row_factory=dict_row, connect_timeout=4
+        ) as conn:
+            # Enforce read-only at the database transaction level, not merely by
+            # convention. Dashboard polling cannot mutate the corpus.
+            conn.execute("SET TRANSACTION READ ONLY")
+            row = conn.execute(
                 """
                 SELECT
-                    (SELECT COUNT(*) FROM sources WHERE is_enabled) AS sources,
-                    (SELECT COUNT(*) FROM documents) AS documents,
-                    (SELECT COUNT(DISTINCT sha256) FROM documents
-                        WHERE content_type='application/pdf' AND file_path IS NOT NULL
-                          AND sha256 IS NOT NULL AND status <> 'duplicate'
-                          AND COALESCE(metadata->>'pdf_validation','legacy_unverified') <> 'failed') AS pdfs_acquired,
-                    (SELECT COUNT(*) FROM documents WHERE status IN ('downloaded','extracted','scored','indexed')) AS processed,
-                    (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
-                    (SELECT COUNT(*) FROM chunks) AS chunks,
-                    (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_review,
-                    (SELECT COUNT(*) FROM documents WHERE status IN ('error','failed')) AS errors,
-                    (SELECT COUNT(*) FROM documents WHERE status='failed') AS failed,
-                    (SELECT COUNT(*) FROM documents WHERE status='duplicate') AS duplicates,
-                    (SELECT COUNT(*) FROM documents WHERE content_type='metadata_only') AS metadata_only,
-                    (SELECT COUNT(*) FROM documents WHERE status='needs_ocr') AS needs_ocr,
-                    (SELECT COUNT(*) FROM documents WHERE
-                        COALESCE(metadata->>'rights_review','pending_human_review') NOT IN
-                        ('approved_internal_indexing','public_domain','open_license_verified','permission_granted','blocked')) AS rights_pending,
-                    (SELECT COUNT(*) FROM documents WHERE human_decision='accept') AS human_accepted,
-                    (SELECT COUNT(*) FROM documents WHERE metadata->>'rights_review' IN
-                        ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')) AS rights_cleared,
-                    (SELECT COUNT(*) FROM documents WHERE status='indexed' AND human_decision='accept'
-                        AND metadata->>'rights_review' IN
-                        ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')) AS rag_ready_documents
-                """
+                  (SELECT COUNT(*) FROM sources WHERE is_enabled) AS sources,
+                  (SELECT COUNT(*) FROM documents) AS documents,
+                  (SELECT COUNT(DISTINCT sha256) FROM documents
+                    WHERE content_type='application/pdf' AND file_path IS NOT NULL
+                      AND sha256 IS NOT NULL AND status <> 'duplicate'
+                      AND COALESCE(metadata->>'pdf_validation','legacy_unverified') <> 'failed'
+                  ) AS pdfs_acquired,
+                  (SELECT COUNT(*) FROM documents
+                    WHERE extracted_text IS NOT NULL AND length(extracted_text) >= 150
+                  ) AS extracted_docs,
+                  (SELECT COUNT(*) FROM documents
+                    WHERE extracted_text IS NOT NULL AND length(extracted_text) >= 150
+                      AND status IN ('scored','extracted','downloaded')
+                      AND human_decision='accept'
+                      AND metadata->>'rights_review' = ANY(%s)
+                  ) AS index_eligible,
+                  (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
+                  (SELECT COUNT(*) FROM chunks) AS chunks,
+                  (SELECT COUNT(*) FROM documents WHERE status='needs_ocr') AS needs_ocr,
+                  (SELECT COUNT(*) FROM documents WHERE status IN ('error','failed')) AS errors,
+                  (SELECT COUNT(*) FROM documents WHERE status='failed') AS failed,
+                  (SELECT COUNT(*) FROM documents WHERE status='duplicate') AS duplicates,
+                  (SELECT COUNT(*) FROM documents WHERE content_type='metadata_only') AS metadata_only,
+                  (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_review,
+                  (SELECT COUNT(*) FROM documents WHERE human_decision='accept') AS accepted,
+                  (SELECT COUNT(*) FROM documents
+                    WHERE COALESCE(metadata->>'rights_review','pending_human_review')
+                      NOT IN ('approved_internal_indexing','public_domain','open_license_verified','permission_granted','blocked')
+                  ) AS rights_pending,
+                  (SELECT COUNT(*) FROM documents
+                    WHERE metadata->>'rights_review' = ANY(%s)
+                  ) AS rights_cleared,
+                  (SELECT MAX(updated_at) FROM documents) AS last_document_update
+                """,
+                (list(RIGHTS_STATES), list(RIGHTS_STATES)),
             ).fetchone()
-            data = dict(row) if row else {}
+            data = dict(row or {})
 
-        # Per-category breakdowns.
-        with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
-            cur = conn.cursor()
-            bands = cur.execute(
+            bands = conn.execute(
                 """
                 SELECT score_band, COUNT(*) AS n
                 FROM documents
                 WHERE content_type='application/pdf' AND extracted_text IS NOT NULL
-                GROUP BY score_band ORDER BY
-                    CASE score_band
-                        WHEN 'A — high priority' THEN 1
-                        WHEN 'B — useful candidate' THEN 2
-                        WHEN 'C — low priority' THEN 3
-                        WHEN 'D — weak candidate' THEN 4
-                        ELSE 5
-                    END
+                GROUP BY score_band
+                ORDER BY CASE score_band
+                  WHEN 'A — high priority' THEN 1
+                  WHEN 'B — useful candidate' THEN 2
+                  WHEN 'C — low priority' THEN 3
+                  WHEN 'D — weak candidate' THEN 4 ELSE 5 END
                 """
             ).fetchall()
-            data["bands"] = [dict(r) for r in bands]
+            data["bands"] = [dict(item) for item in bands]
 
-            domains = cur.execute(
+            domains = conn.execute(
                 """
                 SELECT COALESCE(metadata->>'source_domain','unknown') AS domain,
                        COUNT(*) AS n,
                        ROUND(AVG(score_total)::numeric, 1) AS avg_score
                 FROM documents
                 WHERE content_type='application/pdf' AND extracted_text IS NOT NULL
-                GROUP BY 1 ORDER BY n DESC LIMIT 10
+                GROUP BY 1 ORDER BY n DESC LIMIT 8
                 """
             ).fetchall()
-            data["top_domains"] = [dict(r) for r in domains]
+            data["top_domains"] = [dict(item) for item in domains]
 
-        # ETA math.
-        now = time.time()
-        indexed = int(data.get("indexed", 0) or 0)
-        accepted = int(data.get("human_accepted", 0) or 0)
-        remaining = max(accepted - indexed, 0)
-
+        now = time.monotonic()
+        indexed = int(data.get("indexed") or 0)
         with self._lock:
             if self._last_indexed is not None and self._last_time is not None:
-                dt = now - self._last_time
-                if dt > 0:
+                elapsed = now - self._last_time
+                if elapsed > 0:
                     delta = indexed - self._last_indexed
-                    inst_rate = delta / dt
-                    # EWMA smoothing for a stable rate.
+                    # Ignore negative deltas (e.g. an operator intentionally
+                    # rebuilds an index) rather than poisoning the rate estimate.
+                    instant = max(0.0, delta / elapsed)
                     self._rate_per_sec = (
-                        0.25 * inst_rate + 0.75 * self._rate_per_sec
+                        0.25 * instant + 0.75 * self._rate_per_sec
                     )
             self._last_indexed = indexed
             self._last_time = now
+            rate = self._rate_per_sec
 
-        rate = self._rate_per_sec
-        eta_seconds = remaining / rate if rate > 0 else None
-        if eta_seconds is not None:
-            eta_seconds = max(0, eta_seconds)
-        data["index_rate_per_min"] = round(rate * 60, 1)
-        data["index_remaining"] = remaining
-        data["eta_seconds"] = eta_seconds
-        data["eta_human"] = self._fmt_eta(eta_seconds) if eta_seconds is not None else "—"
+        eligible = int(data.get("index_eligible") or 0)
+        indexed_total = indexed + eligible
+        remaining = eligible
+        eta_seconds = remaining / rate if rate > 0 and remaining > 0 else (0 if remaining == 0 else None)
+
         data["target_pdfs"] = TARGET_PDFS
-        data["progress_pct"] = round((data.get("pdfs_acquired", 0) / TARGET_PDFS) * 100, 1)
-        data["index_progress_pct"] = round(
-            (indexed / max(accepted, 1)) * 100, 1
+        data["progress_pct"] = round(
+            min(100.0, int(data.get("pdfs_acquired") or 0) / TARGET_PDFS * 100), 1
         )
-        now_utc = datetime.now(timezone.utc)
-        data["updated_at"] = now_utc.strftime("%H:%M:%S")
-        data["updated_date"] = now_utc.strftime("%b %d, %Y")
+        data["index_total"] = indexed_total
+        data["index_remaining"] = remaining
+        data["index_progress_pct"] = round(
+            indexed / indexed_total * 100, 1
+        ) if indexed_total else 0.0
+        data["index_rate_per_min"] = round(rate * 60, 1)
+        data["eta_seconds"] = eta_seconds
+        data["eta_human"] = self._format_eta(eta_seconds)
+        data["updated_at"] = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
+        data["updated_date"] = datetime.now(timezone.utc).strftime("%b %d, %Y")
+        data["last_document_update"] = (
+            data["last_document_update"].isoformat()
+            if data.get("last_document_update") else None
+        )
+
+        with self._lock:
+            self._data = dict(data)
         return data
 
     @staticmethod
-    def _fmt_eta(seconds: float | None) -> str:
+    def _format_eta(seconds: float | None) -> str:
         if seconds is None:
-            return "—"
-        seconds = int(seconds)
-        h, rem = divmod(seconds, 3600)
-        m, s = divmod(rem, 60)
-        if h:
-            return f"{h}h {m}m {s}s"
-        if m:
-            return f"{m}m {s}s"
-        return f"{s}s"
+            return "Calculating…"
+        if seconds <= 0:
+            return "Complete"
+        total = int(seconds)
+        days, total = divmod(total, 86400)
+        hours, total = divmod(total, 3600)
+        minutes, _ = divmod(total, 60)
+        if days:
+            return f"{days}d {hours}h"
+        if hours:
+            return f"{hours}h {minutes}m"
+        if minutes:
+            return f"{minutes}m"
+        return f"{max(1, total)}s"
 
 
 store = Store()
 
 
-def fetch_stats() -> dict[str, Any]:
-    with store._lock:
-        return dict(store._data) if store._data else {}
+def escape(value: Any) -> str:
+    return (
+        str(value).replace("&", "&amp;").replace("<", "&lt;")
+        .replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;")
+    )
 
 
-# --------------------------------------------------------------------------- #
-# SF Symbol–style icons (inline SVG, Apple palette)
-# --------------------------------------------------------------------------- #
-ICONS = {
-    "sources": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2 4h14v10H2zM4 6h10v1H4zM4 8h10v1H4zM4 10h10v1H4z" fill="#007AFF"/></svg>',
-    "documents": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 2h10v14H4zM6 4h6v1H6zM6 6h6v1H6zM6 8h6v1H6z" fill="#007AFF"/></svg>',
-    "pdfs": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 2h10v14H4zM6 4h2v1H6zM6 6h2v1H6zM8 8h2v1H8z" fill="#34C759"/></svg>',
-    "indexed": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9 2L2 9l7 7 7-7z" fill="#007AFF"/></svg>',
-    "chunks": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2 2h14v14H2zM4 4h10v1H4zM4 6h10v1H4zM4 8h10v1H4z" fill="#AF52DE"/></svg>',
-    "ragready": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9 2a7 7 0 1 0 0 14 7 7 0 0 0 0-14z" fill="#FF9500"/><path d="M9 6v6" stroke="#FF9500" stroke-width="2" stroke-linecap="round"/><path d="M7 11h4" stroke="#FF9500" stroke-width="2" stroke-linecap="round"/></svg>',
-    "accepted": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5 9L8 12l4-4" stroke="#34C759" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 2a7 7 0 1 0 0 14 7 7 0 0 0 0-14z" fill="#34C759" opacity="0.15"/></svg>',
-    "rejected": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9 2a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM9 6v6" stroke="#FF3B30" stroke-width="2.5" stroke-linecap="round"/><path d="M7 11h4" stroke="#FF3B30" stroke-width="2.5" stroke-linecap="round"/></svg>',
-    "quarantined": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9 2a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM6 8h6v1H6zM6 10h6v1H6z" fill="#FF9500" opacity="0.2"/><path d="M9 6v6M7 11h4" stroke="#FF9500" stroke-width="2" stroke-linecap="round"/></svg>',
-    "dups": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 4h10v10H4zM6 6h6v6H6z" fill="#8E8E93" opacity="0.2"/><path d="M6 6h6v6H6z" stroke="#8E8E93" stroke-width="1.5"/></svg>',
-    "pending": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="9" cy="9" r="1.5" fill="#FF9500"/><path d="M4 4h10v10H4zM6 6h6v6H6z" fill="#FF9500" opacity="0.1"/></svg>',
-    "ocr": '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M2 2h14v14H2zM6 4h2v1H6zM6 6h2v1H6zM8 8h2v1H8z" fill="#FF9500"/></svg>',
-}
-
-
-LABELS = {
-    "sources": ("Sources", "enabled in registry"),
-    "documents": ("Documents", "total stored"),
-    "pdfs": ("PDFs Acquired", "validated SHA-256"),
-    "indexed": ("Indexed", "chunked + embedded"),
-    "chunks": ("Chunks", "pgvector rows"),
-    "ragready": ("RAG Ready", "accepted + rights-cleared"),
-    "accepted": ("Accepted", "human-approved"),
-    "rejected": ("Failed", "acquisition errors"),
-    "quarantined": ("Metadata-Only", "no full text"),
-    "dups": ("Duplicates", "exact-content skip"),
-    "pending": ("Rights Pending", "awaiting review"),
-    "ocr": ("Needs OCR", "scanned pages"),
-}
-
-ICON_FOR = {k: ICONS[k] for k in LABELS}
-
-# --------------------------------------------------------------------------- #
-# CSS / JS (Apple design system, animated)
-# --------------------------------------------------------------------------- #
 CSS = """
-:root{
-  --bg:#f5f5f7;
-  --card:#ffffff;
-  --ink:#1d1d1f;
-  --ink2:#86868b;
-  --line:#d2d2d7;
-  --blue:#007aff;
-  --green:#34c759;
-  --red:#ff3b30;
-  --orange:#ff9500;
-  --purple:#af52de;
-  --radius:22px;
-  --shadow:0 24px 48px -16px rgba(0,0,0,0.10);
-}
-*, *::before, *::after { box-sizing: border-box; }
-html { -webkit-font-smoothing: antialiased; }
-body{
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
-    "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  background: var(--bg);
-  color: var(--ink);
-  min-height: 100vh;
-  padding: 40px 24px 70px;
-  margin: 0;
-}
-.wrap { max-width: 1180px; margin: 0 auto; }
-
-/* Header */
-header { margin-bottom: 34px; }
-.brand{
-  display: flex; align-items: center; gap: 14px;
-  font-size: 21px; font-weight: 700; letter-spacing: -0.02em;
-  color: var(--ink);
-}
-.dot{
-  width: 10px; height: 10px; background: var(--green);
-  border-radius: 50%;
-  box-shadow: 0 0 0 7px rgba(52,199,89,0.16);
-  animation: pulse 2.5s infinite;
-}
-.sub{ color: var(--ink2); font-size: 13px; margin-top: 4px; }
-.refresh{
-  margin-left: auto; background: var(--card); border: 1px solid var(--line);
-  color: var(--ink); font-size: 12px; padding: 6px 14px; border-radius: 20px;
-  cursor: pointer; transition: transform .15s, box-shadow .15s, border-color .15s;
-}
-.refresh:hover{ transform: translateY(-1px); box-shadow: 0 6px 16px rgba(0,0,0,0.08); border-color: #bfbfc3; }
-.refresh:active{ transform: translateY(0); }
-.refresh:focus{ outline: none; box-shadow: 0 0 0 4px rgba(0,122,255,0.2); }
-
-/* Kicker row with ETA */
-.kicker{
-  display: flex; gap: 16px; align-items: center; margin-bottom: 8px;
-}
-.kicker .eta{
-  background: #f2f2f7; color: var(--ink); font-size: 12.5px; font-weight: 600;
-  padding: 6px 14px; border-radius: 20px; border: 1px solid var(--line);
-}
-.kicker .eta b{ color: var(--blue); }
-
-/* Stat grid */
-.grid{
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
-  margin-bottom: 26px;
-}
-.stat{
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 24px 20px;
-  box-shadow: var(--shadow);
-  transition: transform .2s, border-color .2s;
-}
-.stat:hover{ border-color: #c7c7cc; transform: translateY(-2px); }
-.stat .top{
-  display: flex; align-items: center; gap: 12px;
-}
-.stat .icon{ width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; }
-.stat .icon svg{ width: 16px; height: 16px; }
-.stat .k{ font-size: 12px; font-weight: 700; color: var(--ink2); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; }
-.stat .v{ font-size: 36px; font-weight: 800; letter-spacing: -0.03em; line-height: 1; }
-.stat .d{ font-size: 12px; color: var(--ink2); margin-top: 6px; }
-.stat .v.anim{ animation: countUp 0.7s ease-out both; }
-
-/* Panels */
-.panel{
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 24px;
-  box-shadow: var(--shadow);
-  margin-bottom: 24px;
-}
-.panel h2{
-  font-size: 16px; font-weight: 700; letter-spacing: -0.02em;
-  margin-bottom: 18px; color: var(--ink);
-}
-
-/* Progress bars */
-.pbar-wrap{ display: flex; flex-direction: column; gap: 8px; }
-.pbar{ height: 10px; background: #e5e5ea; border-radius: 6px; overflow: hidden; position: relative; }
-.pbar .fill{
-  height: 100%; border-radius: 6px;
-  transition: width 1.2s cubic-bezier(0.23, 1, 0.32, 1);
-  position: relative; overflow: hidden;
-}
-.pbar .fill::after{
-  content: ""; position: absolute; inset: 0;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.4), transparent);
-  transform: translateX(-100%); animation: shimmer 2.2s infinite;
-}
-.pbar .fill.g{ background: linear-gradient(90deg, #34c759, #5ac8fa); }
-.pbar .fill.b{ background: linear-gradient(90deg, #007aff, #5ac8fa); }
-.pbartext{ display: flex; justify-content: space-between; font-size: 12.5px; color: var(--ink2); }
-.pbartext b{ color: var(--ink); font-weight: 700; }
-
-/* Tables */
-.row{ display: flex; gap: 16px; flex-wrap: wrap; }
-.col{ flex: 1; min-width: 280px; }
-table{ width: 100%; border-collapse: collapse; font-size: 13px; }
-th{
-  text-align: left; font-weight: 700; color: var(--ink2);
-  font-size: 11px; padding: 10px 8px; letter-spacing: 0.04em;
-  text-transform: uppercase; border-bottom: 1px solid var(--line);
-}
-td{ padding: 10px 8px; border-bottom: 1px solid #f2f2f7; vertical-align: top; }
-tr:hover td{ background: #fafafa; }
-.tag{
-  display: inline-block; font-size: 10.5px; font-weight: 700;
-  padding: 3px 10px; border-radius: 10px; color: #fff; letter-spacing: 0.02em;
-}
-.tag.a{ background: var(--blue); }
-.tag.b{ background: var(--green); }
-.tag.c{ background: var(--orange); }
-.tag.d{ background: var(--red); }
-
-.badge{
-  font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 10px; color: #fff;
-}
-
-.updated{
-  font-size: 11px; color: var(--ink2); margin-top: 10px;
-  display: flex; gap: 8px; align-items: center;
-}
-.updated .tick{ width: 6px; height: 6px; background: var(--green); border-radius: 50%; animation: blink 1.5s infinite; }
-
-/* ETA card */
-.eta-card{
-  background: linear-gradient(135deg, #ffffff 0%, #f8f9fa 100%);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 20px 22px;
-  margin-bottom: 20px;
-  box-shadow: var(--shadow);
-}
-.eta-card .eta-top{ display: flex; justify-content: space-between; align-items: center; }
-.eta-card .eta-label{ font-size: 13px; font-weight: 700; color: var(--ink2); text-transform: uppercase; letter-spacing: 0.04em; }
-.eta-card .eta-value{ font-size: 27px; font-weight: 800; color: var(--blue); letter-spacing: -0.02em; }
-.eta-card .eta-sub{ font-size: 12.5px; color: var(--ink2); margin-top: 6px; }
-.eta-card .eta-meta{ font-size: 12px; color: var(--ink2); }
-
-/* Empty state */
-.empty{ color: var(--ink2); font-size: 13px; text-align: center; padding: 30px; }
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; box-shadow: 0 0 0 7px rgba(52,199,89,0.16); }
-  50% { opacity: 0.7; box-shadow: 0 0 0 14px rgba(52,199,89,0.06); }
-}
-@keyframes blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
-@keyframes countUp {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes shimmer {
-  0% { transform: translateX(-100%); }
-  40%, 100% { transform: translateX(120%); }
-}
-@media (max-width: 760px){ .grid{ grid-template-columns: 1fr 1fr; } }
+:root{color-scheme:light;--bg:#f5f5f7;--surface:#fff;--ink:#1d1d1f;--muted:#86868b;--line:#e5e5ea;--blue:#007aff;--green:#30b45a;--orange:#d88918;--red:#e5484d;--radius:20px}
+*{box-sizing:border-box}html{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+body{margin:0;background:var(--bg);color:var(--ink);padding:34px 24px 64px}.shell{max-width:1240px;margin:auto}
+header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:30px}
+.brandline{display:flex;align-items:center;gap:11px}.mark{width:34px;height:34px;border-radius:11px;background:#111;color:#fff;display:grid;place-items:center;font-size:15px;font-weight:750;letter-spacing:-1px}
+h1{font-size:23px;line-height:1.1;letter-spacing:-.7px;margin:0;font-weight:720}.subtitle{font-size:12px;color:var(--muted);margin-top:5px}
+.header-right{display:flex;align-items:center;gap:12px}.live{display:flex;align-items:center;gap:8px;color:#248b49;font-size:12px;font-weight:650;background:#eaf7ee;border:1px solid #d6efdd;padding:8px 12px;border-radius:999px}.pulse{width:7px;height:7px;background:var(--green);border-radius:50%;animation:pulse 1.8s infinite}
+.refresh{border:1px solid var(--line);background:#fff;border-radius:999px;padding:9px 14px;font:600 12px inherit;color:var(--ink);cursor:pointer;transition:transform .18s,box-shadow .18s}.refresh:hover{transform:translateY(-1px);box-shadow:0 5px 15px #0000000d}
+.section-head{display:flex;justify-content:space-between;align-items:end;margin:0 2px 13px}.section-head h2{font-size:14px;letter-spacing:-.2px;margin:0;font-weight:700}.section-head p{font-size:11px;color:var(--muted);margin:4px 0 0}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:20px}
+.metric{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px 19px;min-height:118px;box-shadow:0 4px 18px #00000005;animation:rise .45s both;transition:transform .2s,border-color .2s}.metric:hover{transform:translateY(-2px);border-color:#c9c9d0}
+.metric-label{font-size:11px;color:var(--muted);font-weight:650;letter-spacing:.035em;text-transform:uppercase}.metric-value{font-size:31px;font-weight:730;letter-spacing:-1.1px;margin-top:13px;line-height:1}.metric-note{font-size:11px;color:var(--muted);margin-top:7px}
+.hero{background:var(--surface);border:1px solid var(--line);border-radius:24px;padding:24px;margin:0 0 20px;box-shadow:0 8px 30px #00000006}
+.hero-top{display:flex;justify-content:space-between;align-items:start;gap:24px}.eyebrow{font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.07em}.eta{font-size:35px;letter-spacing:-1.3px;font-weight:760;margin-top:7px}.eta-note{font-size:12px;color:var(--muted);margin-top:5px}.rate{text-align:right}.rate strong{display:block;font-size:19px;letter-spacing:-.4px}.rate span{font-size:11px;color:var(--muted)}
+.progress-block{margin-top:22px}.progress-label{display:flex;justify-content:space-between;gap:12px;font-size:11px;margin-bottom:8px}.progress-label span{color:var(--muted)}.progress-label strong{font-weight:680}
+.track{height:8px;border-radius:99px;background:#ececf0;overflow:hidden}.fill{height:100%;width:0;border-radius:99px;background:var(--blue);transition:width .8s cubic-bezier(.2,.7,.2,1)}.fill.green{background:var(--green)}
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:14px}.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px;min-width:0}.panel h2{font-size:13px;margin:0 0 15px;font-weight:700;letter-spacing:-.1px}
+table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.06em;font-weight:700;padding:9px 7px;border-bottom:1px solid var(--line)}td{padding:11px 7px;border-bottom:1px solid #f1f1f4}tr:last-child td{border-bottom:0}td:last-child,th:last-child{text-align:right}.empty{padding:22px 8px;text-align:center;color:var(--muted);font-size:12px}
+.footer{display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:10px;padding:16px 3px 0}.error{display:none;background:#fff0ef;color:#b42318;border:1px solid #ffd5d2;border-radius:12px;padding:11px 14px;font-size:12px;margin-bottom:15px}
+@keyframes pulse{50%{opacity:.45;box-shadow:0 0 0 5px #30b45a18}}@keyframes rise{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
+@media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:620px){body{padding:22px 14px 40px}header{align-items:flex-start}.header-right{gap:7px}.live{padding:7px 9px}.refresh{padding:8px 10px}.subtitle{max-width:230px}.grid{gap:9px}.metric{padding:15px;min-height:105px}.metric-value{font-size:26px}.hero{padding:19px}.eta{font-size:29px}.two-col{grid-template-columns:1fr}.footer{flex-direction:column}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
 """
 
 JS = """
-const REFRESH_MS = __REFRESH_MS__;
-let ticking = false;
-
-async function load(){
-  if (ticking) return;
-  ticking = true;
-  try {
-    const res = await fetch('/api/stats', { cache: 'no-store' });
-    const d = await res.json();
-    document.getElementById('ts').textContent = d.updated_at || '--';
-    document.getElementById('date').textContent = d.updated_date || '';
-    setNum('sources', d.sources);
-    setNum('documents', d.documents);
-    setNum('pdfs', d.pdfs_acquired);
-    setNum('indexed', d.indexed);
-    setNum('chunks', d.chunks);
-    setNum('ragready', d.rag_ready_documents);
-    setNum('accepted', d.human_accepted);
-    setNum('rejected', d.errors);
-    setNum('quarantined', d.metadata_only);
-    setNum('dups', d.duplicates);
-    setNum('pending', d.rights_pending);
-    setNum('ocr', d.needs_ocr);
-
-    // ETA
-    const rateEl = document.getElementById('rate');
-    const etaEl = document.getElementById('eta');
-    if (rateEl) rateEl.textContent = (d.index_rate_per_min ?? 0).toFixed(1) + ' docs/min';
-    if (etaEl) etaEl.textContent = d.eta_human || '—';
-
-    setPct('progpdf', d.progress_pct ?? 0, '/3000 target');
-    setPct('progidx', d.index_progress_pct ?? 0, 'indexed');
-
-    renderTable(d.bands || [], 'bands', ['Band', 'Docs']);
-    renderTable(d.top_domains || [], 'domains', ['Domain', 'Docs', 'Avg Score']);
-  } catch (e) {
-    console.error('stats load failed', e);
-  } finally {
-    ticking = false;
-  }
-}
-
-function setNum(id, v){
-  const el = document.getElementById(id);
-  if (!el) return;
-  const next = (v ?? 0).toLocaleString();
-  if (el.textContent !== next) {
-    el.classList.add('anim');
-    setTimeout(() => el.classList.remove('anim'), 700);
-    el.textContent = next;
-  }
-}
-
-function setPct(id, v, label){
-  const bar = document.getElementById(id);
-  const p = document.getElementById(id + '-p');
-  const pct = Math.min(100, Math.max(0, v));
-  if (bar) {
-    const fill = bar.querySelector('.fill');
-    if (fill) fill.style.width = pct + '%';
-  }
-  if (p) p.textContent = v.toFixed(1) + '% ' + label;
-}
-
-function renderTable(data, containerId, headers){
-  const t = document.getElementById(containerId);
-  if (!t) return;
-  t.innerHTML = '';
-  const thead = document.createElement('thead');
-  const trh = document.createElement('tr');
-  for (const h of headers) {
-    const th = document.createElement('th');
-    th.textContent = h;
-    trh.appendChild(th);
-  }
-  thead.appendChild(trh);
-  t.appendChild(thead);
-  const tbody = document.createElement('tbody');
-  for (const r of data) {
-    const tr = document.createElement('tr');
-    let html = '';
-    for (const k of headers) {
-      let val = r[k] ?? '';
-      if (typeof val === 'number') val = val.toLocaleString();
-      html += '<td>' + escapeHtml(String(val)) + '</td>';
-    }
-    tr.innerHTML = html;
-    tbody.appendChild(tr);
-  }
-  t.appendChild(tbody);
-}
-
-function escapeHtml(s){
-  return s.replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;" }[c]));
-}
-
-setInterval(load, REFRESH_MS);
-load();
+const REFRESH_MS=__REFRESH_MS__;let busy=false;
+const fmt=n=>Number(n||0).toLocaleString();
+function put(id,value){const el=document.getElementById(id);if(el)el.textContent=value}
+function progress(id,pct,label){const n=Math.max(0,Math.min(100,Number(pct)||0));const bar=document.getElementById(id);if(bar)bar.style.width=n+'%';put(id+'-label',label)}
+function table(id,rows,cols){const el=document.getElementById(id);if(!el)return;el.replaceChildren();if(!rows.length){const p=document.createElement('div');p.className='empty';p.textContent='No data available yet';el.appendChild(p);return}const t=document.createElement('table'),head=document.createElement('thead'),hr=document.createElement('tr');cols.forEach(c=>{const th=document.createElement('th');th.textContent=c.label;hr.appendChild(th)});head.appendChild(hr);t.appendChild(head);const body=document.createElement('tbody');rows.forEach(row=>{const tr=document.createElement('tr');cols.forEach(c=>{const td=document.createElement('td');const v=row[c.key];td.textContent=v==null?'—':c.number?fmt(v):String(v);tr.appendChild(td)});body.appendChild(tr)});t.appendChild(body);el.appendChild(t)}
+async function load(){if(busy)return;busy=true;try{const res=await fetch('/api/stats',{cache:'no-store'});if(!res.ok)throw new Error('Database snapshot unavailable ('+res.status+')');const d=await res.json();['sources','documents','pdfs_acquired','extracted_docs','indexed','chunks','errors','needs_ocr','metadata_only','duplicates','index_eligible','rights_pending'].forEach(k=>put(k,fmt(d[k])));put('eta',d.eta_human||'Calculating…');put('rate',Number(d.index_rate_per_min||0).toFixed(1)+' documents / min');put('remaining',fmt(d.index_remaining)+' remaining');put('updated',d.updated_at||'—');put('progress-harvest',Number(d.progress_pct||0).toFixed(1)+'%');put('progress-index',Number(d.index_progress_pct||0).toFixed(1)+'%');progress('harvest-fill',d.progress_pct,fmt(d.pdfs_acquired)+' / '+fmt(d.target_pdfs)+' PDFs');progress('index-fill',d.index_progress_pct,fmt(d.indexed)+' / '+fmt(d.index_total)+' documents');table('bands',d.bands||[],[{key:'score_band',label:'Score band'},{key:'n',label:'Documents',number:true}]);table('domains',d.top_domains||[],[{key:'domain',label:'Source domain'},{key:'n',label:'Documents',number:true},{key:'avg_score',label:'Avg. score',number:true}]);document.getElementById('error').style.display='none';document.getElementById('live-label').textContent='Live · read only'}catch(e){document.getElementById('error').style.display='block';document.getElementById('error').textContent=e.message;document.getElementById('live-label').textContent='Connection issue'}finally{busy=false}}
+load();setInterval(load,REFRESH_MS);
 """
 
+def page(data: dict[str, Any]) -> str:
+    def number(key: str) -> str:
+        return f"{int(data.get(key) or 0):,}"
 
-def page(d: dict[str, Any]) -> str:
-    def stat(key: str) -> str:
-        label, desc = LABELS[key]
-        icon = ICON_FOR[key]
-        value = d.get(key, 0)
-        color_class = ""
-        if key == "pdfs":
-            color_class = "g"
-        elif key == "indexed":
-            color_class = "b"
-        elif key == "ragready":
-            color_class = "b"
-        return f"""
-        <div class="stat">
-          <div class="top">
-            <div class="icon" style="background:{_icon_bg(key)}">{icon}</div>
-            <div>
-              <div class="k">{label}</div>
-              <div class="v anim" id="{key}">{value:,}</div>
-              <div class="d">{desc}</div>
-            </div>
-          </div>
-        </div>"""
+    cards = [
+        ("sources", "Sources", "Enabled in registry"),
+        ("documents", "Documents", "All stored records"),
+        ("pdfs_acquired", "PDFs acquired", "Validated PDF files"),
+        ("extracted_docs", "Text extracted", "Usable extracted text"),
+        ("indexed", "Indexed", "Documents embedded"),
+        ("chunks", "Chunks", "Stored vector passages"),
+        ("errors", "Errors", "Failed acquisition / processing"),
+        ("needs_ocr", "Needs OCR", "Scanned or unreadable PDFs"),
+    ]
+    card_html = "".join(
+        f'<article class="metric" style="animation-delay:{i*35}ms">'
+        f'<div class="metric-label">{label}</div><div class="metric-value" id="{key}">{number(key)}</div>'
+        f'<div class="metric-note">{note}</div></article>'
+        for i, (key, label, note) in enumerate(cards)
+    )
+    bands = data.get("bands") or []
+    domains = data.get("top_domains") or []
 
-    def _icon_bg(key: str) -> str:
-        m = {
-            "sources": "#e7f1ff", "documents": "#e7f1ff", "pdfs": "#e9f7ec",
-            "indexed": "#e7f1ff", "chunks": "#f4eaff", "ragready": "#fdf0e3",
-            "accepted": "#e9f7ec", "rejected": "#fdeaea", "quarantined": "#fdf0e3",
-            "dups": "#f2f2f7", "pending": "#fdf0e3", "ocr": "#fdf0e3",
-        }
-        return m.get(key, "#f2f2f7")
+    def initial_table(rows: list[dict[str, Any]], keys: tuple[str, ...]) -> str:
+        if not rows:
+            return '<div class="empty">No data available yet</div>'
+        out = '<table><thead><tr>'
+        for key in keys:
+            out += f'<th>{escape(key)}</th>'
+        out += '</tr></thead><tbody>'
+        for row in rows:
+            out += '<tr>'
+            for key in keys:
+                value = row.get(key)
+                out += f'<td>{escape(value if value is not None else "—")}</td>'
+            out += '</tr>'
+        return out + '</tbody></table>'
 
-    band_rows = ""
-    band_tag = {"A": "a", "B": "b", "C": "c", "D": "d"}
-    for r in d.get("bands", []):
-        band = str(r.get("score_band", ""))
-        tag = band_tag.get(band[0], "a")
-        band_rows += (
-            f"<tr><td>{escape(band)}</td>"
-            f"<td><span class='tag {tag}'>{escape(band)}</span></td>"
-            f"<td>{int(r.get('n') or 0):,}</td></tr>"
-        )
-
-    domain_rows = ""
-    for r in d.get("top_domains", []):
-        domain_rows += (
-            f"<tr><td>{escape(str(r.get('domain','')))}</td>"
-            f"<td>{int(r.get('n') or 0):,}</td>"
-            f"<td>{float(r.get('avg_score') or 0):.1f}</td></tr>"
-        )
-
-    eta = d.get("eta_human") or "—"
-    rate = d.get("index_rate_per_min") or 0
-    remaining = d.get("index_remaining") or 0
-
-    html = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GIE Corpus Dashboard</title>
-<style>{CSS}</style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <div class="brand">
-      <div class="dot"></div>
-      <div>GIE Corpus <span style="font-weight:400;font-size:14px;color:var(--ink2);">· Gold Intelligence Engine</span></div>
-    </div>
-    <div class="sub">Read-only live view of the PostgreSQL corpus — no writes, no ingestion impact.</div>
-    <button class="refresh" onclick="load()">Refresh</button>
-  </header>
-
-  <div class="kicker">
-    <div class="eta">
-      ⏱ <b>{remaining:,}</b> docs remaining · <b>{rate:.1f}</b> docs/min · ETA <b>{eta}</b>
-    </div>
-    <div class="updated">
-      <div class="tick"></div>
-      <span>Updated <b>{d.get('updated_at','--')}</b> · {d.get('updated_date','')}</span>
-    </div>
-  </div>
-
-  <div class="grid">
-    {stat('sources')}
-    {stat('documents')}
-    {stat('pdfs')}
-    {stat('indexed')}
-    {stat('chunks')}
-    {stat('ragready')}
-    {stat('accepted')}
-    {stat('rejected')}
-    {stat('quarantined')}
-    {stat('dups')}
-    {stat('pending')}
-    {stat('ocr')}
-  </div>
-
-  <div class="eta-card">
-    <div class="eta-top">
-      <div>
-        <div class="eta-label">Indexing Progress</div>
-        <div class="eta-value">{d.get('index_progress_pct', 0):.1f}%</div>
-        <div class="eta-sub">{d.get('indexed', 0):,} of {d.get('human_accepted', 0):,} accepted documents embedded into pgvector</div>
-      </div>
-      <div style="text-align:right;">
-        <div style="font-size:12px;color:var(--ink2);">Harvest Progress</div>
-        <div style="font-size:20px;font-weight:800;color:var(--green);">{d.get('progress_pct', 0):.1f}%</div>
-        <div class="eta-sub" style="margin-top:4px;">{d.get('pdfs_acquired', 0):,} / {d.get('target_pdfs', 3000):,} verified PDFs</div>
-      </div>
-    </div>
-    <div class="pbar-wrap" style="margin-top:14px;">
-      <div class="pbartext"><span>Indexing</span><b id="progidx-p">{d.get('index_progress_pct', 0):.1f}% indexed</b></div>
-      <div class="pbar"><div class="fill b" style="width:{d.get('index_progress_pct', 0):.1f}%"></div></div>
-      <div class="pbartext" style="margin-top:8px;"><span>Harvest</span><b id="progpdf-p">{d.get('progress_pct', 0):.1f}% to target</b></div>
-      <div class="pbar"><div class="fill g" style="width:{d.get('progress_pct', 0):.1f}%"></div></div>
-    </div>
-  </div>
-
-  <div class="row">
-    <div class="col panel">
-      <h2>Score Band Distribution</h2>
-      <table id="bands">
-        <thead><tr><th>Band</th><th>Quality</th><th>Docs</th></tr></thead>
-        <tbody>{band_rows}</tbody>
-      </table>
-      {f'<div class="empty">No scored documents yet.</div>' if not d.get('bands') else ''}
-    </div>
-    <div class="col panel">
-      <h2>Top Source Domains</h2>
-      <table id="domains">
-        <thead><tr><th>Domain</th><th>Docs</th><th>Avg Score</th></tr></thead>
-        <tbody>{domain_rows}</tbody>
-      </table>
-      {f'<div class="empty">No domain data yet.</div>' if not d.get('top_domains') else ''}
-    </div>
-  </div>
-</div>
-<script>{JS.replace("__REFRESH_MS__", str(REFRESH_SECONDS * 1000))}</script>
-</body>
-</html>"""
+    html = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f5f5f7"><title>BULLIONYX · Corpus Monitor</title><style>{CSS}</style></head>
+<body><main class="shell">
+<header><div><div class="brandline"><div class="mark">B</div><h1>BULLIONYX</h1></div><div class="subtitle">Gold Intelligence Engine · Corpus operations</div></div>
+<div class="header-right"><div class="live"><span class="pulse"></span><span id="live-label">Live · read only</span></div><button class="refresh" onclick="load()">Refresh</button></div></header>
+<div class="error" id="error"></div>
+<div class="section-head"><div><h2>Processing overview</h2><p>Live database snapshot · refreshed every {REFRESH_SECONDS} seconds</p></div><div class="subtitle" id="updated">{escape(data.get('updated_at','—'))}</div></div>
+<section class="grid">{card_html}</section>
+<section class="hero">
+<div class="hero-top"><div><div class="eyebrow">Estimated indexing time remaining</div><div class="eta" id="eta">{escape(data.get('eta_human','Calculating…'))}</div><div class="eta-note" id="remaining">{number('index_eligible')} eligible documents remaining</div></div>
+<div class="rate"><strong id="rate">{float(data.get('index_rate_per_min') or 0):.1f} documents / min</strong><span>Rolling throughput estimate</span></div></div>
+<div class="progress-block"><div class="progress-label"><span>PDF acquisition target</span><strong id="progress-harvest">{float(data.get('progress_pct') or 0):.1f}%</strong></div><div class="track"><div class="fill green" id="harvest-fill" style="width:{float(data.get('progress_pct') or 0):.1f}%"></div></div><div class="progress-label" style="margin-top:17px"><span>Chunking &amp; embedding</span><strong id="progress-index">{float(data.get('index_progress_pct') or 0):.1f}%</strong></div><div class="track"><div class="fill" id="index-fill" style="width:{float(data.get('index_progress_pct') or 0):.1f}%"></div></div>
+<div class="progress-label" style="margin-top:8px"><span id="harvest-fill-label">{number('pdfs_acquired')} / {TARGET_PDFS} PDFs</span><span id="index-fill-label">{number('indexed')} / {number('index_total')} documents</span></div></div>
+</section>
+<section class="two-col"><article class="panel"><h2>Score distribution</h2><div id="bands">{initial_table(bands,('score_band','n'))}</div></article>
+<article class="panel"><h2>Leading source domains</h2><div id="domains">{initial_table(domains,('domain','n','avg_score'))}</div></article></section>
+<footer class="footer"><span>Read-only monitoring · no ingestion or indexing controls</span><span>Database updates are observed, never initiated, by this dashboard.</span></footer>
+</main><script>{JS.replace("__REFRESH_MS__",str(REFRESH_SECONDS*1000))}</script></body></html>"""
     return html
 
 
-def escape(s: str) -> str:
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;")
-
-
-# --------------------------------------------------------------------------- #
-# HTTP handler
-# --------------------------------------------------------------------------- #
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, fmt, *args):  # silence default logs
+    def log_message(self, fmt: str, *args: Any) -> None:
         pass
 
-    def _send(self, code: int, body: bytes, ctype: str):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
+    def _send(self, status: int, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         if self.path == "/":
             with store._lock:
-                data = dict(store._data) if store._data else {}
-            body = page(data).encode("utf-8")
-            self._send(200, body, "text/html; charset=utf-8")
-        elif self.path == "/api/stats":
-            data = store.refresh()
-            body = json.dumps(data, default=str).encode("utf-8")
-            self._send(200, body, "application/json")
-        elif self.path == "/api/health":
-            self._send(200, b'{"ok":true}', "application/json")
-        else:
-            self._send(404, b"not found", "text/plain")
+                snapshot = dict(store._data)
+            self._send(200, page(snapshot).encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if self.path == "/api/stats":
+            try:
+                snapshot = store.refresh()
+                body = json.dumps(snapshot, default=str).encode("utf-8")
+                self._send(200, body, "application/json; charset=utf-8")
+            except Exception as exc:
+                body = json.dumps({"error": "Database snapshot failed", "detail": str(exc)}).encode("utf-8")
+                self._send(503, body, "application/json; charset=utf-8")
+            return
+        if self.path == "/api/health":
+            self._send(200, b'{"ok":true,"read_only":true}', "application/json")
+            return
+        self._send(404, b"not found", "text/plain; charset=utf-8")
 
 
-def main():
-    data = store.refresh()  # warm cache / fail fast on bad DB
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"GIE Dashboard running: http://127.0.0.1:{PORT}")
-    print(f"Initial stats: pdfs={data.get('pdfs_acquired')} indexed={data.get('indexed')} "
-          f"accepted={data.get('human_accepted')} chunks={data.get('chunks')} "
-          f"rate={data.get('index_rate_per_min')} docs/min eta={data.get('eta_human')}")
+def main() -> None:
+    # Warm the snapshot so the first HTML response is populated immediately.
+    data = store.refresh()
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"BULLIONYX dashboard: http://{HOST}:{PORT}")
+    print(
+        f"PDFs={data.get('pdfs_acquired', 0)} extracted={data.get('extracted_docs', 0)} "
+        f"indexed={data.get('indexed', 0)} chunks={data.get('chunks', 0)} "
+        f"ETA={data.get('eta_human', 'Calculating…')}"
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down dashboard.")
+        print("\nDashboard stopped.")
     finally:
         server.server_close()
 
