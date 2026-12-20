@@ -14,7 +14,7 @@ Run:
 
 Then inspect the summary, adjust thresholds if desired, re-run, and finally:
 
-    .venv/bin/python scripts/batch_index.py --batch-size 500
+    .venv/bin/python scripts/fast_index.py --workers 8 --embed-batch 200
 """
 from __future__ import annotations
 
