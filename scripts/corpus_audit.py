@@ -202,7 +202,6 @@ def collect_audit() -> dict[str, Any]:
                 "COALESCE(human_decision, curation_decision)=accept",
                 "rights_review in the configured retrieval allowlist",
                 "rights_evidence_url is a public HTTPS URL",
-                "rights_review in the configured retrieval allowlist",
             ],
             "rights_review_caveat": (
                 "This report describes database flags. It does not independently "
