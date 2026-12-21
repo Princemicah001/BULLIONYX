@@ -123,6 +123,7 @@ class Handler(BaseHTTPRequestHandler):
                 "embedding_dimensions": getattr(settings, "embedding_dimension", 384),
                 "vectorized_chunks": corpus.get("vectorized_chunks", 0),
                 "chunks_missing_embeddings": corpus.get("chunks_missing_embeddings", 0),
+                "chunks_needing_embeddings": corpus.get("chunks_needing_embeddings", corpus.get("chunks_missing_embeddings", 0)),
                 "rag_ready_documents": corpus.get("rag_ready_documents", 0),
                 "indexed_chunks": corpus.get("chunks", 0),
                 "documents_waiting_for_index": corpus.get("documents_waiting_for_index", 0),
