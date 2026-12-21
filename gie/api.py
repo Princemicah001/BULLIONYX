@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .config import get_settings
 from .db import init_db, stats, list_documents
+from .embeddings import embeddings_configured
 from .rag import answer, retrieve
 
 app = FastAPI(
@@ -63,9 +64,19 @@ def health():
             "database": "connected",
             "retrieval": "postgresql_gin_full_text_with_doi_scoping",
             "answer_modes": [
+                "conversation",
                 "deterministic_structured_extraction",
                 "groq_evidence_synthesis" if llm_configured else "retrieval_only_evidence",
             ],
+            "retrieval_modes": [
+                "doi_scoped_passage_ranking",
+                "vector_lexical_hybrid" if embeddings_configured() else "lexical_only_until_vectorized",
+            ],
+            "embedding_configured": embeddings_configured(),
+            "embedding_model": get_settings().embedding_model if embeddings_configured() else None,
+            "embedding_dimensions": get_settings().embedding_dimension,
+            "vectorized_chunks": corpus.get("vectorized_chunks", 0),
+            "chunks_missing_embeddings": corpus.get("chunks_missing_embeddings", 0),
             "llm_configured": llm_configured,
             "llm_provider": settings.llm_provider if llm_configured else None,
             "llm_model": settings.llm_model if llm_configured else None,
