@@ -200,3 +200,91 @@ def test_fallback_router_rewrites_short_followup_from_chat_history():
     assert "US real yields" in route["search_query"]
     assert "XAU/USD" in route["search_query"]
     assert "2020" in route["search_query"]
+
+
+
+def test_full_research_turn_routes_retrieves_and_synthesizes_evidence(monkeypatch):
+    calls = []
+    captured = {}
+    final_text = "The retrieved study reports an inverse relationship in its sample. [S1]"
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get("response_format", {}).get("type") == "json_schema":
+                payload = {
+                    "route": "research",
+                    "search_query": "US real yields and XAU/USD gold returns during 2020",
+                    "answer": "",
+                }
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))]
+                )
+
+            captured["messages"] = kwargs["messages"]
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=final_text))]
+            )
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    evidence = {
+        "id": 31,
+        "document_id": "doc-1",
+        "title": "Gold and real yields",
+        "canonical_url": "https://example.org/gold-real-yields",
+        "original_url": "https://example.org/gold-real-yields",
+        "doi": "10.1000/gold-real-yields",
+        "author": "A Author",
+        "published_at": "2024-01-01",
+        "source_name": "Example Journal",
+        "source_domain": "example.org",
+        "source_category": "journal",
+        "document_type": "article",
+        "content_type": "application/pdf",
+        "score_total": 85,
+        "score_band": "A",
+        "rights_review": "permission_granted",
+        "evidence_scope": "full_text",
+        "heading": "Empirical results",
+        "chunk_index": 12,
+        "combined_score": 0.91,
+        "content": (
+            "The study examines XAU/USD returns and US real yields during 2020. "
+            "It reports an inverse relationship over the sample."
+        ),
+    }
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
+    monkeypatch.setattr("gie.config.get_settings", _settings)
+    monkeypatch.setattr(rag, "retrieve", lambda *args, **kwargs: (
+        captured.update(retrieval_kwargs=kwargs) or [evidence]
+    ))
+
+    result = rag.answer(
+        "What about 2020?",
+        history=[
+            {"role": "user", "content": "How do US real yields influence XAU/USD?"},
+            {"role": "assistant", "content": "Earlier we discussed the evidence base."},
+        ],
+    )
+
+    assert len(calls) == 2
+    assert result["route"] == "research"
+    assert result["answer_method"] == "groq_evidence_synthesis"
+    assert result["llm_used"] is True
+    assert result["router_llm_used"] is True
+    assert result["search_query"] == "US real yields and XAU/USD gold returns during 2020"
+    assert captured["retrieval_kwargs"]["search_query"] == result["search_query"]
+    assert "What about 2020?" in captured["messages"][-1]["content"]
+    assert "[S1]" in captured["messages"][-1]["content"]
+    assert "inverse relationship over the sample" in captured["messages"][-1]["content"]
+    assert any(
+        item.get("content") == "How do US real yields influence XAU/USD?"
+        for item in captured["messages"]
+    )
+    assert result["answer"] == final_text
+    assert result["citation_validation"]["valid"] is True
+    assert result["performance"]["router_ms"] >= 0
