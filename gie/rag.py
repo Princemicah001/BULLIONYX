@@ -186,7 +186,19 @@ def answer(
         }
 
     sources, context = _prepare_evidence(rows, settings.rag_context_char_limit)
-    evidence_strength = "limited" if len(sources) < 3 else "multi_source"
+    evidence_sources = [
+        source for source in sources
+        if source.get("evidence_scope") in {"full_text", "abstract_only"}
+    ]
+    metadata_leads = [
+        source for source in sources
+        if source.get("evidence_scope") == "metadata_only"
+    ]
+    evidence_strength = (
+        "insufficient" if not evidence_sources
+        else "limited" if len(evidence_sources) < 3
+        else "multi_source"
+    )
 
     if not settings.llm_api_key or not settings.llm_model:
         return {
@@ -196,7 +208,9 @@ def answer(
             "distinct_documents": len(sources),
             "llm_used": False,
             "evidence_strength": evidence_strength,
-            "evidence_assessment_note": "Evidence strength here describes the number of distinct retrieved documents, not certainty or probability that a claim is true.",
+            "research_evidence_sources": len(evidence_sources),
+            "metadata_leads": len(metadata_leads),
+            "evidence_assessment_note": "Evidence strength counts only full-text and abstract sources. Metadata-only records are bibliographic leads, not research evidence.",
             "citation_validation": {"valid": True, "unknown_labels": [], "note": "No generated synthesis was performed; source labels refer to retrieved passages."},
         }
 
@@ -242,7 +256,9 @@ def answer(
         "llm_used": True,
         "model": settings.llm_model,
         "evidence_strength": evidence_strength,
-        "evidence_assessment_note": "Evidence strength here describes the number of distinct retrieved documents, not certainty or probability that a claim is true.",
+        "research_evidence_sources": len(evidence_sources),
+        "metadata_leads": len(metadata_leads),
+        "evidence_assessment_note": "Evidence strength counts only full-text and abstract sources. Metadata-only records are bibliographic leads, not research evidence.",
         "citation_validation": {
             "valid": not unknown_labels and bool(used_labels),
             "has_citations": bool(used_labels),
