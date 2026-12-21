@@ -57,11 +57,26 @@ def retrieve(
     if not query or len(query.strip()) < 2:
         raise ValueError("Query must contain at least two non-whitespace characters")
     from .config import get_settings
-    from .db import search_chunks_lexical
-    from .search import retrieval_query
+    from .db import search_chunks_for_doi, search_chunks_lexical
+    from .search import retrieval_query, resolve_reference_doi
 
     settings = get_settings()
     search_query = retrieval_query(query.strip(), history)
+    document_doi = resolve_reference_doi(query.strip(), history)
+
+    # An explicit DOI, or a paper DOI carried in the conversation history,
+    # identifies the exact document. Search within that document's chunks
+    # rather than competing against thousands of unrelated corpus passages.
+    if document_doi:
+        document_rows = search_chunks_for_doi(
+            document_doi,
+            query.strip(),
+            top_k or settings.rag_top_k,
+            filters,
+        )
+        if document_rows:
+            return document_rows
+
     return search_chunks_lexical(search_query, top_k or settings.rag_top_k, filters)
 
 
