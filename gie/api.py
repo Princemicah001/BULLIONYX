@@ -77,6 +77,7 @@ def health():
             "embedding_dimensions": getattr(get_settings(), "embedding_dimension", 384),
             "vectorized_chunks": corpus.get("vectorized_chunks", 0),
             "chunks_missing_embeddings": corpus.get("chunks_missing_embeddings", 0),
+            "chunks_needing_embeddings": corpus.get("chunks_needing_embeddings", corpus.get("chunks_missing_embeddings", 0)),
             "llm_configured": llm_configured,
             "llm_provider": settings.llm_provider if llm_configured else None,
             "llm_model": settings.llm_model if llm_configured else None,
