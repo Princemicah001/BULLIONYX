@@ -191,7 +191,7 @@ def _prepare_evidence(rows: list[dict[str, Any]], max_chars: int) -> tuple[list[
             continue
         table_map = _vecm_table_annotation(body)
         if table_map:
-            body = body + "\\n\\n" + table_map
+            body = body + "\n\n" + table_map
 
         document_id = str(row["document_id"])
         source = source_by_doc.get(document_id)
@@ -438,7 +438,7 @@ def answer(
             "unknown_labels": unknown_labels,
             "used_labels": used_labels,
             "validation_level": "label_reference_only",
-            "claim_entailment_verified": false,
+            "claim_entailment_verified": False,
             "note": "Label validation confirms that citations refer to retrieved sources; it does not independently prove that each cited passage entails every attached claim.",
         },
     }
