@@ -56,7 +56,7 @@ def collect_audit() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents d
                   WHERE d.status <> 'duplicate'
                     AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                    AND NULLIF(BTRIM(d.title), '') IS NOT NULL
+                    AND NULLIF(BTRIM(d.canonical_url), '') IS NOT NULL
                 ) AS documents_in_index_catalogue,
                 (SELECT COUNT(*) FROM documents
                   WHERE extracted_text IS NOT NULL
