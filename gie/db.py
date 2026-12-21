@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 import psycopg
@@ -277,9 +278,7 @@ def update_rights_review(
 
     payload = {
         "rights_review": rights_review,
-        "rights_reviewed_at": __import__("datetime").datetime.now(
-            __import__("datetime").timezone.utc
-        ).isoformat(),
+        "rights_reviewed_at": datetime.now(timezone.utc).isoformat(),
     }
     if rights_notes:
         payload["rights_notes"] = rights_notes.strip()
