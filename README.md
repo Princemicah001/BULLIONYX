@@ -84,6 +84,14 @@ Every run writes a JSON report containing the run counts and total corpus counts
 
 ## Corpus quality and retrieval evaluation
 
+After pulling a release that adds database columns, apply the additive schema update once:
+
+```bash
+gie init-db
+```
+
+This adds the curation decision columns; it does not delete or re-embed corpus data.
+
 Run the read-only corpus audit:
 
 ```bash
@@ -138,7 +146,7 @@ python scripts/migrate_auto_curation.py --apply
 
 It moves identified legacy quality decisions into `curation_decision`, clears misleading `human_decision` labels, and resets rights flags that were set by quality scoring alone. It preserves PDF files and chunks. Affected records remain stored but are excluded from RAG until rights evidence is reviewed and entered.
 
-Both tools use the existing indexed/accepted/retrieval-eligible set. The `rights_review` field is a database workflow flag, not independent verification of legal reuse rights.
+The audit and benchmark use the production retrieval-eligible set: indexed documents with an accept decision from either human review or automated quality triage, an allowlisted rights state and an HTTPS rights evidence URL. The `rights_review` field is a database workflow flag, not independent verification of legal reuse rights.
 
 ## Live corpus dashboard
 
