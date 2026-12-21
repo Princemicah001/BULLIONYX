@@ -6,7 +6,6 @@ from typing import Any
 from .chunking import semantic_chunks
 from .config import get_settings
 from .db import docs_for_index, save_chunks, stats, connect, upsert_source, update_rights_review, RIGHTS_STATES
-from .embeddings import embed_texts
 from .discovery import SourceRegistry
 from .utils import json_dump
 
@@ -38,17 +37,12 @@ def index_documents(limit: int = 100) -> dict[str, int]:
         chunks = semantic_chunks(text)
         if not chunks:
             continue
-        embedding_inputs = [
-            "Title: " + row["title"] + "\nSection: " + (chunk.heading or "") + "\n" + chunk.content
-            for chunk in chunks
-        ]
-        vectors = embed_texts(embedding_inputs)
         payload = []
-        for chunk, vector in zip(chunks, vectors, strict=True):
+        for chunk in chunks:
             payload.append({
                 "index": chunk.index, "heading": chunk.heading, "content": chunk.content,
                 "search_text": "Title: " + row["title"] + "\nSection: " + (chunk.heading or "") + "\n" + chunk.content,
-                "approx_tokens": chunk.approx_tokens, "embedding": vector,
+                "approx_tokens": chunk.approx_tokens,
                 "metadata": {"title": row["title"], "canonical_url": row["canonical_url"],
                              "published_at": str(row.get("published_at") or ""),
                              "author": row.get("author") or "", "source_score": row.get("score_total"),
