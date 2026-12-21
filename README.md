@@ -1,6 +1,6 @@
 # BULLIONYX — Gold Intelligence & Quantitative Research Engine
 
-**Research acquisition, source scoring, document curation, chunking, embeddings and a searchable RAG foundation for XAU/USD research.**
+**Research acquisition, source scoring, document curation, PostgreSQL full-text retrieval and Groq-powered RAG for XAU/USD research.**
 
 Stage 1 is a standalone Python project. It can be run on Windows or Linux and is designed to become the research layer of the wider Gold Intelligence Engine. It does not place trades and has no broker credentials or order-execution code.
 
@@ -21,7 +21,7 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - Evidence-backed rights review. Cleared documents require a public HTTPS evidence URL and reviewer notes; `open_license_verified` additionally requires an allowlisted CC BY, CC BY-SA or CC0 licence URL.
 - Every non-duplicate titled local record can be indexed. Full extracted text is preferred, an abstract is the next fallback, and records without either are represented by bibliographic metadata. Metadata-only results are labelled as discovery leads, not research findings. Retrieval uses all indexed chunks; source, quality and rights-review fields remain attached as provenance rather than serving as technical access gates.
 - Heading-aware, sentence-preserving chunking with overlap.
-- Lightweight local ONNX embeddings using FastEmbed with `BAAI/bge-small-en-v1.5` (384 dimensions by default), avoiding the large PyTorch dependency stack.
+- Fast PostgreSQL GIN-indexed full-text retrieval with deterministic gold-market query expansion; Groq handles cloud answer generation. No local embedding model or model download is required.
 - PostgreSQL + pgvector hybrid vector/keyword search.
 - Optional Groq-compatible LLM synthesis; retrieval and ingestion work without an API key.
 - FastAPI endpoints for stats, documents, search and RAG Q&A.
@@ -98,7 +98,7 @@ Run the read-only corpus audit:
 python scripts/corpus_audit.py
 ```
 
-It reports extraction completeness, DOI coverage, score bands, source domains, chunk/embedding integrity and the number of documents currently eligible for retrieval. The report is saved to `data/reports/corpus_audit.json`. It does not modify PostgreSQL.
+It reports extraction completeness, DOI coverage, score bands, source domains, searchable passage integrity, legacy vector counts and the number of documents currently eligible for retrieval. The report is saved to `data/reports/corpus_audit.json`. It does not modify PostgreSQL.
 
 Run the DOI-labelled XAU/USD retrieval benchmark:
 
@@ -150,7 +150,7 @@ The audit counts every indexed document with chunks as technically searchable. B
 
 ## Live corpus dashboard
 
-Run the dashboard in a separate terminal while acquisition, extraction, chunking or embedding continues:
+Run the dashboard in a separate terminal while acquisition, extraction or chunk indexing continues:
 
 ```bash
 cd ~/Downloads/gold-intelligence-stage1
@@ -158,7 +158,7 @@ source .venv/bin/activate
 python scripts/dashboard.py
 ```
 
-Open http://127.0.0.1:8050. The dashboard polls PostgreSQL every three seconds using separate **read-only transactions**. It does not start, pause, resume or modify any BULLIONYX job. Indexing ETA is estimated from the observed indexed-document throughput; it begins calculating after progress is observed and is not a guaranteed completion time.
+Open http://127.0.0.1:8050. Use **Research chat** or open http://127.0.0.1:8050/chat for the ChatGPT-style gold research assistant. The chat streams Groq output, stores conversation history in the browser, and attaches retrieved source references. The dashboard polls PostgreSQL every three seconds using separate **read-only transactions**. It does not start, pause, resume or modify any BULLIONYX job. Indexing ETA is estimated from the observed indexed-document throughput; it begins calculating after progress is observed and is not a guaranteed completion time.
 
 ## Stage 2 — Live market intelligence
 
@@ -190,7 +190,7 @@ This is an ingestion foundation, not yet a real-time streaming feed, signal gene
 
 - Python 3.11 or newer.
 - Docker Desktop (Windows) or Docker Engine + Compose (Linux).
-- 8 GB RAM minimum recommended; 16 GB is more comfortable for browser acquisition and a large corpus. FastEmbed uses ONNX and is designed to be lighter than Sentence Transformers/PyTorch.
+- 8 GB RAM minimum recommended; 16 GB is more comfortable for browser acquisition and a large corpus. Retrieval and answer generation do not load local embedding models.
 - Approximately 2–5 GB free disk to begin, depending on how many PDFs are collected. 3,000 PDFs can require much more.
 - Internet access for discovery/downloads and first-time model download.
 
@@ -240,7 +240,7 @@ The setup script copies `.env.example` to `.env`. Review it before running:
 - `OPENALEX_CONTENT_API_ENABLED=false`: explicit opt-in for OpenAlex's cached `content_urls.pdf` endpoint. Keep false to use the licensed repository PDF URL instead. Set true only after checking your usage budget. When enabled, the key is added only to the download request and is not stored in candidate URLs or document metadata. OpenAlex currently meters content-API PDF downloads at USD 0.01 per file; its published free API allowance is USD 1/day. A 3,000-file content-API run would represent approximately USD 30 in usage before free allowance and other API calls.
 - `OPENALEX_MAILTO`: contact address for the OpenAlex polite pool.
 - `CROSSREF_MAILTO`: optional polite-pool contact email.
-- `EMBEDDING_MODEL`: local embedding model. Default output dimension is 384.
+- `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: Groq-compatible cloud inference settings. Groq generates answers; PostgreSQL full-text search retrieves evidence.
 - `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: optional LLM provider settings. Obtain a currently supported model ID from the provider's own console/docs; no model ID is hard-coded.
 
 Do not commit `.env` or share API keys. `.env` is ignored by git.
@@ -303,17 +303,17 @@ The automated score is a triage aid. It is not a substitute for reading the sour
 gie import-review data/reports/document_review.csv
 ```
 
-### 6. Chunk, embed and index the full catalogue
+### 6. Chunk and index the full catalogue
 
-For faster local indexing, use the parallel indexer. Document chunk preparation runs in a bounded thread pool; embedding remains one batched model pipeline and PostgreSQL writes remain single-writer and transactional:
+Use the parallel text indexer. Document chunk preparation runs in a bounded thread pool and PostgreSQL writes remain single-writer and transactional. It does not download or execute an embedding model:
 
 ```bash
-python scripts/fast_index.py --workers 20 --embed-batch 200
+python scripts/fast_index.py --workers 8 --chunk-batch 200
 ```
 
-On an 8 GB machine, begin with `--workers 8` and increase only if CPU and memory remain stable. Do not run two indexer processes against the same corpus at the same time. The indexer commits each completed embedding batch, so a graceful stop can be resumed without reprocessing already indexed documents.
+On an 8 GB machine, begin with `--workers 8`. Do not run two indexer processes against the same corpus at the same time. The indexer commits each completed text batch, so a graceful stop can be resumed without reprocessing already indexed documents.
 
-The parallel indexer processes all non-duplicate titled records that do not yet have chunks. It prefers extracted full text, then abstracts, then bibliographic metadata. Evidence scope is stored with every chunk, and existing source/review fields are preserved. The embedding model downloads on first use and runs locally. The older `gie index` command remains available for small, sequential runs.
+The parallel indexer processes all non-duplicate records with a canonical URL that do not yet have chunks. It prefers extracted full text, then abstracts, then bibliographic metadata. Evidence scope is stored with every chunk, and source/review fields are preserved. PostgreSQL's existing GIN index on `to_tsvector('english', search_text)` powers retrieval. Existing BGE vectors are retained as legacy data but are not mixed with the current retrieval path. The older `gie index` command remains available for small, sequential runs.
 
 ### 7. Ask the knowledge base
 
@@ -321,7 +321,7 @@ The parallel indexer processes all non-duplicate titled records that do not yet 
 gie ask "What does empirical research say about the relationship between US real yields and gold prices?"
 ```
 
-Without LLM credentials the CLI returns retrieved passages and citations, not a generated answer. With an LLM provider configured, it returns a grounded synthesis with source labels.
+Without LLM credentials the CLI returns retrieved passages and citations, not a generated answer. With Groq configured, it returns a grounded synthesis with source labels. Follow-up questions can use recent conversation context in the chat UI.
 
 ### 8. Start the API
 
@@ -415,7 +415,7 @@ data/
   reports/      discovery lists, review CSVs, corpus reports
 ```
 
-The PostgreSQL database stores source records, document metadata, score breakdowns, human review decisions, full extracted text and indexed chunks. Embeddings reside in pgvector.
+The PostgreSQL database stores source records, document metadata, score breakdowns, human review decisions, full extracted text and indexed chunks. Historical 384-dimensional BGE vectors remain stored in pgvector but are not required for current retrieval.
 
 ## Operational notes
 
