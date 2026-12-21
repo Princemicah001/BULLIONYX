@@ -23,7 +23,7 @@ from gie.chunking import semantic_chunks
 
 
 def eligible_docs(conn, limit: int | None = None) -> list[dict[str, Any]]:
-    """Return all non-duplicate titled records not yet represented by chunks."""
+    """Return all non-duplicate records with a canonical URL not yet represented by chunks."""
     sql = """SELECT id,COALESCE(NULLIF(BTRIM(d.title), ''), d.canonical_url) AS title,
                     canonical_url,author,published_at,extracted_text,abstract,
                     CASE
