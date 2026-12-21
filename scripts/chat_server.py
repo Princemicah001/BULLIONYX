@@ -96,15 +96,42 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, CHAT_HTML.encode("utf-8"), "text/html; charset=utf-8")
             return
         if self.path == "/api/health":
+            # Liveness/configuration only: do not open PostgreSQL or count corpus rows.
+            settings = get_settings()
+            llm_configured = bool(settings.llm_api_key.strip() and settings.llm_model.strip())
+            embedding_configured = embeddings_configured()
+            self._send_json(200, {
+                "ok": True,
+                "status": "alive",
+                "service": "bullionyx-chat",
+                "database": "not_checked",
+                "database_readiness_endpoint": "/api/health/ready",
+                "llm_configured": llm_configured,
+                "model": settings.llm_model if llm_configured else None,
+                "embedding_configured": embedding_configured,
+                "embedding_model": getattr(settings, "embedding_model", None) if embedding_configured else None,
+                "embedding_dimensions": getattr(settings, "embedding_dimension", 384),
+                "retrieval": "on_demand",
+            })
+            return
+        if self.path == "/api/health/ready":
+            # Explicit, potentially expensive readiness check for diagnostics/monitoring.
             settings = get_settings()
             try:
                 corpus = stats()
             except Exception as exc:
-                self._send_json(503, {"ok": False, "error": f"Database unavailable: {type(exc).__name__}"})
+                self._send_json(503, {
+                    "ok": False,
+                    "status": "not_ready",
+                    "database": "unavailable",
+                    "error": f"Database unavailable: {type(exc).__name__}",
+                })
                 return
             llm_configured = bool(settings.llm_api_key.strip() and settings.llm_model.strip())
+            embedding_configured = embeddings_configured()
             self._send_json(200, {
                 "ok": True,
+                "status": "ready",
                 "database": "connected",
                 "llm_configured": llm_configured,
                 "model": settings.llm_model if llm_configured else None,
@@ -116,10 +143,10 @@ class Handler(BaseHTTPRequestHandler):
                 ],
                 "retrieval_modes": [
                     "doi_scoped_passage_ranking",
-                    "vector_lexical_hybrid" if embeddings_configured() and corpus.get("vectorized_chunks", 0) else ("lexical_only_until_vectorized" if embeddings_configured() else "lexical_only"),
+                    "vector_lexical_hybrid" if embedding_configured and corpus.get("vectorized_chunks", 0) else ("lexical_only_until_vectorized" if embedding_configured else "lexical_only"),
                 ],
-                "embedding_configured": embeddings_configured(),
-                "embedding_model": getattr(settings, "embedding_model", None) if embeddings_configured() else None,
+                "embedding_configured": embedding_configured,
+                "embedding_model": getattr(settings, "embedding_model", None) if embedding_configured else None,
                 "embedding_dimensions": getattr(settings, "embedding_dimension", 384),
                 "vectorized_chunks": corpus.get("vectorized_chunks", 0),
                 "chunks_missing_embeddings": corpus.get("chunks_missing_embeddings", 0),
