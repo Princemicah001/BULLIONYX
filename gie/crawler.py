@@ -214,8 +214,12 @@ class AcquisitionCrawler:
         candidate_urls = [canonicalize_url(candidate.url) for candidate in candidates]
         newly_enqueued = enqueue_candidates(candidates)
         batch_limit = max(1, int(limit or self.settings.max_documents_per_run))
-        # A targeted run must not drain unrelated jobs from the shared queue.
-        jobs = claim_jobs(batch_limit, canonical_urls=candidate_urls)
+        # Non-empty candidate batches are scoped. An empty list is the explicit
+        # harvest-worker signal to drain jobs checkpointed by earlier batches.
+        jobs = claim_jobs(
+            batch_limit,
+            canonical_urls=candidate_urls if candidates else None,
+        )
         headers = {"User-Agent": self.settings.user_agent}
         timeout = httpx.Timeout(self.settings.request_timeout_seconds)
 
