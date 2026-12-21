@@ -447,6 +447,10 @@ def search_chunks(
     output: list[dict[str, Any]] = []
     max_per_document = int(get_settings().rag_max_per_document)
     max_per_domain = int(get_settings().rag_max_per_domain)
+    # A question explicitly about one paper often needs several separate
+    # passages (method, tests, sample size, coefficient table) from that paper.
+    if query_requests_single_document_detail(query):
+        max_per_document = max(max_per_document, 4)
     for item in ordered:
         document_id = str(item["document_id"])
         domain = (item.get("source_domain") or "unknown").lower()
@@ -604,7 +608,11 @@ def search_chunks_lexical(
     candidates do we run an AND of a few gold-market synonym groups. Avoiding
     a single broad OR query prevents ranking most of the corpus on every ask.
     """
-    from .search import grouped_tsquery
+    from .search import (
+        grouped_tsquery,
+        passage_relevance_boost,
+        query_requests_single_document_detail,
+    )
 
     if not query or not query.strip():
         return []
@@ -700,10 +708,14 @@ def search_chunks_lexical(
         item["vector_rank"] = None
         item["vector_score"] = None
         item["match_mode"] = "strict"
-        item["combined_score"] = round(
-            0.45 + 0.55 * min(1.0, float(item.get("text_score") or 0) / strict_max),
-            6,
+        item["section_boost"] = passage_relevance_boost(
+            query, item.get("heading"), item.get("content")
         )
+        item["combined_score"] = round(min(
+            1.0,
+            0.45 + 0.55 * min(1.0, float(item.get("text_score") or 0) / strict_max)
+            + item["section_boost"],
+        ), 6)
         ranked[int(item["id"])] = item
 
     for rank, raw in enumerate(fallback_rows, start=1):
@@ -715,10 +727,14 @@ def search_chunks_lexical(
         item["vector_rank"] = None
         item["vector_score"] = None
         item["match_mode"] = "synonym_expansion"
-        item["combined_score"] = round(
-            0.20 + 0.25 * min(1.0, float(item.get("text_score") or 0) / fallback_max),
-            6,
+        item["section_boost"] = passage_relevance_boost(
+            query, item.get("heading"), item.get("content")
         )
+        item["combined_score"] = round(min(
+            1.0,
+            0.20 + 0.25 * min(1.0, float(item.get("text_score") or 0) / fallback_max)
+            + item["section_boost"],
+        ), 6)
         ranked[key] = item
 
     ordered = sorted(
