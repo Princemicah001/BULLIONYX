@@ -90,7 +90,7 @@ def search(request: SearchRequest):
             "vector_rank": r.get("vector_rank"), "text_rank": r.get("text_rank"),
             "document_score": r.get("score_total"),
             "content_type": r.get("content_type"),
-            "evidence_scope": "abstract_only" if r.get("content_type") == "metadata_only" else "full_text",
+            "evidence_scope": r.get("evidence_scope") or ("metadata_only" if r.get("content_type") == "metadata_only" else "full_text"),
             "rights_review": r.get("rights_review"),
         } for r in rows]
     except Exception as exc:
