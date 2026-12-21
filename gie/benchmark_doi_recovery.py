@@ -262,6 +262,7 @@ async def _fetch_one(
         if api_key:
             params["api_key"] = api_key
         openalex_candidate = None
+        metadata_source = "openalex"
         try:
             response = await client.get("https://api.openalex.org/works", params=params)
             if response.status_code == 200:
@@ -292,11 +293,12 @@ async def _fetch_one(
                         return doi, crossref_candidate, "crossref"
                     if openalex_candidate is None:
                         openalex_candidate = crossref_candidate
+                        metadata_source = "crossref"
         except (httpx.HTTPError, ValueError, TypeError) as exc:
             log.warning("Crossref lookup failed for %s: %s", doi, exc)
 
     if openalex_candidate is not None:
-        return doi, openalex_candidate, "openalex_metadata_only"
+        return doi, openalex_candidate, f"{metadata_source}_metadata_only"
     return doi, None, "not_found"
 
 
