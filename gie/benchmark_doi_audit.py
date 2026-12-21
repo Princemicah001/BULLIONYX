@@ -57,8 +57,9 @@ def classify_records(records: list[dict[str, Any]]) -> str:
         return "not_in_database"
     if any(
         row.get("status") == "indexed"
-        and row.get("human_decision") == "accept"
+        and (row.get("human_decision") or row.get("curation_decision")) == "accept"
         and row.get("rights_review") in RIGHTS_STATES
+        and str(row.get("rights_evidence_url") or "").startswith("https://")
         for row in records
     ):
         return "retrieval_eligible"
@@ -80,7 +81,9 @@ def collect_diagnostic(dataset: Path = DEFAULT_DATASET) -> dict[str, Any]:
                    d.canonical_url,
                    d.status,
                    d.human_decision,
+                   d.curation_decision,
                    COALESCE(d.metadata->>'rights_review', 'missing') AS rights_review,
+                   d.metadata->>'rights_evidence_url' AS rights_evidence_url,
                    COALESCE(d.content_type, 'unknown') AS content_type,
                    COALESCE(d.metadata->>'source_domain', s.domain, 'unknown') AS source_domain,
                    COALESCE(d.score_band, 'unscored') AS score_band,
@@ -101,7 +104,9 @@ def collect_diagnostic(dataset: Path = DEFAULT_DATASET) -> dict[str, Any]:
                 "canonical_url": row.get("canonical_url"),
                 "status": row.get("status"),
                 "human_decision": row.get("human_decision") or "missing",
+                "curation_decision": row.get("curation_decision") or "missing",
                 "rights_review": row.get("rights_review") or "missing",
+                "rights_evidence_url": row.get("rights_evidence_url"),
                 "content_type": row.get("content_type"),
                 "source_domain": row.get("source_domain"),
                 "score_band": row.get("score_band"),
