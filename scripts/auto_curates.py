@@ -29,11 +29,9 @@ from gie.db import init_db
 # ---------------------------------------------------------------------------
 # Thresholds — tune these to your quality bar
 # ---------------------------------------------------------------------------
-# Auto-accept requires ALL of:
+# Auto-accept requires both quality thresholds:
 ACCEPT_MIN_TOTAL = 75.0        # six-factor score total (0-100)
-ACCEPT_MIN_AUTHORITY = 70.0    # authority prior (0-100)
-ACCEPT_MIN_RELEVANCE = 60.0    # XAU/USD relevance (0-100)
-ACCEPT_MIN_VERIFIABILITY = 40.0  # authors/date/DOI/references (0-100)
+ACCEPT_MIN_AUTHORITY = 70.0    # authority prior (0-100) (0-100)
 
 # Auto-reject if ANY of:
 REJECT_MAX_TOTAL = 50.0        # D band
@@ -45,9 +43,8 @@ REJECT_MAX_AUTHORITY = 40.0    # very low authority prior
 NONINDEXABLE_STATUSES = {"metadata_only", "duplicate_reference", "failed", "needs_ocr"}
 
 NOTES_ACCEPT = (
-    "Auto-curated: cleared quality thresholds "
-    f"(total>={ACCEPT_MIN_TOTAL}, authority>={ACCEPT_MIN_AUTHORITY}, "
-    f"relevance>={ACCEPT_MIN_RELEVANCE}, verifiability>={ACCEPT_MIN_VERIFIABILITY})."
+    "Automated quality triage accepted the record "
+    f"(score_total>={ACCEPT_MIN_TOTAL}, authority_base>={ACCEPT_MIN_AUTHORITY})."
 )
 NOTES_REJECT = (
     "Auto-curated: failed quality thresholds "
@@ -60,7 +57,7 @@ NOTES_QUARANTINE = (
 
 
 def eligible_rows(conn) -> list[dict[str, Any]]:
-    """Validated PDFs currently marked accept that need a curation decision."""
+    """Validated PDFs that have not received human or automated quality decisions."""
     return list(
         conn.execute(
             """
