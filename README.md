@@ -108,6 +108,14 @@ gie rag-eval --top-k 8
 
 The benchmark is stored in `data/evaluation/xauusd_rag_eval.jsonl`; the report is saved to `data/reports/retrieval_evaluation.json`. It measures document-level Hit Rate, MRR, Precision, Recall and nDCG. It also reports **corpus DOI coverage** separately: a reference absent from the indexed corpus is a corpus coverage gap, not a ranking failure. Retrieval evaluation does not call the LLM and does not measure synthesis accuracy or trading performance.
 
+Index all remaining acquired documents into the searchable corpus in bounded batches:
+
+```bash
+gie index --all --batch-size 100
+```
+
+This repeatedly processes documents that do not yet have chunks, reports batch progress and stops when the unindexed queue is exhausted. The operation uses the existing PostgreSQL GIN full-text index; it does not download or run an embedding model. Use `gie index --limit 100` for a single bounded batch.
+
 To find out why a benchmark DOI is not covered, run the read-only all-record diagnostic:
 
 ```bash
