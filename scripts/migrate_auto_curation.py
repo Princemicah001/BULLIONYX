@@ -62,6 +62,10 @@ def apply_migration(conn) -> dict:
                           WHEN human_notes LIKE %s THEN NULL
                           ELSE human_decision
                       END,
+                      human_notes = CASE
+                          WHEN human_notes LIKE %s THEN NULL
+                          ELSE human_notes
+                      END,
                       metadata = CASE
                           WHEN metadata->>'rights_notes' LIKE %s THEN
                               metadata || jsonb_build_object(
@@ -80,7 +84,7 @@ def apply_migration(conn) -> dict:
            )
            SELECT COUNT(*) AS migrated_documents FROM migrated""",
         (
-            LEGACY_MARKER, LEGACY_MARKER, LEGACY_MARKER,
+            LEGACY_MARKER, LEGACY_MARKER, LEGACY_MARKER, LEGACY_MARKER,
             LEGACY_MARKER, LEGACY_MARKER, LEGACY_MARKER,
         ),
     ).fetchone()
