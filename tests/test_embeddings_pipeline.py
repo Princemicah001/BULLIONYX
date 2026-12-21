@@ -67,7 +67,7 @@ def test_vectorize_chunks_resumes_until_no_unembedded_chunks_remain(monkeypatch)
     calls = []
 
     def get_chunks(model, limit):
-        calls.append((model, limit))
+        calls.append((model, dimensions, limit))
         return batches.pop(0)
 
     updated = []
@@ -89,7 +89,7 @@ def test_vectorize_chunks_resumes_until_no_unembedded_chunks_remain(monkeypatch)
     assert len(updated) == 3
     assert all(len(item["embedding"]) == 384 for item in updated)
     assert calls == [
-        ("text-embedding-3-small", 2),
-        ("text-embedding-3-small", 2),
-        ("text-embedding-3-small", 2),
+        ("text-embedding-3-small", 384, 2),
+        ("text-embedding-3-small", 384, 2),
+        ("text-embedding-3-small", 384, 2),
     ]
