@@ -496,10 +496,11 @@ def stats() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents WHERE metadata->>'rights_review' IN
                     ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
                     AND COALESCE(metadata->>'rights_evidence_url', '') NOT LIKE 'https://%') AS rights_flags_missing_evidence,
-                (SELECT COUNT(*) FROM documents
-                    WHERE COALESCE(length(btrim(extracted_text)), 0) >= 150
-                       OR COALESCE(length(btrim(abstract)), 0) >= 150
-                 ) AS documents_with_searchable_text,
+                (SELECT COUNT(*) FROM documents d
+                    WHERE d.status <> 'duplicate'
+                      AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                      AND NULLIF(BTRIM(d.title), '') IS NOT NULL
+                 ) AS documents_in_index_catalogue,
                  (SELECT COUNT(*) FROM documents d
                     WHERE d.status <> 'duplicate'
                       AND COALESCE(d.content_type, '') <> 'duplicate_reference'
