@@ -12,6 +12,8 @@ def test_chat_ui_preserves_user_scroll_position_during_streaming():
     assert "function scrollToBottom(force=false)" in CHAT_HTML
     assert "const follow=nearBottom()" in CHAT_HTML
     assert "if(follow)scrollToBottom(true)" in CHAT_HTML
+    assert "function renderAll(forceBottom=true)" in CHAT_HTML
+    assert "renderAll(false)" in CHAT_HTML
 
 
 def test_chat_ui_displays_router_and_retrieval_status_events():
