@@ -98,6 +98,14 @@ gie rag-eval --top-k 8
 
 The benchmark is stored in `data/evaluation/xauusd_rag_eval.jsonl`; the report is saved to `data/reports/retrieval_evaluation.json`. It measures document-level Hit Rate, MRR, Precision, Recall and nDCG. It also reports **corpus DOI coverage** separately: a reference absent from the indexed corpus is a corpus coverage gap, not a ranking failure. Retrieval evaluation does not call the LLM and does not measure synthesis accuracy or trading performance.
 
+To find out why a benchmark DOI is not covered, run the read-only all-record diagnostic:
+
+```bash
+python scripts/benchmark_doi_audit.py
+```
+
+It reports whether each expected DOI is absent from the database, present but not indexed, indexed but excluded by retrieval eligibility, or eligible. The report is saved to `data/reports/benchmark_doi_audit.json`.
+
 Both tools use the existing indexed/accepted/retrieval-eligible set. The `rights_review` field is a database workflow flag, not independent verification of legal reuse rights.
 
 ## Live corpus dashboard
