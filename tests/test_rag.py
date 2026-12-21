@@ -115,3 +115,51 @@ def test_metadata_only_catalogue_record_is_labelled_as_discovery_lead():
     assert sources[0]["evidence_scope"] == "metadata_only"
     assert "METADATA ONLY" in context
     assert "BIBLIOGRAPHIC LEAD, NOT FINDINGS" in context
+
+
+def test_vecm_table_annotation_preserves_row_and_equation_column_alignment():
+    from gie.rag import _vecm_table_annotation
+
+    passage = (
+        "Error Correction: D(KURS) D(INFLASIIDN) D(INFLASIAS) D(BIRATE) D(FEDRATE) "
+        "CointEq1 0.000650 -0.005544 -0.002904 0.000564 -0.001140 "
+        "(0.00116) (0.00188) (0.00100) (0.00071) (0.00059) "
+        "[0.56188] [-2.94842] [-2.91657] [0.79152] [-1.92642] "
+        "D(KURS(-1)) -0.335601 0.023968 0.011996 0.142111 0.205583 "
+        "(0.16809) (0.27338) (0.14477) (0.10351) (0.08600) "
+        "[-1.99659] [0.08767] [0.08286] [1.37296] [2.39052] "
+        "D(INFLASIIDN(-1)) 0.106215 -0.175645 0.067284 0.024030 0.055696 "
+        "(0.09396) (0.15282) (0.08093) (0.05786) (0.04807) "
+        "[1.13042] [-1.14937] [0.83139] [0.41531] [1.15855] "
+        "D(INFLASIAS(-1)) 0.044861 -0.333907 -0.386245 0.072741 -0.032727 "
+        "(0.20586) (0.33482) (0.17731) (0.12677) (0.10533) "
+        "[0.21792] [-0.99727] [-2.17833] [0.57381] [-0.31072] "
+        "D(BIRATE(-1)) -0.024848 0.434242 0.014375 0.135322 -0.132469 "
+        "(0.28117) (0.45730) (0.24217) (0.17314) (0.14386) "
+        "[-0.08837] [0.94958] [0.05936] [0.78156] [-0.92084] "
+        "D(FEDRATE(-1)) 0.212935 0.497859 0.214084 0.347075 0.780078 "
+        "(0.26679) (0.43391) (0.22979) (0.16429) (0.13650) "
+        "[0.79814] [1.14738] [0.93166] [2.11261] [5.71491]"
+    )
+
+    mapped = _vecm_table_annotation(passage)
+
+    assert mapped is not None
+    assert "Row CointEq1: D(KURS): coefficient=0.000650" in mapped
+    assert (
+        "Row D(INFLASIIDN(-1)): D(KURS): coefficient=0.106215; "
+        "standard_error=0.09396; t_statistic=1.13042"
+    ) in mapped
+    assert (
+        "Row D(INFLASIAS(-1)): D(KURS): coefficient=0.044861; "
+        "standard_error=0.20586; t_statistic=0.21792"
+    ) in mapped
+    assert (
+        "Row D(BIRATE(-1)): D(KURS): coefficient=-0.024848; "
+        "standard_error=0.28117; t_statistic=-0.08837"
+    ) in mapped
+    assert (
+        "Row D(FEDRATE(-1)): D(KURS): coefficient=0.212935; "
+        "standard_error=0.26679; t_statistic=0.79814"
+    ) in mapped
+    assert "D(INFLASIIDN): coefficient=-0.005544" in mapped
