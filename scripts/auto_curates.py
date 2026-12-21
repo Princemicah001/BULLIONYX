@@ -23,6 +23,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from gie.config import get_settings
+from gie.db import init_db
 
 
 # ---------------------------------------------------------------------------
@@ -154,6 +155,7 @@ def main() -> int:
     reject_max_total = args.reject_total
     reject_max_authority = args.reject_authority
 
+    init_db()
     settings = get_settings()
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
         rows = eligible_rows(conn)
