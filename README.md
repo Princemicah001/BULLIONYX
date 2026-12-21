@@ -101,7 +101,7 @@ The benchmark is stored in `data/evaluation/xauusd_rag_eval.jsonl`; the report i
 To find out why a benchmark DOI is not covered, run the read-only all-record diagnostic:
 
 ```bash
-python scripts/benchmark_doi_audit.py
+python gie/benchmark_doi_audit.py
 ```
 
 It reports whether each expected DOI is absent from the database, present but not indexed, indexed but excluded by retrieval eligibility, or eligible. The report is saved to `data/reports/benchmark_doi_audit.json`.
