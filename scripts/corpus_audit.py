@@ -74,7 +74,7 @@ def collect_audit() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents
                   WHERE status='indexed' AND COALESCE(human_decision, curation_decision)='accept'
                     AND metadata->>'rights_review' = ANY(%s)
-                    AND metadata->>'rights_evidence_url' LIKE 'https://%'
+                    AND left(metadata->>'rights_evidence_url', 8) = 'https://'
                 ) AS retrieval_eligible_documents,
                 (SELECT COUNT(*) FROM documents d
                   WHERE d.status='indexed'
@@ -139,7 +139,7 @@ def collect_audit() -> dict[str, Any]:
                    CASE
                      WHEN metadata->>'rights_review' IN
                           ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
-                       AND metadata->>'rights_evidence_url' LIKE 'https://%'
+                       AND left(metadata->>'rights_evidence_url', 8) = 'https://'
                        THEN 'cleared_with_evidence'
                      WHEN metadata->>'rights_review' IN
                           ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
