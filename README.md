@@ -19,7 +19,7 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - Explainable six-factor scoring: authority, methodology, XAU/USD relevance, verifiability, recency and completeness, plus a separate metadata/extraction confidence label.
 - Separate human review and automated quality-triage decisions. **A quality accept is not a human approval or rights clearance.**
 - Evidence-backed rights review. Cleared documents require a public HTTPS evidence URL and reviewer notes; `open_license_verified` additionally requires an allowlisted CC BY, CC BY-SA or CC0 licence URL.
-- Indexing and RAG retrieval require an accept decision (human or automated quality triage), an approved rights state, and recorded rights evidence.
+- Every non-duplicate local record with at least 150 characters of extracted text or abstract can be indexed. Retrieval uses all indexed chunks; source, quality and rights-review fields remain attached as provenance rather than serving as technical access gates.
 - Heading-aware, sentence-preserving chunking with overlap.
 - Lightweight local ONNX embeddings using FastEmbed with `BAAI/bge-small-en-v1.5` (384 dimensions by default), avoiding the large PyTorch dependency stack.
 - PostgreSQL + pgvector hybrid vector/keyword search.
@@ -144,7 +144,7 @@ The preview is read-only after the additive schema setup. To apply it after revi
 python scripts/migrate_auto_curation.py --apply
 ```
 
-It moves identified legacy quality decisions into `curation_decision`, clears misleading `human_decision` labels, and resets rights flags that were set by quality scoring alone. It preserves PDF files and chunks. Affected records remain stored but are excluded from RAG until rights evidence is reviewed and entered.
+It moves identified legacy quality decisions into `curation_decision`, clears misleading `human_decision` labels, and resets rights flags that were set by quality scoring alone. It preserves PDF files and chunks. This migration is optional for corpus search; the retrieval engine no longer uses these workflow flags as access gates.
 
 The audit and benchmark use the production retrieval-eligible set: indexed documents with an accept decision from either human review or automated quality triage, an allowlisted rights state and an HTTPS rights evidence URL. The `rights_review` field is a database workflow flag, not independent verification of legal reuse rights.
 
@@ -159,6 +159,32 @@ python scripts/dashboard.py
 ```
 
 Open http://127.0.0.1:8050. The dashboard polls PostgreSQL every three seconds using separate **read-only transactions**. It does not start, pause, resume or modify any BULLIONYX job. Indexing ETA is estimated from the observed indexed-document throughput; it begins calculating after progress is observed and is not a guaranteed completion time.
+
+## Stage 2 — Live market intelligence
+
+Stage 2 adds a separate market-data layer. It does not modify or re-embed the Stage 1 research corpus.
+
+Initial providers:
+- **FRED:** daily/monthly macro series including 10-year real yields (`DFII10`), 10-year Treasury yields (`DGS10`), broad USD (`DTWEXBGS`), Fed funds (`DFF`), CPI, PCE, unemployment, payrolls and VIX. Requires a free registered FRED API key.
+- **Twelve Data:** XAU/USD OHLCV history. Requires an API key and a plan that includes commodity time-series market data; validate this aggregate feed against the eventual MT5 broker feed before backtesting or live use.
+- **CFTC:** weekly Legacy Futures Only gold positioning (commercial, non-commercial and non-reportable net positions). This is futures positioning, not spot XAU/USD positioning.
+- **GDELT:** recent article metadata, links and tone as a discovery signal. It does not copy article text or treat tone as verified market sentiment.
+
+Configure provider keys in `.env`:
+```bash
+FRED_API_KEY=
+TWELVE_DATA_API_KEY=
+```
+
+Run the first market-data sync:
+```bash
+gie market-sync --start-date 2000-01-01
+gie market-status
+```
+
+Provider failures are reported independently; an unconfigured keyed provider is shown as `skipped`, not silently replaced. The sync report is saved to `data/reports/market_sync.json`. Raw observations are stored in the separate `market_observations` table and article metadata in `market_news`, with provider, source URL, observation/publication time, unit, frequency and retrieval time. Re-running the sync upserts existing observations rather than duplicating them.
+
+This is an ingestion foundation, not yet a real-time streaming feed, signal generator, backtester or broker connection. Do not treat a third-party XAU/USD price as the Exness MT5 executable quote.
 
 ## Requirements
 
