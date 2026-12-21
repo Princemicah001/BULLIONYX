@@ -597,6 +597,98 @@ def docs_for_index(limit: int = 100) -> list[dict[str, Any]]:
         ).fetchall())
 
 
+
+def search_chunks_for_doi(
+    doi: str,
+    query: str,
+    top_k: int = 8,
+    filters: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve a DOI to one indexed document, then rank only that document's chunks.
+
+    This bypasses corpus-wide lexical fallback for explicit paper references.
+    It is especially useful for extracting a specific table or methodology from
+    a known document; no embedding model or re-indexing is required.
+    """
+    from .search import passage_intent_score
+
+    normalized_doi = str(doi or "").strip().lower().rstrip(".,;:!?)]}")
+    if not normalized_doi:
+        return []
+
+    top_k = max(1, min(int(top_k), 50))
+    filter_sql, filter_params = _search_filters(filters)
+
+    select_fields = """c.id, c.document_id, c.chunk_index, c.heading, c.content,
+        c.approx_tokens,
+        COALESCE(NULLIF(BTRIM(d.title), ''), d.canonical_url) AS title,
+        d.canonical_url, d.original_url, d.author, d.published_at, d.doi,
+        d.document_type, d.content_type, d.score_total, d.score_band,
+        d.metadata->>'source_name' AS source_name,
+        d.metadata->>'source_category' AS source_category,
+        d.metadata->>'trust_tier' AS trust_tier,
+        d.metadata->>'rights_review' AS rights_review,
+        c.metadata->>'evidence_scope' AS evidence_scope,
+        COALESCE(d.metadata->>'source_domain',
+          split_part(split_part(d.canonical_url, '/', 3), ':', 1)) AS source_domain"""
+
+    with connect() as conn:
+        document = conn.execute(
+            """SELECT d.id
+                 FROM documents d
+                WHERE d.status = 'indexed'
+                  AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                  AND LOWER(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(d.doi, '')),
+                      'https://doi.org/', ''), 'http://doi.org/', ''),
+                      'https://dx.doi.org/', '')) = %s
+                  AND EXISTS (
+                      SELECT 1 FROM chunks c WHERE c.document_id = d.id
+                  )
+                ORDER BY COALESCE(d.score_total, 0) DESC,
+                         d.indexed_at DESC NULLS LAST
+                LIMIT 1""",
+            (normalized_doi,),
+        ).fetchone()
+
+        if not document:
+            return []
+
+        rows = conn.execute(
+            f"""SELECT {select_fields}
+                  FROM chunks c
+                  JOIN documents d ON d.id = c.document_id
+                 WHERE c.document_id = %s
+                   AND d.status = 'indexed'
+                   AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                   {filter_sql}
+                 ORDER BY c.chunk_index""",
+            [document["id"], *filter_params],
+        ).fetchall()
+
+    ranked: list[dict[str, Any]] = []
+    for raw in rows:
+        item = dict(raw)
+        score = passage_intent_score(
+            query, item.get("heading"), item.get("content")
+        )
+        item["section_boost"] = score
+        item["combined_score"] = round(0.60 + score, 6)
+        item["match_mode"] = "doi_scoped"
+        item["vector_rank"] = None
+        item["vector_score"] = None
+        ranked.append(item)
+
+    ranked.sort(
+        key=lambda item: (
+            float(item["combined_score"]),
+            -int(item.get("chunk_index") or 0),
+        ),
+        reverse=True,
+    )
+    for rank, item in enumerate(ranked, start=1):
+        item["text_rank"] = rank
+    return ranked[:top_k]
+
 def search_chunks_lexical(
     query: str,
     top_k: int = 8,
