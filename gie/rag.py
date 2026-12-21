@@ -131,6 +131,17 @@ def retrieve(
         top_k or settings.rag_top_k,
         filters,
     )
+def _retrieval_mode(rows: list[dict[str, Any]]) -> str:
+    modes = {str(row.get("match_mode") or "") for row in rows}
+    if "doi_scoped_hybrid" in modes:
+        return "doi_scoped_vector_hybrid"
+    if any(mode.startswith("doi_scoped") for mode in modes):
+        return "doi_scoped"
+    if any(row.get("vector_rank") is not None for row in rows):
+        return "vector_lexical_hybrid"
+    return "lexical_only"
+
+
 def _source_metadata(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "title": row.get("title"),
@@ -686,7 +697,7 @@ def answer(
             "answer_method": "deterministic_vecm_table_extraction",
             "route": "research",
             "search_query": search_query,
-            "retrieval_mode": "vector_hybrid" if any(row.get("vector_rank") is not None for row in rows) else ("doi_scoped_vector_hybrid" if any(row.get("match_mode") == "doi_scoped_hybrid" for row in rows) else ("doi_scoped" if any(str(row.get("match_mode") or "").startswith("doi_scoped") for row in rows) else "lexical_only")),
+            "retrieval_mode": _retrieval_mode(rows),
             "router_error": route_error,
             "evidence_strength": evidence_strength,
             "research_evidence_sources": len(evidence_sources),
@@ -720,7 +731,7 @@ def answer(
             "answer_method": "retrieval_only_evidence" if evidence_sources else "metadata_only_no_research_evidence",
             "route": "research",
             "search_query": search_query,
-            "retrieval_mode": "vector_hybrid" if any(row.get("vector_rank") is not None for row in rows) else ("doi_scoped_vector_hybrid" if any(row.get("match_mode") == "doi_scoped_hybrid" for row in rows) else ("doi_scoped" if any(str(row.get("match_mode") or "").startswith("doi_scoped") for row in rows) else "lexical_only")),
+            "retrieval_mode": _retrieval_mode(rows),
             "router_error": route_error,
             "evidence_strength": evidence_strength,
             "research_evidence_sources": len(evidence_sources),
@@ -831,7 +842,7 @@ def answer(
             "answer_method": "retrieval_only_fallback",
             "route": "research",
             "search_query": search_query,
-            "retrieval_mode": "vector_hybrid" if any(row.get("vector_rank") is not None for row in rows) else ("doi_scoped_vector_hybrid" if any(row.get("match_mode") == "doi_scoped_hybrid" for row in rows) else ("doi_scoped" if any(str(row.get("match_mode") or "").startswith("doi_scoped") for row in rows) else "lexical_only")),
+            "retrieval_mode": _retrieval_mode(rows),
             "router_error": route_error,
             "model": settings.llm_model,
             "evidence_strength": evidence_strength,
@@ -875,7 +886,7 @@ def answer(
         "answer_method": "groq_evidence_synthesis",
         "route": "research",
         "search_query": search_query,
-        "retrieval_mode": "vector_hybrid" if any(row.get("vector_rank") is not None for row in rows) else ("doi_scoped_vector_hybrid" if any(row.get("match_mode") == "doi_scoped_hybrid" for row in rows) else ("doi_scoped" if any(str(row.get("match_mode") or "").startswith("doi_scoped") for row in rows) else "lexical_only")),
+        "retrieval_mode": _retrieval_mode(rows),
         "router_error": route_error,
         "model": settings.llm_model,
         "evidence_strength": evidence_strength,
