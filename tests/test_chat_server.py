@@ -64,8 +64,10 @@ def test_chat_endpoint_allows_structured_extraction_without_groq(monkeypatch):
         lambda: SimpleNamespace(llm_api_key="", llm_model=""),
     )
 
-    def deterministic_answer(question, top_k, history, on_token):
+    def deterministic_answer(question, top_k, history, on_token, on_status=None):
         answer = "| Predictor | Coefficient |\\n|---|---:|\\n| BI rate | -0.024848 |"
+        if on_status:
+            on_status("Searching the research corpus")
         if on_token:
             on_token(answer)
         return {
@@ -101,6 +103,7 @@ def test_chat_endpoint_allows_structured_extraction_without_groq(monkeypatch):
         events = [json.loads(line) for line in body.splitlines() if line.strip()]
 
         assert response.status == 200
+        assert any(event["type"] == "status" for event in events)
         assert any(event["type"] == "token" for event in events)
         done = next(event["result"] for event in events if event["type"] == "done")
         assert done["llm_used"] is False
