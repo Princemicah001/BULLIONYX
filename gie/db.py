@@ -402,7 +402,8 @@ def search_chunks(
     eligible = """d.status='indexed'
         AND COALESCE(d.content_type, '') <> 'duplicate_reference'"""
     select_fields = """c.id, c.document_id, c.chunk_index, c.heading, c.content, c.approx_tokens,
-        d.title, d.canonical_url, d.original_url, d.author, d.published_at, d.doi,
+        COALESCE(NULLIF(BTRIM(d.title), ''), d.canonical_url) AS title,
+        d.canonical_url, d.original_url, d.author, d.published_at, d.doi,
         d.document_type, d.content_type, d.score_total, d.score_band, d.human_score,
         d.metadata->>'source_name' AS source_name,
         d.metadata->>'source_category' AS source_category,
@@ -499,7 +500,7 @@ def stats() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents d
                     WHERE d.status <> 'duplicate'
                       AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                      AND NULLIF(BTRIM(d.title), '') IS NOT NULL
+                      AND NULLIF(BTRIM(d.canonical_url), '') IS NOT NULL
                  ) AS documents_in_index_catalogue,
                  (SELECT COUNT(*) FROM documents d
                     WHERE d.status <> 'duplicate'
@@ -551,14 +552,15 @@ def docs_for_index(limit: int = 100) -> list[dict[str, Any]]:
     """
     with connect() as conn:
         return list(conn.execute(
-            """SELECT id,title,canonical_url,author,published_at,extracted_text,abstract,
+            """SELECT id,COALESCE(NULLIF(BTRIM(d.title), ''), d.canonical_url) AS title,
+                      canonical_url,author,published_at,extracted_text,abstract,
                       CASE
                         WHEN length(btrim(COALESCE(extracted_text, ''))) >= 150
                           THEN extracted_text
                         WHEN NULLIF(BTRIM(abstract), '') IS NOT NULL
                           THEN abstract
                         ELSE concat_ws(E'\\n',
-                          'Title: ' || title,
+                          'Title: ' || COALESCE(NULLIF(BTRIM(d.title), ''), d.canonical_url),
                           CASE WHEN author IS NOT NULL AND author <> '' THEN 'Author: ' || author END,
                           CASE WHEN doi IS NOT NULL AND doi <> '' THEN 'DOI: ' || doi END,
                           CASE WHEN published_at IS NOT NULL THEN 'Published: ' || published_at::text END,
@@ -576,7 +578,7 @@ def docs_for_index(limit: int = 100) -> list[dict[str, Any]]:
                  FROM documents d
                 WHERE d.status <> 'duplicate'
                   AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                  AND NULLIF(BTRIM(d.title), '') IS NOT NULL
+                  AND NULLIF(BTRIM(d.canonical_url), '') IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
                 ORDER BY CASE
                            WHEN length(btrim(COALESCE(d.extracted_text, ''))) >= 150 THEN 0
