@@ -81,11 +81,15 @@ def test_results_intent_is_not_crowded_out_by_fed_policy_terms():
         "Include Rupiah exchange rate, inflation, Table 4 coefficients and t-statistics."
     )
     groups = query.split(" & ")
-    assert len(groups) == 2
-    assert "table" in groups[0]
-    assert "coefficient" in groups[0]
-    assert "statistics" in groups[1]
-    assert "standard" in groups[1]
+    assert len(groups) == 4
+    assert "(rupiah | idr)" in groups[0]
+    assert "(inflation | cpi | pce | inflasiidn | inflasias)" in groups[1]
+    assert "interest" in groups[2]
+    assert "table" in groups[3]
+    assert "coefficient" in groups[3]
+    assert "statistics" in groups[3]
+    assert "federal" not in query
+    assert "fomc" not in query
     assert "federal" not in query
     assert "fomc" not in query
 
@@ -95,7 +99,10 @@ def test_grouped_query_adds_results_intent_for_table_questions():
         "According to the paper, what short-run effects are reported in Table 4? Include coefficients and t-statistics."
     )
     assert query
-    assert "(table | coefficient | coefficients | estimate | estimates | statistic | statistics | short | run | long | significance | pvalue | standard | errors)" in query
+    groups = query.split(" & ")
+    assert len(groups) == 2
+    assert groups[0] == "(table | coefficient | coefficients | estimate | estimates | short | long)"
+    assert groups[1] == "(statistic | statistics | standard | errors | significance | pvalue)"
 
 
 def test_grouped_query_recognizes_table_variable_abbreviations():
