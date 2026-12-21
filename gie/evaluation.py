@@ -10,14 +10,6 @@ from .db import connect
 from .rag import retrieve
 
 
-RIGHTS_STATES = (
-    "approved_internal_indexing",
-    "public_domain",
-    "open_license_verified",
-    "permission_granted",
-)
-
-
 def normalize_doi(value: str | None) -> str:
     if not value:
         return ""
@@ -31,25 +23,21 @@ def normalize_doi(value: str | None) -> str:
 
 
 def _indexed_corpus_dois() -> set[str]:
-    """Return DOI labels that are actually eligible for production retrieval."""
+    """Return DOI labels with indexed chunks available to production retrieval."""
     with connect() as conn:
         rows = conn.execute(
-            """SELECT DISTINCT doi
-                 FROM documents
-                WHERE doi IS NOT NULL
-                  AND btrim(doi) <> ''
-                  AND status='indexed'
-                  AND COALESCE(human_decision, curation_decision)='accept'
-                  AND metadata->>'rights_review' = ANY(%s)
-                  AND metadata->>'rights_evidence_url' LIKE 'https://%'""",
-            (list(RIGHTS_STATES),),
+            """SELECT DISTINCT d.doi
+                 FROM documents d
+                WHERE d.doi IS NOT NULL
+                  AND btrim(d.doi) <> ''
+                  AND d.status='indexed'
+                  AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)"""
         ).fetchall()
     return {
         normalize_doi(row.get("doi"))
         for row in rows
         if normalize_doi(row.get("doi"))
     }
-
 
 def _ranked_document_dois(question: str, top_k: int) -> tuple[list[str], list[str]]:
     """Retrieve a wider chunk pool, then rank unique documents for document metrics."""
