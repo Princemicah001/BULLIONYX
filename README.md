@@ -1,6 +1,6 @@
 # BULLIONYX — Gold Intelligence & Quantitative Research Engine
 
-**Research acquisition, source scoring, document curation, PostgreSQL full-text retrieval and Groq-powered RAG for XAU/USD research.**
+**Research acquisition, source scoring, document curation, conversational routing, vector/lexical retrieval and evidence-grounded RAG for XAU/USD research.**
 
 Stage 1 is a standalone Python project. It can be run on Windows or Linux and is designed to become the research layer of the wider Gold Intelligence Engine. It does not place trades and has no broker credentials or order-execution code.
 
@@ -21,9 +21,9 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - Evidence-backed rights review. Cleared documents require a public HTTPS evidence URL and reviewer notes; `open_license_verified` additionally requires an allowlisted CC BY, CC BY-SA or CC0 licence URL.
 - Every non-duplicate titled local record can be indexed. Full extracted text is preferred, an abstract is the next fallback, and records without either are represented by bibliographic metadata. Metadata-only results are labelled as discovery leads, not research findings. Retrieval uses all indexed chunks; source, quality and rights-review fields remain attached as provenance rather than serving as technical access gates.
 - Heading-aware, sentence-preserving chunking with overlap.
-- Fast PostgreSQL GIN-indexed full-text retrieval with deterministic gold-market query expansion; Groq handles cloud answer generation. No local embedding model or model download is required.
-- PostgreSQL GIN-indexed full-text search with deterministic XAU/USD terminology expansion. Historical pgvector embeddings are retained but are not used by the active RAG route.
-- Optional Groq-compatible LLM synthesis; retrieval and ingestion work without an API key.
+- LLM-first intent routing: ordinary conversation is answered from recent chat history without corpus retrieval; research questions are rewritten into standalone searches, retrieved and then synthesized from the evidence.
+- Dense pgvector retrieval fused with PostgreSQL GIN lexical search when the embedding provider is configured and the corpus is vectorized; DOI-scoped passage retrieval remains the preferred route for named papers. Lexical GIN is the automatic fallback.
+- Groq-compatible LLM routing and final evidence synthesis, with a retrieval-only fallback during provider outages. Structured VECM coefficient extraction stays deterministic to protect numerical row/column alignment.
 - FastAPI endpoints for stats, documents, search and RAG Q&A.
 - Local PDF folder ingestion for PDFs supplied by the user.
 
@@ -158,9 +158,7 @@ The audit counts every indexed document with chunks as technically searchable. B
 
 ## Local research chat
 
-The only local web interface is the BULLIONYX research chat. It does not run a progress dashboard, poll corpus statistics, or start ingestion/indexing jobs.
-
-Start it from the project root:
+Start the local research interface from the project root:
 
 ```bash
 cd ~/Downloads/gold-intelligence-stage1
@@ -170,30 +168,53 @@ python scripts/chat_server.py
 
 Open http://127.0.0.1:8050.
 
-Every interface uses the same `gie.rag.answer()` orchestration path:
+Every user message is routed through the same `gie.rag.answer()` orchestrator:
 
-1. **Retrieval:** PostgreSQL GIN full-text search handles general questions; an explicit DOI routes to passage ranking inside that paper. Short follow-ups can resolve the paper reference from recent user turns.
-2. **Evidence assembly:** retrieved chunks are grouped by source, labelled, bounded by the context limit and passed with provenance (section and chunk index).
-3. **Structured extraction:** supported VECM coefficient-table questions are parsed into an explicit equation-column / predictor-row matrix. Numeric answers use deterministic extraction rather than asking an LLM to transcribe flattened table text. Incomplete tables fail closed.
-4. **Synthesis:** other research questions are sent to the configured Groq model with the retrieved evidence only. The answer includes source labels and an evidence/limitations section.
-5. **Presentation:** the local chat streams generated responses, renders Markdown tables, shows source metadata and passage references, and displays retrieval / generation timings. The FastAPI endpoints and `gie ask` call the same RAG orchestrator.
+1. **LLM intent routing:** Groq receives the latest message and recent chat history. It classifies the turn as ordinary conversation or research.
+2. **Conversation:** greetings, acknowledgements and non-research discussion are answered naturally using recent chat memory. No corpus retrieval is run.
+3. **Research query planning:** empirical, document-specific, market, statistical and follow-up questions are rewritten into focused standalone search queries with references resolved from the chat history.
+4. **Retrieval:** explicit DOI references search the named paper; otherwise BULLIONYX embeds the focused query and fuses pgvector similarity with PostgreSQL GIN lexical search. If embeddings are not configured or the provider fails, lexical search is used.
+5. **Evidence synthesis:** the retrieved chunks, source metadata, citation labels and conversation history are sent to Groq for the final answer. The model must cite the retrieved evidence and explain limitations or disagreements.
+6. **Structured extraction:** supported VECM table questions use deterministic row/column extraction instead of relying on an LLM to transcribe flattened numeric tables.
+7. **Presentation:** the chat displays conversation/research progress, scrollable responses, Markdown tables, source passage references and separate router, retrieval and generation timings.
 
-Groq is needed for natural-language synthesis, but not for PostgreSQL retrieval, retrieval-only evidence responses or supported deterministic table extraction. Without a key, the chat remains available and returns those non-LLM modes rather than rejecting the request.
+### Configure Groq and embeddings
 
-Configure Groq in the project `.env` file for synthesis. Use your own API key from the Groq Console; do not commit it or paste it into chat:
+Groq handles intent routing and final answer synthesis. Dense retrieval uses a separate OpenAI-compatible embeddings endpoint; a Groq chat key is not an embeddings key.
+
+Example `.env` settings:
 
 ```dotenv
 LLM_PROVIDER=groq
 LLM_API_KEY=your_groq_api_key
 LLM_BASE_URL=https://api.groq.com/openai/v1
 LLM_MODEL=openai/gpt-oss-20b
+
+EMBEDDING_API_KEY=your_embedding_api_key
+EMBEDDING_BASE_URL=https://api.openai.com/v1
+EMBEDDING_MODEL=text-embedding-3-small
+EMBEDDING_DIMENSION=384
+EMBEDDING_BATCH_SIZE=64
+EMBEDDING_TIMEOUT_SECONDS=45
 ```
 
-Restart the chat server after changing `.env`. The `/api/health` endpoint confirms whether the key is loaded without revealing it.
+The embedding model and dimensions must remain consistent across the corpus. The default OpenAI `text-embedding-3-small` model can return a reduced 384-dimensional vector using its dimensions parameter. [OpenAI embedding documentation](https://platform.openai.com/docs/guides/embeddings).
 
-The `/api/health` endpoint reports database connectivity, indexed corpus readiness, answer modes and whether Groq is configured without revealing credentials. The FastAPI `/health` endpoint exposes the same RAG readiness information.
+### Build the searchable vector index
 
-The current retrieval engine is PostgreSQL GIN full-text search with DOI-scoped passage ranking for explicit paper references. Historical pgvector embeddings remain in the schema but are not used by the active retrieval path. Retrieval and remote generation are measured separately; a sub-10 ms target is not realistic for a full request that includes database I/O and a remote model call.
+After acquisition and chunk indexing:
+
+```bash
+gie index --all --batch-size 100
+gie vectorize --batch-size 64
+gie stats
+```
+
+`gie vectorize` is resumable. It records the model and dimension used for every vector and only embeds missing or mismatched chunks. `gie stats` reports vectorized and missing-embedding counts. Without an embedding API key, PostgreSQL GIN lexical retrieval remains active.
+
+The local chat health endpoint reports database readiness, Groq configuration, embedding configuration, vector counts and available retrieval modes without exposing credentials. FastAPI exposes the same readiness information at `/health`.
+
+The full request includes a Groq routing call, database retrieval and—on research requests—a separate Groq synthesis call. Retrieval and model timings are measured separately; a sub-10 ms end-to-end target is not realistic for this architecture.
 
 ## Stage 2 — Live market intelligence
 
@@ -463,7 +484,7 @@ data/
   reports/      discovery lists, review CSVs, corpus reports
 ```
 
-The PostgreSQL database stores source records, document metadata, score breakdowns, human review decisions, full extracted text and indexed chunks. Historical 384-dimensional BGE vectors remain stored in pgvector but are not required for current retrieval.
+The PostgreSQL database stores source records, document metadata, score breakdowns, human review decisions, full extracted text, indexed chunks and configured dense vectors. Vector metadata records the embedding model and dimensions so incompatible vector spaces are never mixed.
 
 ## Operational notes
 
