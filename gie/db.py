@@ -324,11 +324,13 @@ def save_chunks(document_id: str, chunks: list[dict[str, Any]]) -> int:
     with connect() as conn:
         conn.execute("DELETE FROM chunks WHERE document_id=%s", (document_id,))
         for item in chunks:
+            embedding = item.get("embedding")
             conn.execute(
                 """INSERT INTO chunks(document_id, chunk_index, heading, content, search_text, approx_tokens, embedding, metadata)
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
                 (document_id, item["index"], item.get("heading"), item["content"], item.get("search_text", item["content"]),
-                 item.get("approx_tokens", 0), Vector(item["embedding"]), json.dumps(item.get("metadata", {}))),
+                 item.get("approx_tokens", 0), Vector(embedding) if embedding is not None else None,
+                 json.dumps(item.get("metadata", {}))),
             )
         conn.execute("UPDATE documents SET indexed_at=NOW(), status='indexed', updated_at=NOW() WHERE id=%s", (document_id,))
     return len(chunks)
@@ -589,3 +591,108 @@ def docs_for_index(limit: int = 100) -> list[dict[str, Any]]:
                 LIMIT %s""",
             (limit,),
         ).fetchall())
+
+
+def search_chunks_lexical(
+    query: str,
+    top_k: int = 8,
+    filters: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Fast corpus retrieval using PostgreSQL's GIN-indexed full-text search.
+
+    A strict web-search query rewards passages containing the complete intent;
+    a bounded gold-market vocabulary OR query recovers relevant paraphrases.
+    This path does not load an embedding model or call an embedding API.
+    """
+    from .search import broad_tsquery
+
+    if not query or not query.strip():
+        return []
+    broad_query = broad_tsquery(query)
+    if not broad_query:
+        return []
+
+    top_k = max(1, min(int(top_k), 50))
+    candidate_limit = min(max(top_k * 20, 160), 500)
+    filter_sql, filter_params = _search_filters(filters)
+
+    select_fields = """c.id, c.document_id, c.chunk_index, c.heading, c.content,
+        c.approx_tokens,
+        COALESCE(NULLIF(BTRIM(d.title), ''), d.canonical_url) AS title,
+        d.canonical_url, d.original_url, d.author, d.published_at, d.doi,
+        d.document_type, d.content_type, d.score_total, d.score_band,
+        d.metadata->>'source_name' AS source_name,
+        d.metadata->>'source_category' AS source_category,
+        d.metadata->>'trust_tier' AS trust_tier,
+        d.metadata->>'rights_review' AS rights_review,
+        c.metadata->>'evidence_scope' AS evidence_scope,
+        COALESCE(d.metadata->>'source_domain',
+          split_part(split_part(d.canonical_url, '/', 3), ':', 1)) AS source_domain"""
+
+    with connect() as conn:
+        conn.execute("SET LOCAL statement_timeout = '8000ms'")
+        rows = conn.execute(
+            f"""WITH q AS (
+                  SELECT websearch_to_tsquery('english', %s) AS strict_q,
+                         to_tsquery('english', %s) AS broad_q
+                ),
+                ranked AS (
+                  SELECT {select_fields},
+                         (ts_rank_cd(to_tsvector('english', c.search_text), q.strict_q, 32) * 3.0
+                          + ts_rank_cd(to_tsvector('english', c.search_text), q.broad_q, 32))
+                          * (0.90 + LEAST(100.0, GREATEST(0.0, COALESCE(d.score_total, 50.0))) / 1000.0)
+                          AS text_score
+                    FROM chunks c
+                    JOIN documents d ON d.id = c.document_id
+                    CROSS JOIN q
+                   WHERE d.status = 'indexed'
+                     AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                     AND (
+                       (numnode(q.strict_q) > 0
+                         AND to_tsvector('english', c.search_text) @@ q.strict_q)
+                       OR
+                       (numnode(q.broad_q) > 0
+                         AND to_tsvector('english', c.search_text) @@ q.broad_q)
+                     )
+                     {filter_sql}
+                )
+                SELECT * FROM ranked
+                WHERE text_score > 0
+                ORDER BY text_score DESC, score_total DESC NULLS LAST, published_at DESC NULLS LAST
+                LIMIT %s""",
+            [query, broad_query, *filter_params, candidate_limit],
+        ).fetchall()
+
+    if not rows:
+        return []
+
+    maximum = max(float(row.get("text_score") or 0) for row in rows) or 1.0
+    per_document: dict[str, int] = {}
+    per_domain: dict[str, int] = {}
+    output: list[dict[str, Any]] = []
+    max_per_document = int(get_settings().rag_max_per_document)
+    max_per_domain = int(get_settings().rag_max_per_domain)
+
+    for rank, raw in enumerate(rows, start=1):
+        item = dict(raw)
+        document_id = str(item["document_id"])
+        domain = (item.get("source_domain") or "unknown").lower()
+        if per_document.get(document_id, 0) >= max_per_document:
+            continue
+        if per_domain.get(domain, 0) >= max_per_domain:
+            continue
+
+        per_document[document_id] = per_document.get(document_id, 0) + 1
+        per_domain[domain] = per_domain.get(domain, 0) + 1
+        item["text_rank"] = rank
+        item["vector_rank"] = None
+        item["vector_score"] = None
+        item["combined_score"] = round(
+            0.20 + 0.80 * min(1.0, float(item.get("text_score") or 0) / maximum),
+            6,
+        )
+        output.append(item)
+        if len(output) >= top_k:
+            break
+
+    return output
