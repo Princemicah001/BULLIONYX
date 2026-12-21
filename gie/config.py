@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     fred_api_key: str = ""
     twelve_data_api_key: str = ""
     embedding_dimension: int = 384
+    embedding_api_key: str = ""
+    embedding_base_url: str = "https://api.openai.com/v1"
+    embedding_model: str = "text-embedding-3-small"
+    embedding_batch_size: int = 64
+    embedding_timeout_seconds: int = 45
     llm_provider: str = "groq"
     llm_api_key: str = ""
     llm_base_url: str = "https://api.groq.com/openai/v1"
