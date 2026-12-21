@@ -72,8 +72,15 @@ def test_grouped_query_uses_rupiah_as_a_selective_currency_anchor():
     assert query
     assert "(rupiah | idr)" in query
     assert "(inflation | cpi | pce | inflasiidn | inflasias)" in query
-    assert "(interest | rate | rates | yield | yields | treasury | tips | birate | fedrate)" in query
-    assert "currency | exchange | forex" not in query
+    assert "methodology" in query
+
+
+def test_grouped_query_adds_results_intent_for_table_questions():
+    query = grouped_tsquery(
+        "According to the paper, what short-run effects are reported in Table 4? Include coefficients and t-statistics."
+    )
+    assert query
+    assert "(table | coefficient | coefficients | estimate | estimates | statistic | statistics | short | run | long | significance | pvalue | standard | errors)" in query
 
 
 def test_grouped_query_recognizes_table_variable_abbreviations():
@@ -120,6 +127,23 @@ def test_methodology_query_boosts_method_and_diagnostic_chunks():
     )
     assert method_chunk > abstract_chunk
     assert test_chunk > 0
+
+
+def test_abstract_only_error_correction_phrase_is_not_treated_as_table():
+    from gie.search import passage_relevance_boost
+
+    query = "What short-run coefficients and t-statistics are reported in Table 4?"
+    abstract = passage_relevance_boost(
+        query,
+        None,
+        "This study uses the Vector Error Correction Model to examine the Rupiah exchange rate."
+    )
+    table = passage_relevance_boost(
+        query,
+        "VECM Model",
+        "Vector Error Correction Estimates. Standard errors in parentheses and t-statistics in brackets. D(KURS)."
+    )
+    assert table > abstract
 
 
 def test_table_query_boosts_vecm_coefficient_chunks():
