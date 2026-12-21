@@ -65,12 +65,12 @@ class Store:
                   (SELECT COUNT(*) FROM documents
                     WHERE extracted_text IS NOT NULL AND length(extracted_text) >= 150
                   ) AS extracted_docs,
-                  (SELECT COUNT(*) FROM documents
-                    WHERE extracted_text IS NOT NULL AND length(btrim(extracted_text)) >= 150
-                      AND status IN ('scored','extracted','downloaded')
-                      AND COALESCE(human_decision, curation_decision)='accept'
-                      AND metadata->>'rights_review' = ANY(%s)
-                      AND metadata->>'rights_evidence_url' LIKE 'https://%'
+                  (SELECT COUNT(*) FROM documents d
+                    WHERE d.status <> 'duplicate'
+                      AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                      AND (COALESCE(length(btrim(d.extracted_text)), 0) >= 150
+                           OR COALESCE(length(btrim(d.abstract)), 0) >= 150)
+                      AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
                   ) AS index_eligible,
                   (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
                   (SELECT COUNT(*) FROM chunks) AS chunks,
@@ -98,7 +98,7 @@ class Store:
                   ) AS rights_cleared,
                   (SELECT MAX(updated_at) FROM documents) AS last_document_update
                 """,
-                (list(RIGHTS_STATES), list(RIGHTS_STATES), list(RIGHTS_STATES)),
+                (list(RIGHTS_STATES), list(RIGHTS_STATES)),
             ).fetchone()
             data = dict(row or {})
 
