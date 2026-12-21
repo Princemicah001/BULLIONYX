@@ -53,6 +53,11 @@ def collect_audit() -> dict[str, Any]:
                   WHERE (extracted_text IS NULL OR length(btrim(extracted_text)) < 150)
                     AND abstract IS NOT NULL AND length(btrim(abstract)) >= 150
                 ) AS usable_abstract_only,
+                (SELECT COUNT(*) FROM documents d
+                  WHERE d.status <> 'duplicate'
+                    AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                    AND NULLIF(BTRIM(d.title), '') IS NOT NULL
+                ) AS documents_in_index_catalogue,
                 (SELECT COUNT(*) FROM documents
                   WHERE extracted_text IS NOT NULL
                     AND length(btrim(extracted_text)) < 150
@@ -74,8 +79,7 @@ def collect_audit() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents d
                   WHERE d.status <> 'duplicate'
                     AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                    AND (COALESCE(length(btrim(d.extracted_text)), 0) >= 150
-                         OR COALESCE(length(btrim(d.abstract)), 0) >= 150)
+                    AND NULLIF(BTRIM(d.title), '') IS NOT NULL
                     AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
                 ) AS indexable_documents_not_yet_indexed,
                 (SELECT COUNT(*) FROM documents d
@@ -200,7 +204,7 @@ def collect_audit() -> dict[str, Any]:
         "retrieval_policy": {
             "eligible_documents_require": [
                 "non-duplicate record",
-                "at least 150 characters of extracted text or abstract",
+                "a non-empty document title (full text and abstracts are preferred; metadata is a fallback)",
                 "indexed chunks with embeddings",
             ],
             "review_and_rights_fields": (
