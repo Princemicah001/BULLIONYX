@@ -461,6 +461,7 @@ gie import-candidates FILE.csv
 gie ingest-local FOLDER
 gie run
 gie index
+gie vectorize
 gie export-review
 gie import-review FILE.csv
 gie report
