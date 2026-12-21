@@ -143,6 +143,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top-k", type=int, default=8)
     p.add_argument("--out", type=Path, default=Path("data/reports/retrieval_evaluation.json"))
 
+    p = sub.add_parser("market-sync", help="Sync Stage 2 macro, gold price, positioning and news data")
+    p.add_argument("--start-date", default="2000-01-01", help="FRED history start date (YYYY-MM-DD)")
+    p.add_argument("--no-news", action="store_true", help="Skip GDELT news metadata")
+    p.add_argument("--no-cot", action="store_true", help="Skip CFTC gold futures positioning")
+    p.add_argument("--no-price", action="store_true", help="Skip Twelve Data XAU/USD candles")
+    p.add_argument("--out", type=Path, default=Path("data/reports/market_sync.json"))
+
+    sub.add_parser("market-status", help="Show Stage 2 stored data counts and latest timestamps")
+
     p = sub.add_parser("serve", help="Start the FastAPI RAG API")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
@@ -342,6 +351,25 @@ def main() -> None:
         args.out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
         print(json.dumps(report, indent=2, default=str))
         print(f"\\nSaved retrieval evaluation to {args.out}")
+
+    elif args.command == "market-sync":
+        init_db()
+        from .market_intelligence import run_market_sync
+        report = asyncio.run(run_market_sync(
+            start_date=args.start_date,
+            include_news=not args.no_news,
+            include_cot=not args.no_cot,
+            include_price=not args.no_price,
+        ))
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+        print(json.dumps(report, indent=2, default=str))
+        print(f"\\nSaved Stage 2 market sync report to {args.out}")
+
+    elif args.command == "market-status":
+        init_db()
+        from .market_intelligence import market_status
+        print(json.dumps(market_status(), indent=2, default=str))
 
     elif args.command == "serve":
         import uvicorn
