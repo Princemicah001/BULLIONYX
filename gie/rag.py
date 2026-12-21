@@ -202,22 +202,30 @@ def _deterministic_vecm_table_answer(
 
     equation = f"D({equation_match.group(1).upper()})"
     dependent_variable = equation_match.group(1).upper()
+    source_by_document = {
+        str(source.get("document_id")): source
+        for source in sources
+        if source.get("document_id") is not None
+    }
     selected_matrix = None
     selected_row = None
-    saw_vecm_table = False
-    source_label = str((sources[0] if sources else {}).get("label") or "S1")
+    unparsed_table_row = None
     for row in rows:
         body = str(row.get("content") or "")
-        if re.search(r"Error Correction:", body, flags=re.IGNORECASE):
-            saw_vecm_table = True
+        if re.search(r"Error Correction:", body, flags=re.IGNORECASE) and unparsed_table_row is None:
+            unparsed_table_row = row
         matrix = _parse_vecm_table_matrix(body)
         if matrix and equation in matrix["columns"]:
             selected_matrix = matrix
             selected_row = row
             break
 
+    citation_row = selected_row or unparsed_table_row
+    citation_source = source_by_document.get(str((citation_row or {}).get("document_id")), {})
+    source_label = str(citation_source.get("label") or (sources[0] if sources else {}).get("label") or "S1")
+
     if not selected_matrix:
-        if saw_vecm_table:
+        if unparsed_table_row is not None:
             return (
                 "**Finding**\n\n"
                 "A VECM table passage was retrieved, but its row/column structure could not be "
@@ -345,6 +353,7 @@ def _prepare_evidence(rows: list[dict[str, Any]], max_chars: int) -> tuple[list[
         if source is None:
             source = {
                 "label": label,
+                "document_id": document_id,
                 **metadata,
                 "matched_chunks": [],
             }
