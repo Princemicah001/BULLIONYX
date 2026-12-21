@@ -6,7 +6,7 @@ present but not indexed, indexed but excluded from retrieval, or eligible.
 It does not change documents, rights flags, chunks, or embeddings.
 
 Run:
-    python scripts/benchmark_doi_audit.py
+    python -m gie.benchmark_doi_audit
 """
 from __future__ import annotations
 
