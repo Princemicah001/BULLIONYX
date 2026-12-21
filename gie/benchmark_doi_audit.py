@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from gie.db import connect
-from gie.evaluation import RIGHTS_STATES, normalize_doi
+from gie.evaluation import normalize_doi
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET = PROJECT_ROOT / "data" / "evaluation" / "xauusd_rag_eval.jsonl"
@@ -56,10 +56,7 @@ def classify_records(records: list[dict[str, Any]]) -> str:
     if not records:
         return "not_in_database"
     if any(
-        row.get("status") == "indexed"
-        and (row.get("human_decision") or row.get("curation_decision")) == "accept"
-        and row.get("rights_review") in RIGHTS_STATES
-        and str(row.get("rights_evidence_url") or "").startswith("https://")
+        row.get("status") == "indexed" and int(row.get("chunk_count") or 0) > 0
         for row in records
     ):
         return "retrieval_eligible"
