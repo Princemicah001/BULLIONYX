@@ -58,33 +58,55 @@ def retrieve(
     top_k: int | None = None,
     filters: dict[str, Any] | None = None,
     history: list[dict[str, str]] | None = None,
+    search_query: str | None = None,
 ) -> list[dict[str, Any]]:
     if not query or len(query.strip()) < 2:
         raise ValueError("Query must contain at least two non-whitespace characters")
     from .config import get_settings
-    from .db import search_chunks_for_doi, search_chunks_lexical
+    from .db import search_chunks, search_chunks_for_doi, search_chunks_lexical
+    from .embeddings import embed_query, embeddings_configured
     from .search import retrieval_query, resolve_reference_doi
 
     settings = get_settings()
-    search_query = retrieval_query(query.strip(), history)
+    focused_query = (search_query or retrieval_query(query.strip(), history)).strip()
+    if len(focused_query) < 2:
+        focused_query = query.strip()
     document_doi = resolve_reference_doi(query.strip(), history)
 
-    # An explicit DOI, or a paper DOI carried in the conversation history,
-    # identifies the exact document. Search within that document's chunks
-    # rather than competing against thousands of unrelated corpus passages.
+    # A DOI identifies the precise work and bypasses cross-corpus ranking.
     if document_doi:
         document_rows = search_chunks_for_doi(
             document_doi,
-            query.strip(),
+            f"{query.strip()}\n{focused_query}",
             top_k or settings.rag_top_k,
             filters,
         )
         if document_rows:
             return document_rows
 
-    return search_chunks_lexical(search_query, top_k or settings.rag_top_k, filters)
+    # Dense vector + lexical RRF is the preferred path when vectors have been
+    # configured. Until the corpus is vectorized, or when the provider is down,
+    # retain the working PostgreSQL GIN retrieval path.
+    if embeddings_configured():
+        try:
+            query_vector = embed_query(focused_query)
+            return search_chunks(
+                focused_query,
+                query_vector,
+                top_k or settings.rag_top_k,
+                filters,
+            )
+        except Exception as exc:
+            log.warning(
+                "Dense retrieval unavailable (%s); falling back to PostgreSQL GIN search",
+                type(exc).__name__,
+            )
 
-
+    return search_chunks_lexical(
+        focused_query,
+        top_k or settings.rag_top_k,
+        filters,
+    )
 def _source_metadata(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "title": row.get("title"),
