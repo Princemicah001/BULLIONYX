@@ -103,8 +103,9 @@ def _case_metrics(
 def evaluate_retrieval(dataset: Path, top_k: int = 8) -> dict[str, Any]:
     """Evaluate document retrieval while separating corpus coverage from ranking quality.
 
-    A benchmark DOI absent from the indexed corpus is reported as a corpus coverage
-    gap, not scored as a retrieval ranking failure.
+    A benchmark DOI absent from the full-text/abstract indexed evidence corpus is
+    reported as a corpus evidence-coverage gap. Metadata-only records remain searchable
+    as bibliographic leads but do not satisfy a substantive evidence reference.
     """
     if top_k < 1:
         raise ValueError("top_k must be at least 1")
@@ -220,7 +221,7 @@ def evaluate_retrieval(dataset: Path, top_k: int = 8) -> dict[str, Any]:
         "per_question": reports,
         "interpretation": (
             "Ranking metrics are calculated only for questions with at least one "
-            "expected DOI present in the indexed corpus. "
+            "expected DOI present in the indexed full-text/abstract evidence corpus. "
             "Corpus DOI coverage and end-to-end hit rate expose missing-source gaps. "
             "Retrieval diagnostics do not measure synthesis correctness or trading performance."
         ),
