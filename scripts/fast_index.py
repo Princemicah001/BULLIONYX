@@ -138,12 +138,12 @@ def main() -> int:
     )
     parser.add_argument(
         "--chunk-batch", "--embed-batch", dest="chunk_batch", type=int, default=200,
-        help="chunk records per database commit batch (default: 200; --embed-batch remains an alias)",
+        help="chunk records per database commit batch (default: 200; --embed-batch remains a compatibility alias)",
     )
     parser.add_argument("--limit", type=int, default=None, help="maximum documents to index")
     parser.add_argument(
-        "--workers", type=int, default=20,
-        help="parallel document chunking threads (1-20; default: 20)",
+        "--workers", type=int, default=8,
+        help="parallel document chunking threads (1-20; default: 8)",
     )
     args = parser.parse_args()
 
@@ -167,8 +167,7 @@ def main() -> int:
 
         counters = {"docs": 0, "chunks": 0}
         buffer: list[tuple[str, list[dict[str, Any]]]] = []
-        inputs_buffer: list[str] = []
-        inputs_len = 0
+        pending_chunks = 0
 
         with ThreadPoolExecutor(
             max_workers=workers,
@@ -176,27 +175,25 @@ def main() -> int:
         ) as pool:
             with conn.cursor() as cur:
                 # Bound in-flight chunk results to one worker-sized window. While
-                # the main thread embeds a full batch, remaining workers can keep
+                # the main thread commits text chunks, remaining workers can keep
                 # preparing the other documents in this window.
                 window_size = workers
                 for start in range(0, len(docs), window_size):
                     window = docs[start:start + window_size]
                     results = pool.map(chunk_doc, window)
-                    for row, (records, inputs) in zip(window, results, strict=True):
+                    for row, (records, _inputs) in zip(window, results, strict=True):
                         if not records:
                             continue
                         buffer.append((str(row["id"]), records))
-                        inputs_buffer.extend(inputs)
-                        inputs_len += len(inputs)
+                        pending_chunks += len(records)
 
-                        if inputs_len >= args.chunk_batch:
-                            flush_buffer(conn, cur, buffer, inputs_buffer, counters)
+                        if pending_chunks >= args.chunk_batch:
+                            flush_buffer(conn, cur, buffer, counters)
                             buffer = []
-                            inputs_buffer = []
-                            inputs_len = 0
+                            pending_chunks = 0
 
                 if buffer:
-                    flush_buffer(conn, cur, buffer, inputs_buffer, counters)
+                    flush_buffer(conn, cur, buffer, counters)
 
     print(json.dumps({
         "documents_indexed": counters["docs"],
