@@ -303,7 +303,7 @@ The automated score is a triage aid. It is not a substitute for reading the sour
 gie import-review data/reports/document_review.csv
 ```
 
-### 6. Chunk, embed and index accepted documents
+### 6. Chunk, embed and index the full catalogue
 
 For faster local indexing, use the parallel indexer. Document chunk preparation runs in a bounded thread pool; embedding remains one batched model pipeline and PostgreSQL writes remain single-writer and transactional:
 
