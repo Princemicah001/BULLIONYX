@@ -654,25 +654,35 @@ def search_chunks_lexical(
             [query, query, *filter_params, candidate_limit],
         ).fetchall())
 
-        fallback_threshold = min(candidate_limit, max(top_k * 2, 12))
-        if fallback_query and len(strict_rows) < fallback_threshold:
-            fallback_rows = list(conn.execute(
-                f"""SELECT {select_fields},
-                           ts_rank_cd(
-                             to_tsvector('english', c.search_text),
-                             to_tsquery('english', %s), 32
-                           ) AS text_score
-                      FROM chunks c
-                      JOIN documents d ON d.id = c.document_id
-                     WHERE d.status = 'indexed'
-                       AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                       AND to_tsvector('english', c.search_text)
-                           @@ to_tsquery('english', %s)
-                       {filter_sql}
-                     ORDER BY text_score DESC, d.score_total DESC NULLS LAST
-                     LIMIT %s""",
-                [fallback_query, fallback_query, *filter_params, candidate_limit],
-            ).fetchall())
+        # Exact lexical matches are preferred. Synonym expansion is only a
+        # recovery path when the exact query finds nothing; running it for
+        # merely "fewer than top_k" results needlessly scans broad postings.
+        if fallback_query and not strict_rows:
+            try:
+                # A nested transaction creates a savepoint. If the bounded
+                # fallback times out, roll back only this search pass and keep
+                # the request alive with an empty/partial result.
+                with conn.transaction():
+                    conn.execute("SET LOCAL statement_timeout = '1200ms'")
+                    fallback_rows = list(conn.execute(
+                        f"""SELECT {select_fields},
+                                   ts_rank_cd(
+                                     to_tsvector('english', c.search_text),
+                                     to_tsquery('english', %s), 32
+                                   ) AS text_score
+                              FROM chunks c
+                              JOIN documents d ON d.id = c.document_id
+                             WHERE d.status = 'indexed'
+                               AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                               AND to_tsvector('english', c.search_text)
+                                   @@ to_tsquery('english', %s)
+                               {filter_sql}
+                             ORDER BY text_score DESC, d.score_total DESC NULLS LAST
+                             LIMIT %s""",
+                        [fallback_query, fallback_query, *filter_params, min(candidate_limit, 96)],
+                    ).fetchall())
+            except psycopg.errors.QueryCanceled:
+                log.warning("Bounded synonym fallback timed out; returning strict retrieval results")
 
     strict_max = max(
         (float(row.get("text_score") or 0) for row in strict_rows),
