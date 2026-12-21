@@ -15,7 +15,7 @@ from .config import get_settings
 
 def embeddings_configured() -> bool:
     settings = get_settings()
-    return bool(settings.embedding_api_key.strip() and settings.embedding_model.strip())
+    return bool(getattr(settings, "embedding_api_key", "").strip() and getattr(settings, "embedding_model", "").strip())
 
 
 @lru_cache(maxsize=2)
