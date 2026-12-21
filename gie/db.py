@@ -461,7 +461,7 @@ def search_chunks(
     embedding_dimensions = str(embedding_settings.embedding_dimension)
     # All indexed, non-duplicate passages are lexically searchable. Dense
     # ranking is restricted to vectors created by the exact configured model.
-    # fields remain provenance metadata, not technical access controls.
+    # Source-quality and review fields remain provenance metadata, not access gates.
     eligible = """d.status='indexed'
         AND COALESCE(d.content_type, '') <> 'duplicate_reference'"""
     select_fields = """c.id, c.document_id, c.chunk_index, c.heading, c.content, c.approx_tokens,
