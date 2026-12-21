@@ -477,7 +477,10 @@ For research requests:
 Return only the JSON object required by the response schema."""
 
 
-def _fallback_route(query: str) -> dict[str, str]:
+def _fallback_route(
+    query: str,
+    history: list[dict[str, str]] | None = None,
+) -> dict[str, str]:
     """Conservative routing when the router model is unavailable."""
     text = (query or "").strip()
     lowered = text.lower()
@@ -491,7 +494,9 @@ def _fallback_route(query: str) -> dict[str, str]:
             "search_query": "",
             "answer": "I'm BULLIONYX, your research assistant for gold markets. I can discuss topics naturally or search the indexed research corpus when evidence is needed.",
         }
-    return {"route": "research", "search_query": text, "answer": ""}
+    from .search import retrieval_query
+    focused_query = retrieval_query(text, history)
+    return {"route": "research", "search_query": focused_query or text, "answer": ""}
 
 
 def _route_request(
@@ -504,7 +509,7 @@ def _route_request(
     api_key = str(getattr(settings, "llm_api_key", "") or "")
     model = str(getattr(settings, "llm_model", "") or "")
     if not api_key or not model:
-        return _fallback_route(query), None, 0.0, "llm_not_configured"
+        return _fallback_route(query, history), None, 0.0, "llm_not_configured"
 
     client = None
     try:
@@ -578,7 +583,7 @@ def _route_request(
     except Exception as exc:
         log.warning("Request routing failed (%s); using conservative fallback routing", type(exc).__name__)
         elapsed = round((time.perf_counter() - started) * 1000, 2)
-        return _fallback_route(query), client, elapsed, type(exc).__name__
+        return _fallback_route(query, history), client, elapsed, type(exc).__name__
 
 
 def answer(
