@@ -258,7 +258,12 @@ def _deterministic_vecm_table_answer(
             f"[{source_label}]"
         )
 
-    evidence_text = "\n".join(str(row.get("content") or "") for row in rows)
+    selected_document_id = str((selected_row or {}).get("document_id") or "")
+    evidence_text = "\n".join(
+        str(row.get("content") or "")
+        for row in rows
+        if str(row.get("document_id") or "") == selected_document_id
+    )
     critical_match = re.search(
         rf"critical value of t\s*\[?\s*({_TABLE_NUMBER})",
         evidence_text,
