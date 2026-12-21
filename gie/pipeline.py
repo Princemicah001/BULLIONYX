@@ -27,9 +27,13 @@ def register_sources(source_config: Path) -> int:
 
 
 def index_documents(limit: int = 100) -> dict[str, int]:
+    """Chunk documents and persist lexical text plus optional dense embeddings."""
+    from .embeddings import embed_texts, embeddings_configured
+
     rows = docs_for_index(limit)
-    indexed_docs = 0
-    indexed_chunks = 0
+    prepared: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    flat_chunks: list[dict[str, Any]] = []
+
     for row in rows:
         text = row.get("index_text") or row.get("extracted_text") or row.get("abstract") or ""
         if not text.strip():
@@ -39,7 +43,7 @@ def index_documents(limit: int = 100) -> dict[str, int]:
             continue
         payload = []
         for chunk in chunks:
-            payload.append({
+            item = {
                 "index": chunk.index, "heading": chunk.heading, "content": chunk.content,
                 "search_text": "Title: " + row["title"] + "\nSection: " + (chunk.heading or "") + "\n" + chunk.content,
                 "approx_tokens": chunk.approx_tokens,
@@ -49,11 +53,77 @@ def index_documents(limit: int = 100) -> dict[str, int]:
                              "document_type": row.get("document_type") or "",
                              "content_type": row.get("content_type") or "",
                              "evidence_scope": row.get("index_scope") or ("abstract_only" if row.get("content_type") == "metadata_only" else "full_text")},
-            })
+            }
+            payload.append(item)
+            flat_chunks.append(item)
+        prepared.append((row, payload))
+
+    vectorized_chunks = 0
+    if flat_chunks and embeddings_configured():
+        vectors = embed_texts([item["search_text"] for item in flat_chunks])
+        if len(vectors) != len(flat_chunks):
+            raise RuntimeError("Embedding count did not match the number of new chunks.")
+        for item, vector in zip(flat_chunks, vectors):
+            item["embedding"] = vector
+        vectorized_chunks = len(vectors)
+
+    indexed_docs = 0
+    indexed_chunks = 0
+    for row, payload in prepared:
         indexed_chunks += save_chunks(str(row["id"]), payload)
         indexed_docs += 1
         log.info("Indexed %s (%s chunks)", row["title"][:110], len(payload))
-    return {"documents_indexed": indexed_docs, "chunks_indexed": indexed_chunks, "documents_seen": len(rows)}
+    return {
+        "documents_indexed": indexed_docs,
+        "chunks_indexed": indexed_chunks,
+        "vectorized_chunks": vectorized_chunks,
+        "documents_seen": len(rows),
+    }
+
+
+def vectorize_chunks(batch_size: int = 64, limit: int | None = None) -> dict[str, int]:
+    """Create or refresh all vectors with the configured embedding model.
+
+    Progress is checkpoint-safe: each completed batch records its model ID in
+    chunk metadata, so rerunning this command resumes at the first missing or
+    mismatched vector rather than paying to embed already completed passages.
+    """
+    from .config import get_settings
+    from .db import chunks_for_embedding, update_chunk_embeddings
+    from .embeddings import embed_texts, embeddings_configured
+
+    settings = get_settings()
+    if not embeddings_configured():
+        raise RuntimeError(
+            "Set EMBEDDING_API_KEY before vectorizing the corpus. Groq chat credentials "
+            "are separate from the text-embedding provider."
+        )
+    batch_size = max(1, min(int(batch_size), 256))
+    totals = {"chunks_vectorized": 0, "batches": 0, "remaining": 0}
+    while limit is None or totals["chunks_vectorized"] < int(limit):
+        current_batch = batch_size
+        if limit is not None:
+            current_batch = min(current_batch, max(0, int(limit) - totals["chunks_vectorized"]))
+        if current_batch <= 0:
+            break
+        rows = chunks_for_embedding(settings.embedding_model, current_batch)
+        if not rows:
+            break
+        vectors = embed_texts([row["search_text"] for row in rows])
+        if len(vectors) != len(rows):
+            raise RuntimeError("Embedding count did not match the selected chunk batch.")
+        updates = [
+            {"id": row["id"], "embedding": vector}
+            for row, vector in zip(rows, vectors)
+        ]
+        written = update_chunk_embeddings(updates, settings.embedding_model)
+        totals["chunks_vectorized"] += written
+        totals["batches"] += 1
+        log.info("Vectorized batch %s: %s chunks", totals["batches"], written)
+
+    remaining = chunks_for_embedding(settings.embedding_model, 1)
+    totals["remaining"] = 1 if remaining else 0
+    return totals
 
 
 def export_review_csv(path: Path, limit: int = 10000) -> int:
