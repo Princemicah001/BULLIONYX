@@ -94,6 +94,7 @@ def test_api_health_reports_rag_modes_without_exposing_credentials(monkeypatch):
     assert result["database"] == "connected"
     assert result["llm_configured"] is False
     assert result["answer_modes"] == [
+        "conversation",
         "deterministic_structured_extraction",
         "retrieval_only_evidence",
     ]
