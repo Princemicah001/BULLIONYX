@@ -200,8 +200,8 @@ def answer(
         else "multi_source"
     )
 
-    if not settings.llm_api_key or not settings.llm_model:
-        return {
+    if not evidence_sources or not settings.llm_api_key or not settings.llm_model:
+        result = {
             "answer": _no_llm_evidence(context),
             "sources": sources,
             "retrieval_count": len(rows),
@@ -213,6 +213,11 @@ def answer(
             "evidence_assessment_note": "Evidence strength counts only full-text and abstract sources. Metadata-only records are bibliographic leads, not research evidence.",
             "citation_validation": {"valid": True, "unknown_labels": [], "note": "No generated synthesis was performed; source labels refer to retrieved passages."},
         }
+        if not evidence_sources:
+            result["limitations"] = [
+                "Only bibliographic metadata was retrieved; no full-text or abstract evidence was found."
+            ]
+        return result
 
     from openai import OpenAI
 
