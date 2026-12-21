@@ -89,9 +89,13 @@ def collect_diagnostic(dataset: Path = DEFAULT_DATASET) -> dict[str, Any]:
                    COALESCE(d.content_type, 'unknown') AS content_type,
                    COALESCE(d.metadata->>'source_domain', s.domain, 'unknown') AS source_domain,
                    COALESCE(d.score_band, 'unscored') AS score_band,
-                   (d.extracted_text IS NOT NULL
-                    AND length(btrim(d.extracted_text)) >= 150) AS has_usable_text,
-                   (SELECT COUNT(*) FROM chunks c WHERE c.document_id=d.id) AS chunk_count
+                   (COALESCE(length(btrim(d.extracted_text)), 0) >= 150
+                    OR COALESCE(length(btrim(d.abstract)), 0) >= 150) AS has_usable_text,
+                   (SELECT COUNT(*) FROM chunks c WHERE c.document_id=d.id) AS chunk_count,
+                   (SELECT COUNT(*) FROM chunks c
+                     WHERE c.document_id=d.id
+                       AND COALESCE(c.metadata->>'evidence_scope', 'full_text')
+                           IN ('full_text','abstract_only')) AS research_chunk_count
               FROM documents d
               LEFT JOIN sources s ON s.id=d.source_id
              WHERE d.doi IS NOT NULL AND btrim(d.doi) <> ''
@@ -114,6 +118,7 @@ def collect_diagnostic(dataset: Path = DEFAULT_DATASET) -> dict[str, Any]:
                 "score_band": row.get("score_band"),
                 "has_usable_text": bool(row.get("has_usable_text")),
                 "chunk_count": int(row.get("chunk_count") or 0),
+                "research_chunk_count": int(row.get("research_chunk_count") or 0),
             })
 
     reports = []
