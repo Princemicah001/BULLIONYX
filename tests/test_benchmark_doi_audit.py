@@ -24,16 +24,17 @@ def test_classify_indexed_but_excluded_from_retrieval():
 def test_classify_retrieval_eligible_record():
     assert classify_records([{
         "status": "indexed",
-        "human_decision": "accept",
-        "rights_review": "approved_internal_indexing",
-        "rights_evidence_url": "https://publisher.example/licence",
+        "human_decision": "missing",
+        "rights_review": "pending_human_review",
+        "rights_evidence_url": None,
+        "chunk_count": 4,
     }]) == "retrieval_eligible"
 
 
-def test_indexed_record_without_rights_evidence_is_excluded():
+def test_indexed_record_without_chunks_is_not_searchable():
     assert classify_records([{
         "status": "indexed",
-        "curation_decision": "accept",
-        "rights_review": "approved_internal_indexing",
+        "rights_review": "pending_human_review",
         "rights_evidence_url": None,
+        "chunk_count": 0,
     }]) == "indexed_but_excluded"
