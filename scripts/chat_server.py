@@ -157,11 +157,15 @@ class Handler(BaseHTTPRequestHandler):
                 streamed = True
                 emit({"type": "token", "text": piece})
 
+            def on_status(message: str) -> None:
+                emit({"type": "status", "text": str(message)[:120]})
+
             result = rag_answer(
                 question,
                 top_k=top_k,
                 history=history,
                 on_token=on_token,
+                on_status=on_status,
             )
             if not streamed and result.get("answer"):
                 emit({"type": "token", "text": result["answer"]})
