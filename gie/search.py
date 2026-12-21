@@ -307,7 +307,9 @@ def query_requests_single_document_detail(query: str) -> bool:
     """Detect questions explicitly asking about one named/referenced paper or study."""
     return bool(re.search(
         r"\b(the|this|that) (paper|study|article)\b|"
-        r"\baccording to (the|this) (paper|study)\b",
+        r"\baccording to (the|this) (paper|study)\b|"
+        r"\btable\s*\d+\b|"
+        r"\b(that|this) (table|equation|result|model)\b",
         (query or "").lower(),
     ))
 
