@@ -204,13 +204,28 @@ def _deterministic_vecm_table_answer(
     dependent_variable = equation_match.group(1).upper()
     selected_matrix = None
     selected_row = None
+    saw_vecm_table = False
+    source_label = str((sources[0] if sources else {}).get("label") or "S1")
     for row in rows:
-        matrix = _parse_vecm_table_matrix(str(row.get("content") or ""))
+        body = str(row.get("content") or "")
+        if re.search(r"Error Correction:", body, flags=re.IGNORECASE):
+            saw_vecm_table = True
+        matrix = _parse_vecm_table_matrix(body)
         if matrix and equation in matrix["columns"]:
             selected_matrix = matrix
             selected_row = row
             break
+
     if not selected_matrix:
+        if saw_vecm_table:
+            return (
+                "**Finding**\n\n"
+                "A VECM table passage was retrieved, but its row/column structure could not be "
+                "parsed reliably for the requested equation. No coefficients or t-statistics are "
+                f"reported rather than risking a row/column mix-up. [{source_label}]\n\n"
+                "**Evidence limitation:** The extracted table is incomplete or does not expose "
+                f"the requested equation column ({equation}) in a verifiable structure. [{source_label}]"
+            )
         return None
 
     predictors: list[tuple[str, dict[str, str]]] = []
@@ -225,7 +240,6 @@ def _deterministic_vecm_table_answer(
     if not predictors:
         return None
 
-    source_label = str((sources[0] if sources else {}).get("label") or "S1")
     evidence_text = "\n".join(str(row.get("content") or "") for row in rows)
     critical_match = re.search(
         rf"critical value of t\s*\[?\s*({_TABLE_NUMBER})",
