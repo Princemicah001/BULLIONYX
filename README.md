@@ -241,7 +241,6 @@ The setup script copies `.env.example` to `.env`. Review it before running:
 - `OPENALEX_MAILTO`: contact address for the OpenAlex polite pool.
 - `CROSSREF_MAILTO`: optional polite-pool contact email.
 - `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: Groq-compatible cloud inference settings (recommended: `openai/gpt-oss-20b`). Recommended responsive default: `openai/gpt-oss-20b`. Groq generates answers; PostgreSQL full-text search retrieves evidence.
-- `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: optional LLM provider settings. Obtain a currently supported model ID from the provider's own console/docs; no model ID is hard-coded.
 
 Do not commit `.env` or share API keys. `.env` is ignored by git.
 
