@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from gie.config import get_settings
+from gie.db import stats
 from gie.rag import answer as rag_answer
 
 try:
@@ -95,11 +96,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/health":
             settings = get_settings()
+            try:
+                corpus = stats()
+            except Exception as exc:
+                self._send_json(503, {"ok": False, "error": f"Database unavailable: {type(exc).__name__}"})
+                return
+            llm_configured = bool(settings.llm_api_key.strip() and settings.llm_model.strip())
             self._send_json(200, {
                 "ok": True,
-                "llm_configured": bool(settings.llm_api_key.strip() and settings.llm_model.strip()),
-                "model": settings.llm_model,
-                "retrieval": "postgresql_gin_full_text",
+                "database": "connected",
+                "llm_configured": llm_configured,
+                "model": settings.llm_model if llm_configured else None,
+                "retrieval": "postgresql_gin_full_text_with_doi_scoping",
+                "answer_modes": [
+                    "deterministic_structured_extraction",
+                    "groq_evidence_synthesis" if llm_configured else "retrieval_only_evidence",
+                ],
+                "rag_ready_documents": corpus.get("rag_ready_documents", 0),
+                "indexed_chunks": corpus.get("chunks", 0),
+                "documents_waiting_for_index": corpus.get("documents_waiting_for_index", 0),
             })
             return
         self._send(404, b"not found", "text/plain; charset=utf-8")
