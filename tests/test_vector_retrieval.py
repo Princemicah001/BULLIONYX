@@ -131,3 +131,52 @@ def test_retrieval_falls_back_to_gin_when_vector_provider_fails(monkeypatch):
 
     assert rows[0]["id"] == 11
     assert captured["query"] == "Gold and real yields"
+
+
+
+def test_doi_scoped_retrieval_uses_dense_query_vector_when_configured(monkeypatch):
+    captured = {}
+
+    settings = SimpleNamespace(
+        embedding_api_key="embedding-key",
+        embedding_model="text-embedding-3-small",
+        rag_top_k=8,
+    )
+    monkeypatch.setattr("gie.config.get_settings", lambda: settings)
+    monkeypatch.setattr(embeddings, "embeddings_configured", lambda: True)
+    monkeypatch.setattr(embeddings, "embed_query", lambda text: [0.5] * 384)
+
+    def by_doi(doi, query, top_k, filters, query_embedding=None):
+        captured.update(
+            doi=doi,
+            query=query,
+            top_k=top_k,
+            filters=filters,
+            query_embedding=query_embedding,
+        )
+        return [{
+            "id": 20,
+            "document_id": "target-paper",
+            "content": "Target paper passage",
+            "match_mode": "doi_scoped_hybrid",
+            "vector_rank": 1,
+        }]
+
+    monkeypatch.setattr(db, "search_chunks_for_doi", by_doi)
+    monkeypatch.setattr(
+        db,
+        "search_chunks",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("Corpus-wide hybrid retrieval must not run for explicit DOI.")
+        ),
+    )
+
+    rows = retrieve(
+        "According to DOI 10.47191/jefms/v8-i5-72, explain Table 4.",
+        top_k=5,
+    )
+
+    assert rows[0]["document_id"] == "target-paper"
+    assert captured["doi"] == "10.47191/jefms/v8-i5-72"
+    assert captured["query_embedding"] == [0.5] * 384
+    assert captured["top_k"] == 5
