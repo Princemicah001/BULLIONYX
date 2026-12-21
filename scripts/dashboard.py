@@ -26,14 +26,6 @@ HOST = "127.0.0.1"
 PORT = 8050
 REFRESH_SECONDS = 3
 TARGET_PDFS = 3000
-RIGHTS_STATES = (
-    "approved_internal_indexing",
-    "public_domain",
-    "open_license_verified",
-    "permission_granted",
-)
-
-
 class Store:
     """Thread-safe read-only snapshots and a smoothed indexing throughput."""
 
@@ -78,26 +70,9 @@ class Store:
                   (SELECT COUNT(*) FROM documents WHERE status='failed') AS failed,
                   (SELECT COUNT(*) FROM documents WHERE status='duplicate') AS duplicates,
                   (SELECT COUNT(*) FROM documents WHERE content_type='metadata_only') AS metadata_only,
-                  (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_review,
-                  (SELECT COUNT(*) FROM documents
-                    WHERE COALESCE(human_decision, curation_decision)='accept'
-                  ) AS accepted,
-                  (SELECT COUNT(*) FROM documents WHERE curation_decision='accept') AS quality_accepted,
-                  (SELECT COUNT(*) FROM documents
-                    WHERE COALESCE(metadata->>'rights_review','pending_human_review')
-                      NOT IN ('approved_internal_indexing','public_domain','open_license_verified','permission_granted','blocked')
-                    OR (
-                      metadata->>'rights_review' = ANY(%s)
-                      AND COALESCE(metadata->>'rights_evidence_url','') NOT LIKE 'https://%'
-                    )
-                  ) AS rights_pending,
-                  (SELECT COUNT(*) FROM documents
-                    WHERE metadata->>'rights_review' = ANY(%s)
-                      AND metadata->>'rights_evidence_url' LIKE 'https://%'
-                  ) AS rights_cleared,
                   (SELECT MAX(updated_at) FROM documents) AS last_document_update
                 """,
-                (list(RIGHTS_STATES), list(RIGHTS_STATES)),
+                (),
             ).fetchone()
             data = dict(row or {})
 
@@ -250,7 +225,7 @@ const fmt=n=>Number(n||0).toLocaleString();
 function put(id,value){const el=document.getElementById(id);if(el)el.textContent=value}
 function progress(id,pct,label){const n=Math.max(0,Math.min(100,Number(pct)||0));const bar=document.getElementById(id);if(bar)bar.style.width=n+'%';put(id+'-label',label)}
 function table(id,rows,cols){const el=document.getElementById(id);if(!el)return;el.replaceChildren();if(!rows.length){const p=document.createElement('div');p.className='empty';p.textContent='No data available yet';el.appendChild(p);return}const t=document.createElement('table'),head=document.createElement('thead'),hr=document.createElement('tr');cols.forEach(c=>{const th=document.createElement('th');th.textContent=c.label;hr.appendChild(th)});head.appendChild(hr);t.appendChild(head);const body=document.createElement('tbody');rows.forEach(row=>{const tr=document.createElement('tr');cols.forEach(c=>{const td=document.createElement('td');const v=row[c.key];td.textContent=v==null?'—':c.number?fmt(v):String(v);tr.appendChild(td)});body.appendChild(tr)});t.appendChild(body);el.appendChild(t)}
-async function load(){if(busy)return;busy=true;try{const res=await fetch('/api/stats',{cache:'no-store'});if(!res.ok)throw new Error('Database snapshot unavailable ('+res.status+')');const d=await res.json();['sources','documents','pdfs_acquired','extracted_docs','indexed','chunks','errors','needs_ocr','metadata_only','duplicates','index_eligible','rights_pending'].forEach(k=>put(k,fmt(d[k])));put('eta',d.eta_human||'Calculating…');put('rate',Number(d.index_rate_per_min||0).toFixed(1)+' documents / min');put('remaining',fmt(d.index_remaining)+' remaining');put('updated',d.updated_at||'—');put('progress-harvest',Number(d.progress_pct||0).toFixed(1)+'%');put('progress-index',Number(d.index_progress_pct||0).toFixed(1)+'%');progress('harvest-fill',d.progress_pct,fmt(d.pdfs_acquired)+' / '+fmt(d.target_pdfs)+' PDFs');progress('index-fill',d.index_progress_pct,fmt(d.indexed)+' / '+fmt(d.index_total)+' documents');table('bands',d.bands||[],[{key:'score_band',label:'Score band'},{key:'n',label:'Documents',number:true}]);table('domains',d.top_domains||[],[{key:'domain',label:'Source domain'},{key:'n',label:'Documents',number:true},{key:'avg_score',label:'Avg. score',number:true}]);document.getElementById('error').style.display='none';document.getElementById('live-label').textContent='Live · read only'}catch(e){document.getElementById('error').style.display='block';document.getElementById('error').textContent=e.message;document.getElementById('live-label').textContent='Connection issue'}finally{busy=false}}
+async function load(){if(busy)return;busy=true;try{const res=await fetch('/api/stats',{cache:'no-store'});if(!res.ok)throw new Error('Database snapshot unavailable ('+res.status+')');const d=await res.json();['sources','documents','pdfs_acquired','extracted_docs','indexed','chunks','index_eligible','metadata_only'].forEach(k=>put(k,fmt(d[k])));put('eta',d.eta_human||'Calculating…');put('rate',Number(d.index_rate_per_min||0).toFixed(1)+' documents / min');put('remaining',fmt(d.index_remaining)+' remaining');put('updated',d.updated_at||'—');put('progress-harvest',Number(d.progress_pct||0).toFixed(1)+'%');put('progress-index',Number(d.index_progress_pct||0).toFixed(1)+'%');progress('harvest-fill',d.progress_pct,fmt(d.pdfs_acquired)+' / '+fmt(d.target_pdfs)+' PDFs');progress('index-fill',d.index_progress_pct,fmt(d.indexed)+' / '+fmt(d.index_total)+' documents');table('bands',d.bands||[],[{key:'score_band',label:'Score band'},{key:'n',label:'Documents',number:true}]);table('domains',d.top_domains||[],[{key:'domain',label:'Source domain'},{key:'n',label:'Documents',number:true},{key:'avg_score',label:'Avg. score',number:true}]);document.getElementById('error').style.display='none';document.getElementById('live-label').textContent='Live · read only'}catch(e){document.getElementById('error').style.display='block';document.getElementById('error').textContent=e.message;document.getElementById('live-label').textContent='Connection issue'}finally{busy=false}}
 load();setInterval(load,REFRESH_MS);
 """
 
@@ -265,8 +240,8 @@ def page(data: dict[str, Any]) -> str:
         ("extracted_docs", "Text extracted", "Usable extracted text"),
         ("indexed", "Indexed", "Documents embedded"),
         ("chunks", "Chunks", "Stored vector passages"),
-        ("errors", "Errors", "Failed acquisition / processing"),
-        ("needs_ocr", "Needs OCR", "Scanned or unreadable PDFs"),
+        ("index_eligible", "Awaiting index", "Non-duplicate records"),
+        ("metadata_only", "Metadata only", "Bibliographic leads"),
     ]
     card_html = "".join(
         f'<article class="metric" style="animation-delay:{i*35}ms">'
@@ -302,7 +277,7 @@ def page(data: dict[str, Any]) -> str:
 <div class="section-head"><div><h2>Processing overview</h2><p>Live database snapshot · refreshed every {REFRESH_SECONDS} seconds</p></div><div class="subtitle" id="updated">{escape(data.get('updated_at','—'))}</div></div>
 <section class="grid">{card_html}</section>
 <section class="hero">
-<div class="hero-top"><div><div class="eyebrow">Estimated indexing time remaining</div><div class="eta" id="eta">{escape(data.get('eta_human','Calculating…'))}</div><div class="eta-note" id="remaining">{number('index_eligible')} eligible documents remaining</div></div>
+<div class="hero-top"><div><div class="eyebrow">Estimated indexing time remaining</div><div class="eta" id="eta">{escape(data.get('eta_human','Calculating…'))}</div><div class="eta-note" id="remaining">{number('index_eligible')} documents remaining</div></div>
 <div class="rate"><strong id="rate">{float(data.get('index_rate_per_min') or 0):.1f} documents / min</strong><span>Rolling throughput estimate</span></div></div>
 <div class="progress-block"><div class="progress-label"><span>PDF acquisition target</span><strong id="progress-harvest">{float(data.get('progress_pct') or 0):.1f}%</strong></div><div class="track"><div class="fill green" id="harvest-fill" style="width:{float(data.get('progress_pct') or 0):.1f}%"></div></div><div class="progress-label" style="margin-top:17px"><span>Chunking &amp; embedding</span><strong id="progress-index">{float(data.get('index_progress_pct') or 0):.1f}%</strong></div><div class="track"><div class="fill" id="index-fill" style="width:{float(data.get('index_progress_pct') or 0):.1f}%"></div></div>
 <div class="progress-label" style="margin-top:8px"><span id="harvest-fill-label">{number('pdfs_acquired')} / {TARGET_PDFS} PDFs</span><span id="index-fill-label">{number('indexed')} / {number('index_total')} documents</span></div></div>
