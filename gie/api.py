@@ -36,6 +36,7 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=5, max_length=4000)
     top_k: int = Field(default=8, ge=1, le=30)
     filters: RetrievalFilters = Field(default_factory=RetrievalFilters)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=12)
 
 
 class SearchRequest(BaseModel):
@@ -99,6 +100,6 @@ def search(request: SearchRequest):
 @app.post("/api/v1/ask")
 def ask(request: AskRequest):
     try:
-        return answer(request.question, request.top_k, request.filters.to_query_filters())
+        return answer(request.question, request.top_k, request.filters.to_query_filters(), request.history[-8:])
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"RAG answer failed: {exc}") from exc
