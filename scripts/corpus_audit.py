@@ -17,14 +17,6 @@ from typing import Any
 from gie.db import connect
 
 
-RIGHTS_STATES = [
-    "approved_internal_indexing",
-    "public_domain",
-    "open_license_verified",
-    "permission_granted",
-]
-
-
 def collect_audit() -> dict[str, Any]:
     with connect() as conn:
         # Enforce read-only mode at PostgreSQL level.
@@ -58,6 +50,10 @@ def collect_audit() -> dict[str, Any]:
                     AND length(btrim(extracted_text)) >= 150
                 ) AS usable_extracted_text,
                 (SELECT COUNT(*) FROM documents
+                  WHERE (extracted_text IS NULL OR length(btrim(extracted_text)) < 150)
+                    AND abstract IS NOT NULL AND length(btrim(abstract)) >= 150
+                ) AS usable_abstract_only,
+                (SELECT COUNT(*) FROM documents
                   WHERE extracted_text IS NOT NULL
                     AND length(btrim(extracted_text)) < 150
                 ) AS short_extracted_text,
@@ -71,11 +67,17 @@ def collect_audit() -> dict[str, Any]:
                   WHERE doi IS NULL OR btrim(doi) = '') AS documents_without_doi,
                 (SELECT COUNT(*) FROM documents
                   WHERE status='indexed') AS indexed_documents,
-                (SELECT COUNT(*) FROM documents
-                  WHERE status='indexed' AND COALESCE(human_decision, curation_decision)='accept'
-                    AND metadata->>'rights_review' = ANY(%s)
-                    AND left(metadata->>'rights_evidence_url', 8) = 'https://'
+                (SELECT COUNT(*) FROM documents d
+                  WHERE d.status='indexed'
+                    AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
                 ) AS retrieval_eligible_documents,
+                (SELECT COUNT(*) FROM documents d
+                  WHERE d.status <> 'duplicate'
+                    AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                    AND (COALESCE(length(btrim(d.extracted_text)), 0) >= 150
+                         OR COALESCE(length(btrim(d.abstract)), 0) >= 150)
+                    AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
+                ) AS indexable_documents_not_yet_indexed,
                 (SELECT COUNT(*) FROM documents d
                   WHERE d.status='indexed'
                     AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
@@ -102,7 +104,6 @@ def collect_audit() -> dict[str, Any]:
                   WHERE extracted_text IS NOT NULL AND length(btrim(extracted_text)) >= 150
                 ) AS p90_extracted_characters
             """,
-            (RIGHTS_STATES,),
         ).fetchone()
 
         def grouped(sql: str) -> list[dict[str, Any]]:
@@ -198,14 +199,13 @@ def collect_audit() -> dict[str, Any]:
         "top_source_domains": source_domains,
         "retrieval_policy": {
             "eligible_documents_require": [
-                "status=indexed",
-                "COALESCE(human_decision, curation_decision)=accept",
-                "rights_review in the configured retrieval allowlist",
-                "rights_evidence_url is a public HTTPS URL",
+                "non-duplicate record",
+                "at least 150 characters of extracted text or abstract",
+                "indexed chunks with embeddings",
             ],
-            "rights_review_caveat": (
-                "This report describes database flags. It does not independently "
-                "verify copyright, licence terms, permission or legal reuse rights."
+            "review_and_rights_fields": (
+                "Human and rights-review fields are retained as provenance metadata. "
+                "They do not block private technical retrieval in this corpus."
             ),
         },
         "read_only": True,
