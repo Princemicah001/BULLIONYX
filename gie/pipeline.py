@@ -33,7 +33,7 @@ def index_documents(limit: int = 100) -> dict[str, int]:
     indexed_chunks = 0
     for row in rows:
         text = row.get("index_text") or row.get("extracted_text") or row.get("abstract") or ""
-        if len(text.strip()) < 150:
+        if not text.strip():
             continue
         chunks = semantic_chunks(text)
         if not chunks:
