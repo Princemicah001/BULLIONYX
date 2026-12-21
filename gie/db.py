@@ -662,13 +662,9 @@ def search_chunks_for_doi(
     query: str,
     top_k: int = 8,
     filters: dict[str, Any] | None = None,
+    query_embedding: list[float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Resolve a DOI to one indexed document, then rank only that document's chunks.
-
-    This bypasses corpus-wide lexical fallback for explicit paper references.
-    It is especially useful for extracting a specific table or methodology from
-    a known document; no embedding model or re-indexing is required.
-    """
+    """Resolve a DOI to one document, then rank its chunks by intent and optional vector similarity."""
     from .search import passage_intent_score
 
     normalized_doi = str(doi or "").strip().lower().rstrip(".,;:!?)]}")
@@ -690,6 +686,9 @@ def search_chunks_for_doi(
         c.metadata->>'evidence_scope' AS evidence_scope,
         COALESCE(d.metadata->>'source_domain',
           split_part(split_part(d.canonical_url, '/', 3), ':', 1)) AS source_domain"""
+
+    vector_select = ", (1 - (c.embedding <=> %s)) AS vector_score" if query_embedding is not None else ", NULL::double precision AS vector_score"
+    vector_params = [Vector(query_embedding)] if query_embedding is not None else []
 
     with connect() as conn:
         document = conn.execute(
@@ -713,7 +712,7 @@ def search_chunks_for_doi(
             return []
 
         rows = conn.execute(
-            f"""SELECT {select_fields}
+            f"""SELECT {select_fields}{vector_select}
                   FROM chunks c
                   JOIN documents d ON d.id = c.document_id
                  WHERE c.document_id = %s
@@ -721,7 +720,7 @@ def search_chunks_for_doi(
                    AND COALESCE(d.content_type, '') <> 'duplicate_reference'
                    {filter_sql}
                  ORDER BY c.chunk_index""",
-            [document["id"], *filter_params],
+            [*vector_params, document["id"], *filter_params],
         ).fetchall()
 
     ranked: list[dict[str, Any]] = []
@@ -731,22 +730,51 @@ def search_chunks_for_doi(
             query, item.get("heading"), item.get("content")
         )
         item["section_boost"] = score
-        item["combined_score"] = round(0.60 + score, 6)
-        item["match_mode"] = "doi_scoped"
+        vector_score = item.get("vector_score")
+        vector_score = float(vector_score) if vector_score is not None else None
+        item["vector_score"] = vector_score
+        item["match_mode"] = "doi_scoped_hybrid" if vector_score is not None else "doi_scoped"
         item["vector_rank"] = None
-        item["vector_score"] = None
+        item["text_rank"] = None
         ranked.append(item)
 
-    ranked.sort(
+    vector_order = sorted(
+        (item for item in ranked if item.get("vector_score") is not None),
+        key=lambda item: float(item["vector_score"]),
+        reverse=True,
+    )
+    for rank, item in enumerate(vector_order, start=1):
+        item["vector_rank"] = rank
+
+    intent_order = sorted(
+        ranked,
         key=lambda item: (
-            float(item["combined_score"]),
+            float(item["section_boost"]),
             -int(item.get("chunk_index") or 0),
         ),
         reverse=True,
     )
-    for rank, item in enumerate(ranked, start=1):
+    for rank, item in enumerate(intent_order, start=1):
         item["text_rank"] = rank
+
+    for item in ranked:
+        vector_boost = (
+            max(0.0, min(1.0, float(item["vector_score"]))) * 0.20
+            if item.get("vector_score") is not None
+            else 0.0
+        )
+        item["combined_score"] = round(0.60 + float(item["section_boost"]) + vector_boost, 6)
+
+    ranked.sort(
+        key=lambda item: (
+            float(item["combined_score"]),
+            float(item.get("vector_score") or 0.0),
+            -int(item.get("chunk_index") or 0),
+        ),
+        reverse=True,
+    )
     return ranked[:top_k]
+
 
 def search_chunks_lexical(
     query: str,
