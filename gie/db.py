@@ -158,6 +158,41 @@ def init_db() -> None:
         "CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id)",
         "CREATE INDEX IF NOT EXISTS idx_chunks_fts ON chunks USING GIN(to_tsvector('english', search_text))",
         "CREATE INDEX IF NOT EXISTS idx_chunks_embedding ON chunks USING hnsw (embedding vector_cosine_ops)",
+        """CREATE TABLE IF NOT EXISTS market_observations (
+            id BIGSERIAL PRIMARY KEY,
+            provider TEXT NOT NULL,
+            series_id TEXT NOT NULL,
+            observed_at TIMESTAMPTZ NOT NULL,
+            value DOUBLE PRECISION,
+            open DOUBLE PRECISION,
+            high DOUBLE PRECISION,
+            low DOUBLE PRECISION,
+            close DOUBLE PRECISION,
+            volume DOUBLE PRECISION,
+            unit TEXT,
+            frequency TEXT,
+            source_url TEXT NOT NULL,
+            metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+            retrieved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE(provider, series_id, observed_at)
+        )""",
+        """CREATE TABLE IF NOT EXISTS market_news (
+            id BIGSERIAL PRIMARY KEY,
+            provider TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            url TEXT NOT NULL,
+            title TEXT NOT NULL,
+            published_at TIMESTAMPTZ NOT NULL,
+            source_domain TEXT,
+            language TEXT,
+            tone DOUBLE PRECISION,
+            metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+            retrieved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE(provider, url)
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_market_observations_series_time ON market_observations(provider, series_id, observed_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_market_news_published ON market_news(published_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_market_news_domain ON market_news(source_domain)",
     ]
     with connect() as conn:
         with conn.cursor() as cur:
