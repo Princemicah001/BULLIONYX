@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     rag_top_k: int = 8
     rag_min_score: float = 0.15
     rag_fusion_k: int = 60
+    rag_vector_weight: float = 1.0
     rag_text_weight: float = 1.0
     rag_max_per_document: int = 2
     rag_max_per_domain: int = 3
