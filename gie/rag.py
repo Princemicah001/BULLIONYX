@@ -451,7 +451,14 @@ def answer(
         table_values_verified = (
             "No coefficients or t-statistics are reported" not in deterministic_table_answer
             and "No numerical answer is generated" not in deterministic_table_answer
+            and "does not contain a complete, parseable set" not in deterministic_table_answer
         )
+        deterministic_used_labels = sorted(
+            set(_CITATION_RE.findall(deterministic_table_answer)),
+            key=lambda label: int(label[1:]),
+        )
+        valid_source_labels = {str(source["label"]) for source in sources}
+        unknown_deterministic_labels = sorted(set(deterministic_used_labels) - valid_source_labels)
         return {
             "answer": deterministic_table_answer,
             "sources": sources,
@@ -469,12 +476,12 @@ def answer(
                 "first_token_ms": 0.0 if on_token is not None else None,
             },
             "citation_validation": {
-                "valid": True,
-                "has_citations": True,
-                "unknown_labels": [],
-                "used_labels": [sources[0]["label"]] if sources else [],
+                "valid": not unknown_deterministic_labels and bool(deterministic_used_labels),
+                "has_citations": bool(deterministic_used_labels),
+                "unknown_labels": unknown_deterministic_labels,
+                "used_labels": deterministic_used_labels,
                 "validation_level": "deterministic_structured_table_extraction" if table_values_verified else "table_parse_failed_closed",
-                "claim_entailment_verified": table_values_verified,
+                "claim_entailment_verified": table_values_verified and not unknown_deterministic_labels,
                 "note": "Requested values were extracted from the cited passage using explicit equation-column and predictor-row coordinates. This does not independently verify original PDF rendering.",
             },
         }
