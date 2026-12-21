@@ -124,12 +124,25 @@ def retrieval_query(query: str, history: list[dict[str, str]] | None = None) -> 
 
 _CONCEPTS = {
     "gold": ("gold", "xauusd", "xau", "bullion"),
-    "dollar": ("dollar", "usd", "dxy"),
-    "rates": ("real", "interest", "rate", "rates", "yield", "yields", "treasury", "tips"),
-    "inflation": ("inflation", "cpi", "pce", "price", "prices"),
-    "policy": ("fed", "federal", "reserve", "fomc", "monetary", "tightening", "easing", "hawkish", "dovish", "hike", "hikes", "cut", "cuts"),
+    # Currency vocabulary covers major FX terms and emerging-market datasets.
+    # "kurs" is commonly used for exchange rate in Indonesian research.
+    "currency": (
+        "dollar", "usd", "dxy", "rupiah", "idr", "indonesian", "indonesia",
+        "exchange", "currency", "forex", "fx", "kurs",
+    ),
+    "rates": (
+        "real", "interest", "rate", "rates", "yield", "yields", "treasury",
+        "tips", "birate", "fedrate",
+    ),
+    "inflation": (
+        "inflation", "cpi", "pce", "price", "prices", "inflasiidn", "inflasias",
+    ),
+    "policy": (
+        "fed", "federal", "reserve", "fomc", "monetary", "tightening", "easing",
+        "hawkish", "dovish", "hike", "hikes", "cut", "cuts", "bi", "bank",
+    ),
     "positioning": ("cftc", "cot", "speculative", "position", "positioning", "futures", "comex"),
-    "demand": ("demand", "central", "bank", "purchases", "holdings", "reserves", "etf", "etfs", "flows"),
+    "demand": ("demand", "purchases", "holdings", "reserves", "etf", "etfs", "flows"),
     "risk": ("risk", "volatility", "vix", "geopolitical", "war", "sanctions", "safe", "haven"),
 }
 _TOKEN_TO_CONCEPT = {
