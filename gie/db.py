@@ -542,10 +542,11 @@ def document_by_id(document_id: str) -> dict[str, Any] | None:
 
 
 def docs_for_index(limit: int = 100) -> list[dict[str, Any]]:
-    """Return every non-duplicate record with usable extracted text or an abstract.
+    """Return all non-duplicate titled records not yet represented by chunks.
 
+    Full text and abstracts are preferred. Records with neither are represented
+    by bibliographic metadata, with their evidence scope labelled accordingly.
     Source and review fields remain attached as provenance, not access gates.
-    Records without enough readable text stay out of the vector index.
     """
     with connect() as conn:
         return list(conn.execute(
