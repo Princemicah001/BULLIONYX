@@ -186,6 +186,10 @@ def candidate_from_crossref(doi: str, message: dict[str, Any]) -> Candidate:
             break
 
     chosen_url = selected_pdf or f"https://doi.org/{normalized}"
+    if selected_pdf and not chosen_url.lower().startswith("https://"):
+        selected_pdf = None
+        selected_license = None
+        chosen_url = f"https://doi.org/{normalized}"
     source_domain = domain_of(chosen_url) or "doi.org"
     metadata: dict[str, Any] = {
         "discovery_method": "crossref_api",
