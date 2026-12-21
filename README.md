@@ -304,6 +304,14 @@ gie import-review data/reports/document_review.csv
 
 ### 6. Chunk and index the full catalogue
 
+Benchmark retrieval independently of Groq so database search latency can be measured without model generation or embedding downloads:
+
+```bash
+python scripts/benchmark_retrieval.py --runs 10 --warmups 2
+```
+
+The report includes per-query and overall p50/p95 latency. Run this after the corpus has been indexed, and compare cold versus warm results on the same database machine.
+
 Use the parallel text indexer. Document chunk preparation runs in a bounded thread pool and PostgreSQL writes remain single-writer and transactional. It does not download or execute an embedding model:
 
 ```bash
