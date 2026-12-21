@@ -211,9 +211,11 @@ class AcquisitionCrawler:
         self.needs_ocr = 0
         self.already_present = 0
         self.discovered_pdf_links = 0
+        candidate_urls = [canonicalize_url(candidate.url) for candidate in candidates]
         newly_enqueued = enqueue_candidates(candidates)
         batch_limit = max(1, int(limit or self.settings.max_documents_per_run))
-        jobs = claim_jobs(batch_limit)
+        # A targeted run must not drain unrelated jobs from the shared queue.
+        jobs = claim_jobs(batch_limit, canonical_urls=candidate_urls)
         headers = {"User-Agent": self.settings.user_agent}
         timeout = httpx.Timeout(self.settings.request_timeout_seconds)
 
