@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -738,6 +739,8 @@ def answer(
         },
     ]
 
+    if on_status is not None:
+        on_status("Composing an evidence-grounded answer")
     completion_args = {
         "model": settings.llm_model,
         "temperature": 0.2,
@@ -814,6 +817,7 @@ def answer(
             "evidence_assessment_note": "Evidence strength counts only full-text and abstract sources. Metadata-only records are bibliographic leads, not research evidence.",
             "generation_error": type(exc).__name__,
             "performance": {
+                "router_ms": router_ms,
                 "retrieval_ms": retrieval_ms,
                 "generation_ms": generation_ms,
                 "first_token_ms": first_token_ms,
