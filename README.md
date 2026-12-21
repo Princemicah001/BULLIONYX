@@ -248,7 +248,7 @@ This is an ingestion foundation, not yet a real-time streaming feed, signal gene
 - Docker Desktop (Windows) or Docker Engine + Compose (Linux).
 - 8 GB RAM minimum recommended; 16 GB is more comfortable for browser acquisition and a large corpus. Retrieval and answer generation do not load local embedding models.
 - Approximately 2–5 GB free disk to begin, depending on how many PDFs are collected. 3,000 PDFs can require much more.
-- Internet access for discovery/downloads and first-time model download.
+- Internet access for discovery/downloads and the configured cloud LLM and embedding providers. No local embedding model download is required.
 
 ## Windows setup
 
@@ -296,7 +296,10 @@ The setup script copies `.env.example` to `.env`. Review it before running:
 - `OPENALEX_CONTENT_API_ENABLED=false`: explicit opt-in for OpenAlex's cached `content_urls.pdf` endpoint. Keep false to use the licensed repository PDF URL instead. Set true only after checking your usage budget. When enabled, the key is added only to the download request and is not stored in candidate URLs or document metadata. OpenAlex currently meters content-API PDF downloads at USD 0.01 per file; its published free API allowance is USD 1/day. A 3,000-file content-API run would represent approximately USD 30 in usage before free allowance and other API calls.
 - `OPENALEX_MAILTO`: contact address for the OpenAlex polite pool.
 - `CROSSREF_MAILTO`: optional polite-pool contact email.
-- `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: Groq-compatible cloud inference settings (recommended: `openai/gpt-oss-20b`). Recommended responsive default: `openai/gpt-oss-20b`. Groq generates answers; PostgreSQL full-text search retrieves evidence.
+- `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: Groq-compatible LLM used for intent routing, natural conversation and evidence synthesis.
+- `EMBEDDING_API_KEY`, `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`: separate OpenAI-compatible embeddings provider used for dense pgvector retrieval.
+- `EMBEDDING_DIMENSION=384`: embedding width; it must match the PostgreSQL vector column and remain the same for every chunk.
+- `EMBEDDING_BATCH_SIZE`, `EMBEDDING_TIMEOUT_SECONDS`: embedding request batching and timeout controls.
 
 Do not commit `.env` or share API keys. `.env` is ignored by git.
 
