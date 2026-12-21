@@ -1,0 +1,39 @@
+from gie.search import broad_search_terms, broad_tsquery, retrieval_query
+
+
+def test_gold_query_expands_financial_market_synonyms():
+    terms = broad_search_terms(
+        "How do US real interest rates and the dollar influence gold prices?"
+    )
+    assert {"gold", "xauusd", "xau", "dollar", "usd", "dxy", "yield"} <= set(terms)
+
+
+def test_broad_tsquery_contains_only_controlled_lexemes_and_or_operators():
+    query = broad_tsquery("XAU/USD; DXY (real yields) OR gold")
+    assert query
+    assert all(part.strip().isalnum() for part in query.split("|"))
+    assert " | " in query
+
+
+def test_query_expansion_is_bounded():
+    terms = broad_search_terms(
+        "gold dollar yields inflation central bank positioning volatility liquidity",
+        limit=10,
+    )
+    assert 0 < len(terms) <= 10
+
+
+def test_short_followup_reuses_previous_user_topic():
+    history = [
+        {"role": "user", "content": "Explain the relationship between real yields and XAUUSD."},
+        {"role": "assistant", "content": "The retrieved studies compare gold and real rates."},
+    ]
+    expanded = retrieval_query("What about 2020?", history)
+    assert "real yields and XAUUSD" in expanded
+    assert "What about 2020?" in expanded
+
+
+def test_standalone_question_does_not_mix_previous_topic():
+    history = [{"role": "user", "content": "Explain real yields and gold."}]
+    query = "How does CFTC speculative positioning relate to gold returns?"
+    assert retrieval_query(query, history) == query
