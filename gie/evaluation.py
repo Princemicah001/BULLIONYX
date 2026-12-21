@@ -39,8 +39,9 @@ def _indexed_corpus_dois() -> set[str]:
                 WHERE doi IS NOT NULL
                   AND btrim(doi) <> ''
                   AND status='indexed'
-                  AND human_decision='accept'
-                  AND metadata->>'rights_review' = ANY(%s)""",
+                  AND COALESCE(human_decision, curation_decision)='accept'
+                  AND metadata->>'rights_review' = ANY(%s)
+                  AND metadata->>'rights_evidence_url' LIKE 'https://%'""",
             (list(RIGHTS_STATES),),
         ).fetchall()
     return {
