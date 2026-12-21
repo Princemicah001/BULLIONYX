@@ -145,7 +145,7 @@ def test_vecm_table_annotation_preserves_row_and_equation_column_alignment():
     mapped = _vecm_table_annotation(passage)
 
     assert mapped is not None
-    assert "Row CointEq1: D(KURS): coefficient=0.000650" in mapped
+    assert "Row COINTEQ1: D(KURS): coefficient=0.000650" in mapped
     assert (
         "Row D(INFLASIIDN(-1)): D(KURS): coefficient=0.106215; "
         "standard_error=0.09396; t_statistic=1.13042"
@@ -220,10 +220,10 @@ def test_deterministic_vecm_answer_fails_closed_when_table_is_incomplete():
         "D(INFLASIIDN(-1)) 0.106215 -0.175645 (0.09396) (0.15282) [1.13042] [-1.14937]"
     )
     result = _deterministic_vecm_table_answer(
-        "Extract Table 4 coefficients and t-statistics for the D(KURS) equation.",
+        "Extract the four macroeconomic lagged predictors from Table 4, with coefficients and t-statistics for the D(KURS) equation.",
         [{"content": incomplete, "chunk_index": 1}],
         [{"label": "S1"}],
     )
     assert result is not None
-    assert "could not be parsed reliably" in result
-    assert "No coefficients or t-statistics are reported" in result
+    assert "does not contain a complete, parseable set" in result
+    assert "No numerical answer is generated" in result
