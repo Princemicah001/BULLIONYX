@@ -28,6 +28,7 @@ import httpx
 from .config import get_settings
 from .discovery import Candidate, normalize_openalex_license
 from .evaluation import normalize_doi
+from .rights import is_supported_open_license_url
 from .utils import domain_of
 
 log = logging.getLogger(__name__)
@@ -38,21 +39,8 @@ DEFAULT_REPORT = Path("data/reports/benchmark_doi_recovery.json")
 
 
 def is_supported_open_license(value: str | None) -> bool:
-    """Strict allowlist matching the crawler's scholarly PDF acquisition policy."""
-    if not value:
-        return False
-    try:
-        parsed = urlsplit(value.strip())
-    except ValueError:
-        return False
-    if parsed.scheme.lower() != "https" or (parsed.hostname or "").lower() != "creativecommons.org":
-        return False
-    path = parsed.path.rstrip("/")
-    return bool(
-        re.fullmatch(r"/licenses/(?:by|by-sa)/(?:1\.0|2\.0|2\.5|3\.0|4\.0)", path)
-        or re.fullmatch(r"/publicdomain/zero/1\.0|/licenses/zero/1\.0", path)
-    )
-
+    """Public wrapper around the shared, strict rights-policy allowlist."""
+    return is_supported_open_license_url(value)
 
 def reconstruct_abstract(inverted_index: dict[str, list[int]] | None) -> str:
     if not isinstance(inverted_index, dict):
