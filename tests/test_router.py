@@ -187,3 +187,16 @@ def test_answer_uses_router_search_query_for_retrieval(monkeypatch):
     assert captured["search_query"] == "US real yields gold returns 2020"
     assert result["route"] == "research"
     assert result["search_query"] == "US real yields gold returns 2020"
+
+
+
+def test_fallback_router_rewrites_short_followup_from_chat_history():
+    route = rag._fallback_route(
+        "What about 2020?",
+        [{"role": "user", "content": "How do US real yields influence XAU/USD?"}],
+    )
+
+    assert route["route"] == "research"
+    assert "US real yields" in route["search_query"]
+    assert "XAU/USD" in route["search_query"]
+    assert "2020" in route["search_query"]
