@@ -69,7 +69,8 @@ def export_review_csv(path: Path, limit: int = 10000) -> int:
         rows = conn.execute(
             """SELECT title, canonical_url, original_url, author, published_at, doi,
                       score_total, score_band, score_json, metadata, human_decision, human_score, human_notes,
-                      status, file_path, text_path, licence_url, open_access, document_type, content_type
+                      status, file_path, text_path, licence_url, open_access, document_type, content_type,
+                      curation_decision, curation_method, curation_notes, curation_decided_at
                FROM documents ORDER BY COALESCE(human_score, score_total) DESC NULLS LAST LIMIT %s""", (limit,)
         ).fetchall()
     fields = ["title", "canonical_url", "original_url", "author", "published_at", "doi", "score_total",
@@ -78,7 +79,9 @@ def export_review_csv(path: Path, limit: int = 10000) -> int:
               "human_notes", "status", "file_path", "text_path", "licence_url", "open_access",
               "document_type", "content_type", "rights_review", "rights_notes", "publisher",
               "source_name", "source_domain", "extraction_type", "extraction_complete",
-              "ocr_page_count", "ocr_pages", "ocr_error", "duplicate_of"]
+              "ocr_page_count", "ocr_pages", "ocr_error", "duplicate_of",
+              "curation_decision", "curation_method", "curation_notes", "curation_decided_at",
+              "rights_evidence_url", "rights_evidence_license_url", "rights_reviewed_by"]
     with path.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
@@ -100,6 +103,9 @@ def export_review_csv(path: Path, limit: int = 10000) -> int:
                 "document_type": row["document_type"], "content_type": row["content_type"],
                 "rights_review": (row["metadata"] or {}).get("rights_review"),
                 "rights_notes": (row["metadata"] or {}).get("rights_notes"),
+                "rights_evidence_url": (row["metadata"] or {}).get("rights_evidence_url"),
+                "rights_evidence_license_url": (row["metadata"] or {}).get("rights_evidence_license_url"),
+                "rights_reviewed_by": (row["metadata"] or {}).get("rights_reviewed_by"),
                 "publisher": (row["metadata"] or {}).get("publisher"),
                 "source_name": (row["metadata"] or {}).get("source_name"),
                 "source_domain": (row["metadata"] or {}).get("source_domain"),
@@ -141,7 +147,17 @@ def import_review_csv(path: Path) -> dict[str, int]:
                     found = update_human_review(url, decision, score, notes)
                 if rights_value:
                     rights_notes = (row.get("rights_notes") or "").strip() or None
-                    found = update_rights_review(url, rights_value, rights_notes) or found
+                    rights_evidence_url = (row.get("rights_evidence_url") or "").strip() or None
+                    rights_evidence_license_url = (row.get("rights_evidence_license_url") or "").strip() or None
+                    rights_reviewed_by = (row.get("rights_reviewed_by") or "").strip() or None
+                    found = update_rights_review(
+                        url,
+                        rights_value,
+                        rights_notes,
+                        rights_evidence_url,
+                        rights_evidence_license_url,
+                        rights_reviewed_by,
+                    ) or found
                 if found:
                     updated += 1
                 else:
