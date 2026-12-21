@@ -1,9 +1,12 @@
+import asyncio
+
 import pytest
 
 from gie.benchmark_doi_recovery import (
     candidate_from_crossref,
     candidate_from_openalex,
     is_supported_open_license,
+    _fetch_one,
 )
 
 
@@ -110,3 +113,84 @@ def test_crossref_recovery_keeps_unlicensed_items_metadata_only():
     assert candidate.url == "https://doi.org/10.1000/restricted"
     assert candidate.metadata["full_text_available"] is False
     assert "pdf_link" not in candidate.metadata
+
+
+
+def test_recovery_checks_crossref_when_openalex_has_no_licensed_pdf():
+    doi = "10.1000/recovery"
+    openalex_work = {
+        "doi": f"https://doi.org/{doi}",
+        "title": "OpenAlex metadata without reusable PDF",
+        "publication_year": 2022,
+        "type": "article",
+        "authorships": [],
+        "open_access": {"is_oa": True},
+        "primary_location": {
+            "landing_page_url": "https://repository.example/article",
+            "pdf_url": "https://repository.example/article.pdf",
+            "license": "cc-by-nc-nd",
+            "source": {"display_name": "Repository"},
+        },
+        "locations": [],
+    }
+    crossref_message = {
+        "DOI": doi,
+        "title": ["Crossref licensed copy"],
+        "author": [],
+        "URL": f"https://doi.org/{doi}",
+        "link": [{
+            "URL": "https://publisher.example/article.pdf",
+            "content-type": "application/pdf",
+        }],
+        "license": [{
+            "URL": "https://creativecommons.org/licenses/by/4.0/",
+        }],
+    }
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    class FakeClient:
+        async def get(self, url, params=None):
+            if "api.openalex.org" in url:
+                return Response({"results": [openalex_work]})
+            return Response({"message": crossref_message})
+
+    result = asyncio.run(_fetch_one(
+        FakeClient(),
+        doi,
+        asyncio.Semaphore(1),
+    ))
+
+    recovered_doi, candidate, source = result
+    assert recovered_doi == doi
+    assert candidate is not None
+    assert candidate.url == "https://publisher.example/article.pdf"
+    assert source == "crossref"
+
+
+def test_openalex_recovery_ignores_http_pdf_urls():
+    candidate = candidate_from_openalex("10.1000/http-pdf", {
+        "doi": "https://doi.org/10.1000/http-pdf",
+        "title": "HTTP-only copy",
+        "publication_year": 2020,
+        "type": "article",
+        "authorships": [],
+        "open_access": {"is_oa": True},
+        "primary_location": {
+            "landing_page_url": "https://repository.example/article",
+            "pdf_url": "http://repository.example/article.pdf",
+            "license": "cc-by",
+            "source": {"display_name": "Repository"},
+        },
+        "locations": [],
+    })
+
+    assert candidate.url == "https://doi.org/10.1000/http-pdf"
+    assert candidate.metadata["full_text_available"] is False
