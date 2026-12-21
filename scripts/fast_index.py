@@ -96,7 +96,6 @@ def flush_buffer(
     conn,
     cur,
     buffer: list[tuple[str, list[dict[str, Any]]]],
-    inputs_buffer: list[str],
     counters: dict[str, int],
 ) -> None:
     """Persist prepared passages transactionally; PostgreSQL FTS handles retrieval."""
