@@ -33,6 +33,7 @@ def test_index_all_processes_documents_in_bounded_batches(monkeypatch, capsys):
         "index_complete": True,
         "documents_indexed": 3,
         "chunks_indexed": 20,
+        "vectorized_chunks": 0,
         "documents_seen": 3,
         "batches": 2,
     }
