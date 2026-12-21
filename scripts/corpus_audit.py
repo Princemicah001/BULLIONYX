@@ -79,7 +79,7 @@ def collect_audit() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents d
                   WHERE d.status <> 'duplicate'
                     AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                    AND NULLIF(BTRIM(d.title), '') IS NOT NULL
+                    AND NULLIF(BTRIM(d.canonical_url), '') IS NOT NULL
                     AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
                 ) AS indexable_documents_not_yet_indexed,
                 (SELECT COUNT(*) FROM documents d
@@ -204,7 +204,7 @@ def collect_audit() -> dict[str, Any]:
         "retrieval_policy": {
             "eligible_documents_require": [
                 "non-duplicate record",
-                "a non-empty document title (full text and abstracts are preferred; metadata is a fallback)",
+                "a canonical source URL (a missing title falls back to that URL)",
                 "indexed chunks with embeddings",
             ],
             "review_and_rights_fields": (
