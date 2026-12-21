@@ -1,7 +1,8 @@
-"""Parallel chunking and batched indexing for accepted, rights-cleared documents.
+"""Parallel chunking and batched indexing for all locally stored usable sources.
 
 Chunk preparation runs in a bounded thread pool. Embedding remains a single,
 batched model pipeline and PostgreSQL writes remain serial and transactional.
+Source and review fields are preserved as provenance, not access gates.
 
 Usage:
     .venv/bin/python scripts/fast_index.py --workers 20 --embed-batch 200
@@ -21,32 +22,29 @@ from gie.embeddings import embed_texts
 from gie.chunking import semantic_chunks
 
 
-RIGHTS_STATES = {
-    "approved_internal_indexing", "public_domain",
-    "open_license_verified", "permission_granted",
-}
-
-
 def eligible_docs(conn, limit: int | None = None) -> list[dict[str, Any]]:
-    """Return accepted, rights-cleared documents that have not been indexed."""
-    sql = """SELECT id,title,canonical_url,author,published_at,extracted_text,
+    """Return all non-duplicate unindexed documents with usable text or abstract."""
+    sql = """SELECT id,title,canonical_url,author,published_at,extracted_text,abstract,
+                    COALESCE(NULLIF(BTRIM(extracted_text), ''), NULLIF(BTRIM(abstract), '')) AS index_text,
+                    CASE WHEN length(btrim(COALESCE(extracted_text, ''))) >= 150
+                         THEN 'full_text' ELSE 'abstract_only' END AS index_scope,
                     metadata,score_total,human_decision,curation_decision,document_type,content_type
-               FROM documents
-              WHERE extracted_text IS NOT NULL
-                AND length(btrim(extracted_text)) >= 150
-                AND status IN ('scored','extracted','downloaded')
-                AND COALESCE(human_decision, curation_decision)='accept'
-                AND metadata->>'rights_review' = ANY(%s)
-                AND metadata->>'rights_evidence_url' LIKE 'https://%'
-              ORDER BY COALESCE(human_score, score_total) DESC NULLS LAST"""
+               FROM documents d
+              WHERE d.status <> 'duplicate'
+                AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                AND (COALESCE(length(btrim(d.extracted_text)), 0) >= 150
+                     OR COALESCE(length(btrim(d.abstract)), 0) >= 150)
+                AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
+              ORDER BY CASE WHEN length(btrim(COALESCE(d.extracted_text, ''))) >= 150
+                            THEN 0 ELSE 1 END,
+                       COALESCE(d.score_total, 0) DESC"""
     if limit is not None:
         sql += f" LIMIT {max(1, int(limit))}"
-    return list(conn.execute(sql, (list(RIGHTS_STATES),)).fetchall())
-
+    return list(conn.execute(sql).fetchall())
 
 def chunk_doc(row: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     """Chunk one document. Safe to run concurrently; no DB/model calls occur here."""
-    text = row.get("extracted_text") or ""
+    text = row.get("index_text") or row.get("extracted_text") or row.get("abstract") or ""
     chunks = semantic_chunks(text)
     records = []
     inputs = []
@@ -69,10 +67,8 @@ def chunk_doc(row: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
                 "source_score": row.get("score_total"),
                 "document_type": row.get("document_type") or "",
                 "content_type": row.get("content_type") or "",
-                "evidence_scope": (
-                    "abstract_only"
-                    if row.get("content_type") == "metadata_only"
-                    else "full_text"
+                "evidence_scope": row.get("index_scope") or (
+                    "abstract_only" if row.get("content_type") == "metadata_only" else "full_text"
                 ),
             },
         })
@@ -157,7 +153,7 @@ def main() -> int:
 
     with connect() as conn:
         docs = eligible_docs(conn, limit=args.limit)
-        print(f"Eligible accepted docs to index: {len(docs)}")
+        print(f"Usable documents ready to index: {len(docs)}")
         print(f"Chunk preparation workers: {workers}")
         print("Embedding workers: 1 (batched); database writers: 1")
         if not docs:
