@@ -26,7 +26,14 @@ def test_index_all_processes_documents_in_bounded_batches(monkeypatch, capsys):
     cli.main()
 
     output = capsys.readouterr().out.splitlines()
-    final = json.loads("\n".join(output[-7:]))
+    # Progress records are compact one-line JSON; the final summary is a
+    # pretty-printed object. Locate its opening brace rather than assuming a
+    # fixed number of output lines.
+    final_start = max(
+        index for index, line in enumerate(output)
+        if line.strip() == "{"
+    )
+    final = json.loads("\n".join(output[final_start:]))
 
     assert calls == [2, 2]
     assert final == {
