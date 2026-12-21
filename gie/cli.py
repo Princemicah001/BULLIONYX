@@ -73,7 +73,7 @@ def _import_candidate_csv(path: Path) -> list[Candidate]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="gie", description="Gold Intelligence Engine — Stage 1 research and RAG foundation")
+    parser = argparse.ArgumentParser(prog="gie", description="Gold Intelligence Engine — research RAG and market intelligence")
     parser.add_argument("--log-level", default="INFO")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -119,7 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("folder", type=Path)
     p.add_argument("--no-recursive", action="store_true")
 
-    p = sub.add_parser("index", help="Chunk and embed approved, rights-cleared extracted documents into pgvector")
+    p = sub.add_parser("index", help="Chunk and embed all usable non-duplicate corpus text and abstracts into pgvector")
     p.add_argument("--limit", type=int, default=100)
 
     p = sub.add_parser("export-review", help="Export scorecard CSV for human review")
@@ -134,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("stats", help="Show database corpus statistics")
 
-    p = sub.add_parser("ask", help="Ask the approved, rights-cleared indexed research corpus")
+    p = sub.add_parser("ask", help="Ask the indexed research corpus")
     p.add_argument("question")
     p.add_argument("--top-k", type=int, default=8)
 
@@ -195,8 +195,8 @@ def main() -> None:
                 "Open-access status is not treated as a reuse licence."
             ),
             "next_step": (
-                "Review the acquisition report and export-review CSV. Do not index until "
-                "both human_decision=accept and rights_review is approved."
+                "Index all non-duplicate records with at least 150 characters of extracted "
+                "text or abstract. Source and review fields remain attached as provenance."
             ),
         }
         json_dump(args.report_out, acquisition_report)
