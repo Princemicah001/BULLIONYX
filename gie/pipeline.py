@@ -81,7 +81,8 @@ def export_review_csv(path: Path, limit: int = 10000) -> int:
               "source_name", "source_domain", "extraction_type", "extraction_complete",
               "ocr_page_count", "ocr_pages", "ocr_error", "duplicate_of",
               "curation_decision", "curation_method", "curation_notes", "curation_decided_at",
-              "rights_evidence_url", "rights_evidence_license_url", "rights_reviewed_by"]
+              "rights_evidence_url", "rights_evidence_license_url", "rights_reviewed_by",
+              "rights_evidence_candidate_url", "rights_evidence_license_candidate_url"]
     with path.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
@@ -110,6 +111,8 @@ def export_review_csv(path: Path, limit: int = 10000) -> int:
                 "rights_evidence_url": (row["metadata"] or {}).get("rights_evidence_url"),
                 "rights_evidence_license_url": (row["metadata"] or {}).get("rights_evidence_license_url"),
                 "rights_reviewed_by": (row["metadata"] or {}).get("rights_reviewed_by"),
+                "rights_evidence_candidate_url": (row["metadata"] or {}).get("rights_evidence_candidate_url"),
+                "rights_evidence_license_candidate_url": (row["metadata"] or {}).get("rights_evidence_license_candidate_url"),
                 "publisher": (row["metadata"] or {}).get("publisher"),
                 "source_name": (row["metadata"] or {}).get("source_name"),
                 "source_domain": (row["metadata"] or {}).get("source_domain"),
