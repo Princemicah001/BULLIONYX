@@ -17,6 +17,7 @@ from typing import Any
 
 from gie.config import get_settings
 from gie.db import stats
+from gie.embeddings import embeddings_configured
 from gie.rag import answer as rag_answer
 
 try:
@@ -109,9 +110,19 @@ class Handler(BaseHTTPRequestHandler):
                 "model": settings.llm_model if llm_configured else None,
                 "retrieval": "postgresql_gin_full_text_with_doi_scoping",
                 "answer_modes": [
+                    "conversation",
                     "deterministic_structured_extraction",
                     "groq_evidence_synthesis" if llm_configured else "retrieval_only_evidence",
                 ],
+                "retrieval_modes": [
+                    "doi_scoped_passage_ranking",
+                    "vector_lexical_hybrid" if embeddings_configured() else "lexical_only_until_vectorized",
+                ],
+                "embedding_configured": embeddings_configured(),
+                "embedding_model": settings.embedding_model if embeddings_configured() else None,
+                "embedding_dimensions": settings.embedding_dimension,
+                "vectorized_chunks": corpus.get("vectorized_chunks", 0),
+                "chunks_missing_embeddings": corpus.get("chunks_missing_embeddings", 0),
                 "rag_ready_documents": corpus.get("rag_ready_documents", 0),
                 "indexed_chunks": corpus.get("chunks", 0),
                 "documents_waiting_for_index": corpus.get("documents_waiting_for_index", 0),
