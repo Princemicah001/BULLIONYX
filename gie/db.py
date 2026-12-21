@@ -598,22 +598,20 @@ def search_chunks_lexical(
     top_k: int = 8,
     filters: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fast corpus retrieval using PostgreSQL's GIN-indexed full-text search.
+    """Selective two-pass retrieval using the existing GIN full-text index.
 
-    A strict web-search query rewards passages containing the complete intent;
-    a bounded gold-market vocabulary OR query recovers relevant paraphrases.
-    This path does not load an embedding model or call an embedding API.
+    First pass requires the user's core terms. Only when it returns too few
+    candidates do we run an AND of a few gold-market synonym groups. Avoiding
+    a single broad OR query prevents ranking most of the corpus on every ask.
     """
-    from .search import broad_tsquery
+    from .search import grouped_tsquery
 
     if not query or not query.strip():
         return []
-    broad_query = broad_tsquery(query)
-    if not broad_query:
-        return []
 
     top_k = max(1, min(int(top_k), 50))
-    candidate_limit = min(max(top_k * 20, 160), 500)
+    candidate_limit = min(max(top_k * 12, 96), 240)
+    fallback_query = grouped_tsquery(query, max_groups=4)
     filter_sql, filter_params = _search_filters(filters)
 
     select_fields = """c.id, c.document_id, c.chunk_index, c.heading, c.content,
@@ -629,68 +627,117 @@ def search_chunks_lexical(
         COALESCE(d.metadata->>'source_domain',
           split_part(split_part(d.canonical_url, '/', 3), ':', 1)) AS source_domain"""
 
+    strict_rows: list[dict[str, Any]] = []
+    fallback_rows: list[dict[str, Any]] = []
+
     with connect() as conn:
         conn.execute("SET LOCAL statement_timeout = '8000ms'")
-        rows = conn.execute(
-            f"""WITH q AS (
-                  SELECT websearch_to_tsquery('english', %s) AS strict_q,
-                         to_tsquery('english', %s) AS broad_q
-                ),
-                ranked AS (
-                  SELECT {select_fields},
-                         (ts_rank_cd(to_tsvector('english', c.search_text), q.strict_q, 32) * 3.0
-                          + ts_rank_cd(to_tsvector('english', c.search_text), q.broad_q, 32))
-                          * (0.90 + LEAST(100.0, GREATEST(0.0, COALESCE(d.score_total, 50.0))) / 1000.0)
-                          AS text_score
-                    FROM chunks c
-                    JOIN documents d ON d.id = c.document_id
-                    CROSS JOIN q
-                   WHERE d.status = 'indexed'
-                     AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                     AND (
-                       (numnode(q.strict_q) > 0
-                         AND to_tsvector('english', c.search_text) @@ q.strict_q)
-                       OR
-                       (numnode(q.broad_q) > 0
-                         AND to_tsvector('english', c.search_text) @@ q.broad_q)
-                     )
-                     {filter_sql}
+        # This expression matches idx_chunks_fts. Prefer its GIN bitmap path
+        # for the selective full-text predicate.
+        conn.execute("SET LOCAL enable_seqscan = off")
+
+        strict_rows = list(conn.execute(
+            f"""WITH q AS MATERIALIZED (
+                  SELECT websearch_to_tsquery('english', %s) AS tsq
                 )
-                SELECT * FROM ranked
-                WHERE text_score > 0
-                ORDER BY text_score DESC, score_total DESC NULLS LAST, published_at DESC NULLS LAST
-                LIMIT %s""",
-            [query, broad_query, *filter_params, candidate_limit],
-        ).fetchall()
+                SELECT {select_fields},
+                       ts_rank_cd(to_tsvector('english', c.search_text), q.tsq, 32) AS text_score
+                  FROM chunks c
+                  JOIN documents d ON d.id = c.document_id
+                  CROSS JOIN q
+                 WHERE numnode(q.tsq) > 0
+                   AND d.status = 'indexed'
+                   AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                   AND to_tsvector('english', c.search_text) @@ q.tsq
+                   {filter_sql}
+                 ORDER BY text_score DESC, d.score_total DESC NULLS LAST
+                 LIMIT %s""",
+            [query, *filter_params, candidate_limit],
+        ).fetchall())
 
-    if not rows:
-        return []
+        fallback_threshold = min(candidate_limit, max(top_k * 2, 12))
+        if fallback_query and len(strict_rows) < fallback_threshold:
+            fallback_rows = list(conn.execute(
+                f"""WITH q AS MATERIALIZED (
+                      SELECT to_tsquery('english', %s) AS tsq
+                    )
+                    SELECT {select_fields},
+                           ts_rank_cd(to_tsvector('english', c.search_text), q.tsq, 32) AS text_score
+                      FROM chunks c
+                      JOIN documents d ON d.id = c.document_id
+                      CROSS JOIN q
+                     WHERE numnode(q.tsq) > 0
+                       AND d.status = 'indexed'
+                       AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                       AND to_tsvector('english', c.search_text) @@ q.tsq
+                       {filter_sql}
+                     ORDER BY text_score DESC, d.score_total DESC NULLS LAST
+                     LIMIT %s""",
+                [fallback_query, *filter_params, candidate_limit],
+            ).fetchall())
 
-    maximum = max(float(row.get("text_score") or 0) for row in rows) or 1.0
+    strict_max = max(
+        (float(row.get("text_score") or 0) for row in strict_rows),
+        default=0.0,
+    ) or 1.0
+    fallback_max = max(
+        (float(row.get("text_score") or 0) for row in fallback_rows),
+        default=0.0,
+    ) or 1.0
+    ranked: dict[int, dict[str, Any]] = {}
+
+    for rank, raw in enumerate(strict_rows, start=1):
+        item = dict(raw)
+        item["text_rank"] = rank
+        item["vector_rank"] = None
+        item["vector_score"] = None
+        item["match_mode"] = "strict"
+        item["combined_score"] = round(
+            0.45 + 0.55 * min(1.0, float(item.get("text_score") or 0) / strict_max),
+            6,
+        )
+        ranked[int(item["id"])] = item
+
+    for rank, raw in enumerate(fallback_rows, start=1):
+        key = int(raw["id"])
+        if key in ranked:
+            continue
+        item = dict(raw)
+        item["text_rank"] = rank
+        item["vector_rank"] = None
+        item["vector_score"] = None
+        item["match_mode"] = "synonym_expansion"
+        item["combined_score"] = round(
+            0.20 + 0.25 * min(1.0, float(item.get("text_score") or 0) / fallback_max),
+            6,
+        )
+        ranked[key] = item
+
+    ordered = sorted(
+        ranked.values(),
+        key=lambda item: (
+            item["combined_score"],
+            float(item.get("score_total") or 0),
+            str(item.get("published_at") or ""),
+        ),
+        reverse=True,
+    )
+
     per_document: dict[str, int] = {}
     per_domain: dict[str, int] = {}
     output: list[dict[str, Any]] = []
     max_per_document = int(get_settings().rag_max_per_document)
     max_per_domain = int(get_settings().rag_max_per_domain)
 
-    for rank, raw in enumerate(rows, start=1):
-        item = dict(raw)
+    for item in ordered:
         document_id = str(item["document_id"])
         domain = (item.get("source_domain") or "unknown").lower()
         if per_document.get(document_id, 0) >= max_per_document:
             continue
         if per_domain.get(domain, 0) >= max_per_domain:
             continue
-
         per_document[document_id] = per_document.get(document_id, 0) + 1
         per_domain[domain] = per_domain.get(domain, 0) + 1
-        item["text_rank"] = rank
-        item["vector_rank"] = None
-        item["vector_score"] = None
-        item["combined_score"] = round(
-            0.20 + 0.80 * min(1.0, float(item.get("text_score") or 0) / maximum),
-            6,
-        )
         output.append(item)
         if len(output) >= top_k:
             break
