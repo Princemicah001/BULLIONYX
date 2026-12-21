@@ -237,8 +237,14 @@ def _deterministic_vecm_table_answer(
             continue
         predictors.append((row_label, cells[equation]))
 
-    if not predictors:
-        return None
+    requested_count_match = re.search(r"\b(4|four)\b", query, flags=re.IGNORECASE)
+    if not predictors or (requested_count_match and len(predictors) != 4):
+        return (
+            "**Finding**\n\n"
+            "The retrieved VECM table does not contain a complete, parseable set of the requested "
+            "lagged predictor rows for this equation. No numerical answer is generated. "
+            f"[{source_label}]"
+        )
 
     evidence_text = "\n".join(str(row.get("content") or "") for row in rows)
     critical_match = re.search(
