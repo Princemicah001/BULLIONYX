@@ -182,19 +182,29 @@ def grouped_tsquery(query: str, max_groups: int = 4) -> str:
     if len(selected) < 2:
         return ""
 
-    ordered = [concept for concept in _CONCEPT_PRIORITY if concept in selected]
-    if re.search(
+    methodology_intent = bool(re.search(
         r"\b(method|methodology|methodological|variables?|sample|observations?|"
         r"econometric|statistical tests?|study period|data frequency|data sources?)\b",
         q,
-    ):
-        ordered.append("methodology")
-    elif re.search(
+    ))
+    results_intent = bool(re.search(
         r"\b(table|coefficients?|t[- ]?statistics?|short[- ]run|long[- ]run|"
         r"estimates?|numerical results?|significance|p[- ]values?)\b",
         q,
-    ):
-        ordered.append("results")
+    ))
+
+    if methodology_intent or results_intent:
+        # Reserve one query group for the requested evidence type. Secondary
+        # concepts such as policy/demand must not crowd out this intent anchor.
+        core = [
+            concept for concept in _CONCEPT_PRIORITY
+            if concept in selected and concept not in {"policy", "demand", "risk"}
+        ]
+        if not core:
+            core = [concept for concept in _CONCEPT_PRIORITY if concept in selected]
+        ordered = core[:3] + (["methodology"] if methodology_intent else ["results"])
+    else:
+        ordered = [concept for concept in _CONCEPT_PRIORITY if concept in selected]
 
     ordered = ordered[: max(2, min(int(max_groups), 4))]
     groups: list[str] = []
