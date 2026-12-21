@@ -512,6 +512,21 @@ def _route_request(
     settings: Any,
 ) -> tuple[dict[str, str], Any | None, float, str | None]:
     """Ask Groq whether to chat directly or retrieve evidence, returning a reusable client."""
+    # Deterministic social turns must not wait for Groq or touch the corpus.
+    # This path deliberately runs before importing the OpenAI client.
+    direct_reply = _obvious_conversation_reply(query)
+    if direct_reply is not None:
+        return (
+            {
+                "route": "conversation",
+                "search_query": "",
+                "answer": direct_reply,
+            },
+            None,
+            0.0,
+            None,
+        )
+
     started = time.perf_counter()
     api_key = str(getattr(settings, "llm_api_key", "") or "")
     model = str(getattr(settings, "llm_model", "") or "")
