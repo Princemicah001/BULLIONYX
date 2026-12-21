@@ -34,6 +34,7 @@ def test_short_followup_only_expands_when_a_prior_user_turn_exists(monkeypatch):
         return []
 
     monkeypatch.setattr(db, "search_chunks_lexical", lexical)
+    monkeypatch.setattr(embeddings, "embeddings_configured", lambda: False)
 
     retrieve(
         "What about 2020?",
@@ -61,6 +62,7 @@ def test_retrieve_routes_explicit_doi_to_document_scoped_search(monkeypatch):
 
     monkeypatch.setattr(db, "search_chunks_for_doi", by_doi)
     monkeypatch.setattr(db, "search_chunks_lexical", forbidden)
+    monkeypatch.setattr(embeddings, "embeddings_configured", lambda: False)
 
     query = "According to DOI 10.47191/jefms/v8-i5-72, extract Table 4."
     rows = retrieve(query, top_k=6)
@@ -82,6 +84,7 @@ def test_retrieve_resolves_paper_doi_from_user_history(monkeypatch):
 
     monkeypatch.setattr(db, "search_chunks_for_doi", by_doi)
     monkeypatch.setattr(db, "search_chunks_lexical", forbidden)
+    monkeypatch.setattr(embeddings, "embeddings_configured", lambda: False)
 
     rows = retrieve(
         "According to the paper, what does Table 4 report?",
