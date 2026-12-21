@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+import re
+
+_STOP_WORDS = {
+    "a", "about", "above", "after", "again", "against", "all", "also", "am",
+    "an", "and", "any", "are", "as", "at", "be", "because", "been", "before",
+    "being", "below", "between", "both", "but", "by", "can", "could", "did",
+    "do", "does", "for", "from", "further", "had", "has", "have", "having",
+    "he", "her", "here", "hers", "herself", "him", "himself", "his", "how",
+    "i", "if", "in", "into", "is", "it", "its", "itself", "just", "me",
+    "more", "most", "my", "myself", "of", "on", "once", "only", "or", "other",
+    "our", "ours", "ourselves", "out", "over", "own", "same", "she", "should",
+    "so", "some", "such", "than", "that", "the", "their", "theirs", "them",
+    "themselves", "then", "there", "these", "they", "this", "those", "through",
+    "to", "too", "under", "until", "up", "very", "was", "we", "were", "what",
+    "when", "where", "which", "while", "who", "why", "will", "with", "would",
+    "you", "your", "yours", "yourself", "yourselves", "explain", "describe",
+    "tell", "show", "find", "compare", "discuss", "influence", "affect",
+    "relationship", "between", "impact",
+}
+
+# Domain vocabulary expands common retail-gold phrasing to the terms used in
+# central-bank, rates, FX and futures research. Expansion is bounded and
+# deterministic; it does not add facts or call another model.
+_EXPANSIONS = {
+    "gold": ("xauusd", "xau", "bullion", "spot gold"),
+    "xauusd": ("gold", "spot gold", "bullion"),
+    "xau": ("gold", "xauusd"),
+    "dollar": ("usd", "dxy", "dollar index", "broad dollar"),
+    "usd": ("dollar", "dxy", "dollar index"),
+    "dxy": ("dollar", "usd", "dollar index"),
+    "yield": ("interest rates", "real yields", "treasury"),
+    "yields": ("interest rates", "real yields", "treasury"),
+    "rate": ("yield", "interest rates", "treasury"),
+    "rates": ("yield", "interest rates", "treasury"),
+    "real": ("real yields", "inflation adjusted", "tips"),
+    "inflation": ("cpi", "pce", "price level", "real yields"),
+    "fed": ("federal reserve", "fomc", "monetary policy"),
+    "fomc": ("federal reserve", "fed", "monetary policy"),
+    "central": ("central bank", "reserve", "monetary authority"),
+    "banks": ("central bank", "reserve demand"),
+    "positioning": ("commitments of traders", "cot", "speculative positions"),
+    "cot": ("commitments of traders", "positioning"),
+    "volatility": ("vix", "realized volatility", "implied volatility"),
+    "risk": ("safe haven", "risk aversion", "geopolitical"),
+    "liquidity": ("money supply", "financial conditions", "funding"),
+}
+
+def broad_search_terms(query: str, limit: int = 28) -> list[str]:
+    """Return safe, bounded English lexemes for a PostgreSQL OR tsquery."""
+    tokens = [token.lower() for token in re.findall(r"[a-zA-Z0-9]{2,}", query)]
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        # PostgreSQL to_tsquery syntax is assembled only from alphanumeric
+        # tokens; punctuation and operator characters are never user-controlled.
+        for token in re.findall(r"[a-zA-Z0-9]{2,}", value.lower()):
+            if token in _STOP_WORDS or token in seen:
+                continue
+            seen.add(token)
+            terms.append(token)
+            if len(terms) >= limit:
+                return
+
+    for token in tokens:
+        add(token)
+        for expanded in _EXPANSIONS.get(token, ()):
+            add(expanded)
+        if len(terms) >= limit:
+            break
+    return terms
+
+
+def broad_tsquery(query: str, limit: int = 28) -> str:
+    """Build a parameter-safe OR tsquery expression from controlled lexemes."""
+    return " | ".join(broad_search_terms(query, limit=limit))
+
+
+def is_contextual_followup(query: str) -> bool:
+    words = re.findall(r"[a-zA-Z0-9]+", query.lower())
+    if len(words) <= 5:
+        return True
+    return bool(re.match(
+        r"^(and|what about|how about|why|then|therefore|in that case|what if|does that|would that|is that)\\b",
+        query.strip().lower(),
+    ))
+
+
+def retrieval_query(query: str, history: list[dict[str, str]] | None = None) -> str:
+    """Carry one prior user question into short follow-ups such as 'what about 2020?'."""
+    if not history or not is_contextual_followup(query):
+        return query
+    previous = next(
+        (
+            str(item.get("content", "")).strip()
+            for item in reversed(history)
+            if item.get("role") == "user" and str(item.get("content", "")).strip()
+        ),
+        "",
+    )
+    if not previous:
+        return query
+    return f"{previous} {query}"
