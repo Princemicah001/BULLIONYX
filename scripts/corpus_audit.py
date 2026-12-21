@@ -72,8 +72,9 @@ def collect_audit() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents
                   WHERE status='indexed') AS indexed_documents,
                 (SELECT COUNT(*) FROM documents
-                  WHERE status='indexed' AND human_decision='accept'
+                  WHERE status='indexed' AND COALESCE(human_decision, curation_decision)='accept'
                     AND metadata->>'rights_review' = ANY(%s)
+                    AND metadata->>'rights_evidence_url' LIKE 'https://%'
                 ) AS retrieval_eligible_documents,
                 (SELECT COUNT(*) FROM documents d
                   WHERE d.status='indexed'
