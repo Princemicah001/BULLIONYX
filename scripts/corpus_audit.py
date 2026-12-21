@@ -134,6 +134,23 @@ def collect_audit() -> dict[str, Any]:
                 GROUP BY 1
                 ORDER BY documents DESC"""
         )
+        rights_evidence = grouped(
+            """SELECT
+                   CASE
+                     WHEN metadata->>'rights_review' IN
+                          ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
+                       AND metadata->>'rights_evidence_url' LIKE 'https://%'
+                       THEN 'cleared_with_evidence'
+                     WHEN metadata->>'rights_review' IN
+                          ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
+                       THEN 'cleared_flag_missing_evidence'
+                     ELSE 'not_cleared'
+                   END AS evidence_state,
+                   COUNT(*) AS documents
+                 FROM documents
+                GROUP BY 1
+                ORDER BY documents DESC"""
+        )
         extraction_methods = grouped(
             """SELECT COALESCE(
                        metadata #>> '{extraction,method}',
@@ -176,12 +193,15 @@ def collect_audit() -> dict[str, Any]:
         "content_type_distribution": content_types,
         "score_band_distribution": score_bands,
         "rights_review_distribution": rights_states,
+        "rights_evidence_distribution": rights_evidence,
         "extraction_method_distribution": extraction_methods,
         "top_source_domains": source_domains,
         "retrieval_policy": {
             "eligible_documents_require": [
                 "status=indexed",
-                "human_decision=accept",
+                "COALESCE(human_decision, curation_decision)=accept",
+                "rights_review in the configured retrieval allowlist",
+                "rights_evidence_url is a public HTTPS URL",
                 "rights_review in the configured retrieval allowlist",
             ],
             "rights_review_caveat": (
