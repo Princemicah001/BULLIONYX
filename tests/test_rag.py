@@ -90,3 +90,28 @@ def test_no_llm_response_displays_only_the_bounded_retrieved_context():
     assert "not a synthesized conclusion" in answer
     assert context in answer
     assert "Second paper" not in answer
+
+
+
+def test_metadata_only_catalogue_record_is_labelled_as_discovery_lead():
+    row = {
+        "document_id": "doc-metadata",
+        "title": "Gold demand and reserve allocation",
+        "canonical_url": "https://doi.org/10.1000/metadata",
+        "original_url": "https://doi.org/10.1000/metadata",
+        "doi": "10.1000/metadata",
+        "author": "A Author",
+        "published_at": "2022-01-01",
+        "source_name": "Example Journal",
+        "source_domain": "example.org",
+        "document_type": "article",
+        "content_type": "metadata_only",
+        "evidence_scope": "metadata_only",
+        "heading": None,
+        "chunk_index": 0,
+        "content": "Title: Gold demand and reserve allocation\\nAuthor: A Author\\nDOI: 10.1000/metadata",
+    }
+    sources, context = _prepare_evidence([row], 10000)
+    assert sources[0]["evidence_scope"] == "metadata_only"
+    assert "METADATA ONLY" in context
+    assert "BIBLIOGRAPHIC LEAD, NOT FINDINGS" in context
