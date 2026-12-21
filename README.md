@@ -148,17 +148,39 @@ It moves identified legacy quality decisions into `curation_decision`, clears mi
 
 The audit counts every indexed document with chunks as technically searchable. Benchmark evidence coverage counts only full-text and abstract chunks; metadata-only catalogue records remain searchable as discovery leads but do not count as research evidence. Human and rights-review fields remain attached as provenance.
 
-## Live corpus dashboard
+## Local research chat
 
-Run the dashboard in a separate terminal while acquisition, extraction or chunk indexing continues:
+The only local web interface is the BULLIONYX research chat. It does not run a progress dashboard, poll corpus statistics, or start ingestion/indexing jobs.
+
+Start it from the project root:
 
 ```bash
 cd ~/Downloads/gold-intelligence-stage1
 source .venv/bin/activate
-python scripts/dashboard.py
+python scripts/chat_server.py
 ```
 
-Open http://127.0.0.1:8050. Use **Research chat** or open http://127.0.0.1:8050/chat for the ChatGPT-style gold research assistant. The chat streams Groq output, stores conversation history in the browser, and attaches retrieved source references. The default GPT-OSS 20B model uses low reasoning effort and a bounded evidence context for lower first-token latency. The dashboard polls PostgreSQL every three seconds using separate **read-only transactions**. It does not start, pause, resume or modify any BULLIONYX job. Indexing ETA is estimated from the observed indexed-document throughput; it begins calculating after progress is observed and is not a guaranteed completion time.
+Open http://127.0.0.1:8050.
+
+Each question follows this path:
+
+1. PostgreSQL retrieves relevant indexed passages using the GIN full-text index.
+2. The RAG layer attaches source metadata, labels the evidence and bounds the context.
+3. Groq interprets the retrieved evidence and streams a cited research response.
+4. The chat displays the response, sources and retrieval / generation timings.
+
+Configure Groq in the project `.env` file. Use your own API key from the Groq Console; do not commit it or paste it into chat:
+
+```dotenv
+LLM_PROVIDER=groq
+LLM_API_KEY=your_groq_api_key
+LLM_BASE_URL=https://api.groq.com/openai/v1
+LLM_MODEL=openai/gpt-oss-20b
+```
+
+Restart the chat server after changing `.env`. The `/api/health` endpoint confirms whether the key is loaded without revealing it.
+
+The sub-10 ms target is not realistic for a complete request that includes PostgreSQL I/O and a remote Groq inference call. Retrieval and generation are measured separately. The local index is designed to avoid downloading or running an embedding model; exact full-text matches are preferred, and synonym fallback is bounded so broad searches do not stall the chat.
 
 ## Stage 2 — Live market intelligence
 
