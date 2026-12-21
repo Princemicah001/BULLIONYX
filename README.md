@@ -122,7 +122,7 @@ python -m gie.benchmark_doi_recovery --acquire
 
 OpenAlex is checked first and Crossref is the metadata fallback. A PDF is selected only when an explicit CC BY, CC BY-SA or CC0 licence is recorded for the public repository copy. Other papers are retained as metadata-only candidates; publisher restrictions, robots.txt and normal crawler limits remain in force. Acquired documents remain pending rights review until a reviewer checks the source and records evidence.
 
-### Separate legacy automated-c​​uration decisions
+### Separate legacy automated-curation decisions
 
 Older versions of `scripts/auto_curates.py` wrote automated quality decisions into `human_decision` and copied the quality result into `rights_review`. Preview the one-time remediation:
 
