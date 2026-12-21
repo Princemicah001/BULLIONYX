@@ -108,7 +108,7 @@ def vectorize_chunks(batch_size: int = 64, limit: int | None = None) -> dict[str
             current_batch = min(current_batch, max(0, int(limit) - totals["chunks_vectorized"]))
         if current_batch <= 0:
             break
-        rows = chunks_for_embedding(settings.embedding_model, current_batch)
+        rows = chunks_for_embedding(settings.embedding_model, settings.embedding_dimension, current_batch)
         if not rows:
             break
         vectors = embed_texts([row["search_text"] for row in rows])
@@ -123,7 +123,7 @@ def vectorize_chunks(batch_size: int = 64, limit: int | None = None) -> dict[str
         totals["batches"] += 1
         log.info("Vectorized batch %s: %s chunks", totals["batches"], written)
 
-    remaining = chunks_for_embedding(settings.embedding_model, 1)
+    remaining = chunks_for_embedding(settings.embedding_model, settings.embedding_dimension, 1)
     totals["remaining"] = 1 if remaining else 0
     return totals
 
