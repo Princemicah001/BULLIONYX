@@ -615,7 +615,7 @@ def answer(
             "route": "research",
             "search_query": search_query,
             "router_error": route_error,
-            "retrieval_mode": "vector_hybrid" if getattr(settings, "embedding_api_key", "") else "lexical_only",
+            "retrieval_mode": "vector_hybrid_with_lexical_fallback" if getattr(settings, "embedding_api_key", "") else "lexical_only",
             "evidence_strength": "insufficient",
             "limitations": ["No eligible passages met the retrieval threshold."],
             "performance": {"router_ms": router_ms, "retrieval_ms": retrieval_ms, "generation_ms": None, "first_token_ms": None},
