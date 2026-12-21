@@ -158,7 +158,7 @@ source .venv/bin/activate
 python scripts/dashboard.py
 ```
 
-Open http://127.0.0.1:8050. Use **Research chat** or open http://127.0.0.1:8050/chat for the ChatGPT-style gold research assistant. The chat streams Groq output, stores conversation history in the browser, and attaches retrieved source references. The dashboard polls PostgreSQL every three seconds using separate **read-only transactions**. It does not start, pause, resume or modify any BULLIONYX job. Indexing ETA is estimated from the observed indexed-document throughput; it begins calculating after progress is observed and is not a guaranteed completion time.
+Open http://127.0.0.1:8050. Use **Research chat** or open http://127.0.0.1:8050/chat for the ChatGPT-style gold research assistant. The chat streams Groq output, stores conversation history in the browser, and attaches retrieved source references. The default GPT-OSS 20B model uses low reasoning effort and a bounded evidence context for lower first-token latency. The dashboard polls PostgreSQL every three seconds using separate **read-only transactions**. It does not start, pause, resume or modify any BULLIONYX job. Indexing ETA is estimated from the observed indexed-document throughput; it begins calculating after progress is observed and is not a guaranteed completion time.
 
 ## Stage 2 — Live market intelligence
 
@@ -240,7 +240,7 @@ The setup script copies `.env.example` to `.env`. Review it before running:
 - `OPENALEX_CONTENT_API_ENABLED=false`: explicit opt-in for OpenAlex's cached `content_urls.pdf` endpoint. Keep false to use the licensed repository PDF URL instead. Set true only after checking your usage budget. When enabled, the key is added only to the download request and is not stored in candidate URLs or document metadata. OpenAlex currently meters content-API PDF downloads at USD 0.01 per file; its published free API allowance is USD 1/day. A 3,000-file content-API run would represent approximately USD 30 in usage before free allowance and other API calls.
 - `OPENALEX_MAILTO`: contact address for the OpenAlex polite pool.
 - `CROSSREF_MAILTO`: optional polite-pool contact email.
-- `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: Groq-compatible cloud inference settings. Groq generates answers; PostgreSQL full-text search retrieves evidence.
+- `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: Groq-compatible cloud inference settings (recommended: `openai/gpt-oss-20b`). Recommended responsive default: `openai/gpt-oss-20b`. Groq generates answers; PostgreSQL full-text search retrieves evidence.
 - `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`: optional LLM provider settings. Obtain a currently supported model ID from the provider's own console/docs; no model ID is hard-coded.
 
 Do not commit `.env` or share API keys. `.env` is ignored by git.
