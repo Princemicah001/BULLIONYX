@@ -456,7 +456,11 @@ def search_chunks(
     top_k = max(1, min(int(top_k), 50))
     candidate_limit = min(max(top_k * 8, 40), 240)
     filter_sql, filter_params = _search_filters(filters)
-    # All indexed, non-duplicate passages are searchable. Review/rights
+    embedding_settings = get_settings()
+    embedding_model = str(embedding_settings.embedding_model)
+    embedding_dimensions = str(embedding_settings.embedding_dimension)
+    # All indexed, non-duplicate passages are lexically searchable. Dense
+    # ranking is restricted to vectors created by the exact configured model.
     # fields remain provenance metadata, not technical access controls.
     eligible = """d.status='indexed'
         AND COALESCE(d.content_type, '') <> 'duplicate_reference'"""
@@ -477,9 +481,13 @@ def search_chunks(
         vector_rows = conn.execute(
             f"""SELECT {select_fields}, (1 - (c.embedding <=> %s)) AS vector_score
                 FROM chunks c JOIN documents d ON d.id=c.document_id
-                WHERE {eligible} AND c.embedding IS NOT NULL {filter_sql}
+                WHERE {eligible}
+                  AND c.embedding IS NOT NULL
+                  AND c.metadata->>'embedding_model' = %s
+                  AND c.metadata->>'embedding_dimensions' = %s
+                  {filter_sql}
                 ORDER BY c.embedding <=> %s LIMIT %s""",
-            [Vector(embedding), *filter_params, Vector(embedding), candidate_limit],
+            [Vector(embedding), embedding_model, embedding_dimensions, *filter_params, Vector(embedding), candidate_limit],
         ).fetchall()
         lexical_rows = conn.execute(
             f"""SELECT {select_fields},
@@ -524,6 +532,9 @@ def search_chunks(
 
 
 def stats() -> dict[str, Any]:
+    settings = get_settings()
+    embedding_model = str(settings.embedding_model)
+    embedding_dimensions = str(settings.embedding_dimension)
     with connect() as conn:
         row = conn.execute(
             """SELECT
@@ -536,7 +547,14 @@ def stats() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents WHERE status IN ('downloaded','extracted','scored','indexed')) AS processed,
                 (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
                 (SELECT COUNT(*) FROM chunks) AS chunks,
-                (SELECT COUNT(*) FROM chunks WHERE embedding IS NOT NULL) AS vectorized_chunks,
+                (SELECT COUNT(*) FROM chunks
+                    WHERE embedding IS NOT NULL
+                      AND metadata->>'embedding_model' = %s
+                      AND metadata->>'embedding_dimensions' = %s) AS vectorized_chunks,
+                (SELECT COUNT(*) FROM chunks
+                    WHERE embedding IS NULL
+                       OR COALESCE(metadata->>'embedding_model', '') <> %s
+                       OR COALESCE(metadata->>'embedding_dimensions', '') <> %s) AS chunks_needing_embeddings,
                 (SELECT COUNT(*) FROM chunks WHERE embedding IS NULL) AS chunks_missing_embeddings,
                 (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_review,
                 (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_human_review,
@@ -575,7 +593,8 @@ def stats() -> dict[str, Any]:
                  ) AS documents_waiting_for_index,
                  (SELECT COUNT(*) FROM documents d WHERE d.status='indexed'
                     AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
-                 ) AS rag_ready_documents"""
+                 ) AS rag_ready_documents""",
+            (embedding_model, embedding_dimensions, embedding_model, embedding_dimensions),
         ).fetchone()
         return dict(row)
 
@@ -687,8 +706,22 @@ def search_chunks_for_doi(
         COALESCE(d.metadata->>'source_domain',
           split_part(split_part(d.canonical_url, '/', 3), ':', 1)) AS source_domain"""
 
-    vector_select = ", (1 - (c.embedding <=> %s)) AS vector_score" if query_embedding is not None else ", NULL::double precision AS vector_score"
-    vector_params = [Vector(query_embedding)] if query_embedding is not None else []
+    if query_embedding is not None:
+        vector_settings = get_settings()
+        vector_select = (
+            ", CASE WHEN c.embedding IS NOT NULL "
+            "AND c.metadata->>'embedding_model' = %s "
+            "AND c.metadata->>'embedding_dimensions' = %s "
+            "THEN (1 - (c.embedding <=> %s)) ELSE NULL END AS vector_score"
+        )
+        vector_params = [
+            str(vector_settings.embedding_model),
+            str(vector_settings.embedding_dimension),
+            Vector(query_embedding),
+        ]
+    else:
+        vector_select = ", NULL::double precision AS vector_score"
+        vector_params = []
 
     with connect() as conn:
         document = conn.execute(
