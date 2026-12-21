@@ -438,6 +438,7 @@ def stats() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents WHERE status IN ('downloaded','extracted','scored','indexed')) AS processed,
                 (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
                 (SELECT COUNT(*) FROM chunks) AS chunks,
+                (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_review,
                 (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_human_review,
                 (SELECT COUNT(*) FROM documents WHERE curation_decision IS NOT NULL) AS quality_triaged,
                 (SELECT COUNT(*) FROM documents WHERE curation_decision='accept') AS auto_quality_accepted,
