@@ -15,10 +15,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from pgvector import Vector
-
 from gie.db import connect
-from gie.embeddings import embed_texts
 from gie.chunking import semantic_chunks
 
 
@@ -103,33 +100,21 @@ def flush_buffer(
     inputs_buffer: list[str],
     counters: dict[str, int],
 ) -> None:
-    """Embed one shared batch, then persist all its documents in one transaction."""
+    """Persist prepared passages transactionally; PostgreSQL FTS handles retrieval."""
     if not buffer:
         return
 
-    vectors = embed_texts(inputs_buffer)
-    if len(vectors) != len(inputs_buffer):
-        raise RuntimeError(
-            f"Embedding count mismatch: expected {len(inputs_buffer)}, received {len(vectors)}"
-        )
-
-    offset = 0
     for doc_id, records in buffer:
-        doc_vectors = vectors[offset:offset + len(records)]
-        if len(doc_vectors) != len(records):
-            raise RuntimeError(f"Embedding/document chunk mismatch for document {doc_id}")
-        offset += len(records)
-
         cur.execute("DELETE FROM chunks WHERE document_id=%s", (doc_id,))
-        for record, vector in zip(records, doc_vectors, strict=True):
+        for record in records:
             cur.execute(
                 """INSERT INTO chunks(document_id, chunk_index, heading, content,
                                        search_text, approx_tokens, embedding, metadata)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
+                   VALUES (%s,%s,%s,%s,%s,%s,NULL,%s::jsonb)""",
                 (
                     doc_id, record["index"], record["heading"], record["content"],
                     record["search_text"], record["approx_tokens"],
-                    Vector(vector), json.dumps(record["metadata"]),
+                    json.dumps(record["metadata"]),
                 ),
             )
         cur.execute(
@@ -143,18 +128,18 @@ def flush_buffer(
 
     conn.commit()
     print(
-        f"  flushed: {counters['docs']} docs / {counters['chunks']} chunks",
+        f"  committed: {counters['docs']} docs / {counters['chunks']} searchable chunks",
         flush=True,
     )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Parallel chunking with serial batched embeddings and database writes"
+        description="Parallel chunking with PostgreSQL full-text indexing"
     )
     parser.add_argument(
-        "--embed-batch", type=int, default=200,
-        help="chunk texts per embedding call (default: 200)",
+        "--chunk-batch", "--embed-batch", dest="chunk_batch", type=int, default=200,
+        help="chunk records per database commit batch (default: 200; --embed-batch remains an alias)",
     )
     parser.add_argument("--limit", type=int, default=None, help="maximum documents to index")
     parser.add_argument(
@@ -163,8 +148,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    if args.embed_batch < 1:
-        parser.error("--embed-batch must be at least 1")
+    if args.chunk_batch < 1:
+        parser.error("--chunk-batch must be at least 1")
     if args.workers < 1:
         parser.error("--workers must be at least 1")
     workers = min(20, args.workers)
@@ -175,7 +160,8 @@ def main() -> int:
         docs = eligible_docs(conn, limit=args.limit)
         print(f"Usable documents ready to index: {len(docs)}")
         print(f"Chunk preparation workers: {workers}")
-        print("Embedding workers: 1 (batched); database writers: 1")
+        print(f"Database commit batch: {args.chunk_batch} chunks")
+        print("Embeddings: disabled; PostgreSQL GIN full-text retrieval: enabled")
         if not docs:
             print("Nothing to index.")
             return 0
@@ -204,7 +190,7 @@ def main() -> int:
                         inputs_buffer.extend(inputs)
                         inputs_len += len(inputs)
 
-                        if inputs_len >= args.embed_batch:
+                        if inputs_len >= args.chunk_batch:
                             flush_buffer(conn, cur, buffer, inputs_buffer, counters)
                             buffer = []
                             inputs_buffer = []
