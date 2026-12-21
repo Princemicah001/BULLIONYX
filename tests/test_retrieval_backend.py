@@ -17,6 +17,7 @@ def test_rag_retrieval_uses_postgres_full_text_without_query_embeddings(monkeypa
     monkeypatch.setattr(db, "search_chunks_lexical", lexical)
     monkeypatch.setattr(db, "search_chunks", forbidden)
     monkeypatch.setattr(embeddings, "embed_query", forbidden)
+    monkeypatch.setattr(embeddings, "embeddings_configured", lambda: False)
 
     rows = retrieve("How do real yields affect gold?", top_k=6)
 
