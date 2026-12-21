@@ -162,11 +162,11 @@ def main() -> int:
     report = collect_diagnostic(args.dataset)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(
-        json.dumps(report, indent=2, ensure_ascii=False, default=str) + "\\n",
+        json.dumps(report, indent=2, ensure_ascii=False, default=str) + "\n",
         encoding="utf-8",
     )
     print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
-    print(f"\\nSaved read-only DOI audit to {args.out}")
+    print(f"\nSaved read-only DOI audit to {args.out}")
     return 0
 
 
