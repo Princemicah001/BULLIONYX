@@ -244,11 +244,15 @@ async def _fetch_one(
     doi: str,
     semaphore: asyncio.Semaphore,
     mailto: str = "",
+    api_key: str = "",
+    crossref_mailto: str = "",
 ) -> tuple[str, Candidate | None, str]:
     async with semaphore:
         params = {"filter": f"doi:https://doi.org/{doi}", "per-page": "1"}
         if mailto:
             params["mailto"] = mailto
+        if api_key:
+            params["api_key"] = api_key
         try:
             response = await client.get("https://api.openalex.org/works", params=params)
             if response.status_code == 200:
@@ -260,7 +264,11 @@ async def _fetch_one(
             log.warning("OpenAlex lookup failed for %s: %s", doi, exc)
 
         try:
-            response = await client.get(f"https://api.crossref.org/works/{doi}")
+            crossref_params = {"mailto": crossref_mailto} if crossref_mailto else None
+            response = await client.get(
+                f"https://api.crossref.org/works/{doi}",
+                params=crossref_params,
+            )
             if response.status_code == 200:
                 message = response.json().get("message") or {}
                 if normalize_doi(message.get("DOI")) == doi:
@@ -282,7 +290,14 @@ async def discover_candidates(dois: list[str]) -> tuple[list[Candidate], dict[st
     ) as client:
         semaphore = asyncio.Semaphore(3)
         results = await asyncio.gather(*(
-            _fetch_one(client, doi, semaphore, settings.openalex_mailto)
+            _fetch_one(
+                client,
+                doi,
+                semaphore,
+                settings.openalex_mailto,
+                settings.openalex_api_key,
+                settings.crossref_mailto,
+            )
             for doi in dois
         ))
 
