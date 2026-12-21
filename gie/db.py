@@ -637,43 +637,41 @@ def search_chunks_lexical(
         conn.execute("SET LOCAL enable_seqscan = off")
 
         strict_rows = list(conn.execute(
-            f"""WITH q AS MATERIALIZED (
-                  SELECT websearch_to_tsquery('english', %s) AS tsq
-                )
-                SELECT {select_fields},
-                       ts_rank_cd(to_tsvector('english', c.search_text), q.tsq, 32) AS text_score
+            f"""SELECT {select_fields},
+                       ts_rank_cd(
+                         to_tsvector('english', c.search_text),
+                         websearch_to_tsquery('english', %s), 32
+                       ) AS text_score
                   FROM chunks c
                   JOIN documents d ON d.id = c.document_id
-                  CROSS JOIN q
-                 WHERE numnode(q.tsq) > 0
-                   AND d.status = 'indexed'
+                 WHERE d.status = 'indexed'
                    AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                   AND to_tsvector('english', c.search_text) @@ q.tsq
+                   AND to_tsvector('english', c.search_text)
+                       @@ websearch_to_tsquery('english', %s)
                    {filter_sql}
                  ORDER BY text_score DESC, d.score_total DESC NULLS LAST
                  LIMIT %s""",
-            [query, *filter_params, candidate_limit],
+            [query, query, *filter_params, candidate_limit],
         ).fetchall())
 
         fallback_threshold = min(candidate_limit, max(top_k * 2, 12))
         if fallback_query and len(strict_rows) < fallback_threshold:
             fallback_rows = list(conn.execute(
-                f"""WITH q AS MATERIALIZED (
-                      SELECT to_tsquery('english', %s) AS tsq
-                    )
-                    SELECT {select_fields},
-                           ts_rank_cd(to_tsvector('english', c.search_text), q.tsq, 32) AS text_score
+                f"""SELECT {select_fields},
+                           ts_rank_cd(
+                             to_tsvector('english', c.search_text),
+                             to_tsquery('english', %s), 32
+                           ) AS text_score
                       FROM chunks c
                       JOIN documents d ON d.id = c.document_id
-                      CROSS JOIN q
-                     WHERE numnode(q.tsq) > 0
-                       AND d.status = 'indexed'
+                     WHERE d.status = 'indexed'
                        AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                       AND to_tsvector('english', c.search_text) @@ q.tsq
+                       AND to_tsvector('english', c.search_text)
+                           @@ to_tsquery('english', %s)
                        {filter_sql}
                      ORDER BY text_score DESC, d.score_total DESC NULLS LAST
                      LIMIT %s""",
-                [fallback_query, *filter_params, candidate_limit],
+                [fallback_query, fallback_query, *filter_params, candidate_limit],
             ).fetchall())
 
     strict_max = max(
