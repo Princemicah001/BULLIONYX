@@ -22,7 +22,7 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - Every non-duplicate titled local record can be indexed. Full extracted text is preferred, an abstract is the next fallback, and records without either are represented by bibliographic metadata. Metadata-only results are labelled as discovery leads, not research findings. Retrieval uses all indexed chunks; source, quality and rights-review fields remain attached as provenance rather than serving as technical access gates.
 - Heading-aware, sentence-preserving chunking with overlap.
 - Fast PostgreSQL GIN-indexed full-text retrieval with deterministic gold-market query expansion; Groq handles cloud answer generation. No local embedding model or model download is required.
-- PostgreSQL + pgvector hybrid vector/keyword search.
+- PostgreSQL GIN-indexed full-text search with deterministic XAU/USD terminology expansion. Historical pgvector embeddings are retained but are not used by the active RAG route.
 - Optional Groq-compatible LLM synthesis; retrieval and ingestion work without an API key.
 - FastAPI endpoints for stats, documents, search and RAG Q&A.
 - Local PDF folder ingestion for PDFs supplied by the user.
@@ -205,7 +205,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 
 If the setup script reports that Python is missing, install Python 3.11+ and enable **Add Python to PATH**.
 
-Start the vector database:
+Start PostgreSQL (the pgvector extension remains installed for legacy vectors):
 
 ```powershell
 docker compose up -d
