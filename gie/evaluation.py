@@ -23,7 +23,7 @@ def normalize_doi(value: str | None) -> str:
 
 
 def _indexed_corpus_dois() -> set[str]:
-    """Return DOI labels with indexed chunks available to production retrieval."""
+    """Return DOI labels with full-text or abstract chunks available to retrieval."""
     with connect() as conn:
         rows = conn.execute(
             """SELECT DISTINCT d.doi
