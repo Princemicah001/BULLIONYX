@@ -237,7 +237,11 @@ def _deterministic_vecm_table_answer(
             continue
         predictors.append((row_label, cells[equation]))
 
-    requested_count_match = re.search(r"\b(4|four)\b", query, flags=re.IGNORECASE)
+    requested_count_match = re.search(
+        r"\b(?:4|four)\s+(?:(?:macro(?:economic)?|lagged)\s+){0,2}predictors?\b",
+        query,
+        flags=re.IGNORECASE,
+    )
     if not predictors or (requested_count_match and len(predictors) != 4):
         return (
             "**Finding**\n\n"
