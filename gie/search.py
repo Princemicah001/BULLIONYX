@@ -124,8 +124,6 @@ def retrieval_query(query: str, history: list[dict[str, str]] | None = None) -> 
 
 _CONCEPTS = {
     "gold": ("gold", "xauusd", "xau", "bullion"),
-    # Currency vocabulary covers major FX terms and emerging-market datasets.
-    # "kurs" is commonly used for exchange rate in Indonesian research.
     "currency": (
         "dollar", "usd", "dxy", "rupiah", "idr", "indonesian", "indonesia",
         "exchange", "currency", "forex", "fx", "kurs",
@@ -139,7 +137,7 @@ _CONCEPTS = {
     ),
     "policy": (
         "fed", "federal", "reserve", "fomc", "monetary", "tightening", "easing",
-        "hawkish", "dovish", "hike", "hikes", "cut", "cuts", "bi", "bank",
+        "hawkish", "dovish", "hike", "hikes", "cut", "cuts", "bi",
     ),
     "positioning": ("cftc", "cot", "speculative", "position", "positioning", "futures", "comex"),
     "demand": ("demand", "purchases", "holdings", "reserves", "etf", "etfs", "flows"),
@@ -150,31 +148,53 @@ _TOKEN_TO_CONCEPT = {
     for concept, aliases in _CONCEPTS.items()
     for token in aliases
 }
+_CONCEPT_PRIORITY = (
+    "gold", "positioning", "currency", "inflation", "rates", "policy", "demand", "risk"
+)
 
 
-def grouped_tsquery(query: str, max_groups: int = 4) -> str:
-    """Build an AND of small synonym groups to avoid expensive corpus-wide OR searches."""
-    tokens = [
+def grouped_tsquery(query: str, max_groups: int = 3) -> str:
+    """Build a compact, high-selectivity fallback query from concept anchors.
+
+    Prioritise distinctive instrument/market terms and use narrow aliases when
+    the query explicitly names Rupiah/IDR or the US dollar. This avoids the
+    large synonym cross-products that made fallback retrieval time out.
+    """
+    tokens = {
         token.lower()
         for token in re.findall(r"[a-zA-Z0-9]{2,}", query)
         if token.lower() not in _STOP_WORDS
-    ]
-    selected: list[str] = []
-    seen: set[str] = set()
-    for token in tokens:
-        concept = _TOKEN_TO_CONCEPT.get(token)
-        if concept and concept not in seen:
-            selected.append(concept)
-            seen.add(concept)
-            if len(selected) >= max_groups:
-                break
-
-    # A two-concept query is a useful minimum for gold-market retrieval.
+    }
+    selected = {
+        _TOKEN_TO_CONCEPT[token]
+        for token in tokens
+        if token in _TOKEN_TO_CONCEPT
+    }
     if len(selected) < 2:
         return ""
 
-    groups = []
-    for concept in selected:
-        aliases = _CONCEPTS[concept]
+    ordered = [concept for concept in _CONCEPT_PRIORITY if concept in selected]
+    ordered = ordered[: max(2, min(int(max_groups), 4))]
+
+    groups: list[str] = []
+    for concept in ordered:
+        if concept == "currency":
+            if tokens & {"rupiah", "idr"}:
+                aliases = ("rupiah", "idr")
+            elif tokens & {"dollar", "usd", "dxy"}:
+                aliases = ("dollar", "usd", "dxy")
+            elif tokens & {"indonesia", "indonesian"}:
+                aliases = ("indonesia", "indonesian", "rupiah", "idr")
+            else:
+                aliases = ("currency", "exchange", "forex", "fx", "kurs")
+        elif concept == "inflation":
+            aliases = ("inflation", "cpi", "pce", "inflasiidn", "inflasias")
+        elif concept == "rates":
+            aliases = ("interest", "rate", "rates", "yield", "yields", "treasury", "tips", "birate", "fedrate")
+        elif concept == "policy":
+            aliases = ("fed", "federal", "reserve", "fomc", "monetary", "tightening", "easing", "bi", "birate", "fedrate")
+        else:
+            aliases = _CONCEPTS[concept]
         groups.append("(" + " | ".join(aliases) + ")")
+
     return " & ".join(groups)
