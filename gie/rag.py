@@ -423,6 +423,127 @@ def _no_llm_evidence(context: str) -> str:
     )
 
 
+ROUTER_SYSTEM_PROMPT = """You are the request router for BULLIONYX, a conversational gold-market research assistant.
+
+You must classify the latest user message using the recent conversation history.
+
+Choose "conversation" for greetings, thanks, acknowledgements, casual conversation, simple explanations that do not need empirical verification, and questions about how to use the assistant. Answer these naturally and directly in the "answer" field, using conversation history when useful.
+
+Choose "research" when the user asks for empirical evidence, papers, citations, statistics, market drivers, macroeconomics, technical or fundamental analysis, historical behaviour, strategy research, comparisons, a specific document/table/DOI, or any factual claim that should be checked against the indexed research corpus. Follow-up questions about prior research findings must also use research retrieval.
+
+For research requests:
+- Do not answer the research question yourself.
+- Rewrite it as a focused, standalone retrieval query in "search_query".
+- Resolve pronouns and short follow-ups using the conversation history.
+- Preserve named instruments, tickers, authors, DOIs, periods, table numbers, variables and requested metrics.
+- Do not invent details that are absent from the current request or history.
+- Leave "answer" empty.
+
+Return only the JSON object required by the response schema."""
+
+
+def _fallback_route(query: str) -> dict[str, str]:
+    """Conservative routing when the router model is unavailable."""
+    text = (query or "").strip()
+    lowered = text.lower()
+    if re.fullmatch(r"(hi|hello|hey|good morning|good afternoon|good evening)[!. ]*", lowered):
+        return {"route": "conversation", "search_query": "", "answer": "Hello. What would you like to explore today?"}
+    if re.fullmatch(r"(thanks|thank you|thanks a lot|cheers|got it|okay|ok)[!. ]*", lowered):
+        return {"route": "conversation", "search_query": "", "answer": "You're welcome. What would you like to look at next?"}
+    if re.fullmatch(r"(who are you|what are you|what can you do)[?!. ]*", lowered):
+        return {
+            "route": "conversation",
+            "search_query": "",
+            "answer": "I'm BULLIONYX, your research assistant for gold markets. I can discuss topics naturally or search the indexed research corpus when evidence is needed.",
+        }
+    return {"route": "research", "search_query": text, "answer": ""}
+
+
+def _route_request(
+    query: str,
+    history: list[dict[str, str]] | None,
+    settings: Any,
+) -> tuple[dict[str, str], Any | None, float, str | None]:
+    """Ask Groq whether to chat directly or retrieve evidence, returning a reusable client."""
+    started = time.perf_counter()
+    if not settings.llm_api_key or not settings.llm_model:
+        return _fallback_route(query), None, 0.0, "llm_not_configured"
+
+    client = None
+    try:
+        from openai import OpenAI
+
+        client = OpenAI(
+            api_key=settings.llm_api_key,
+            base_url=settings.llm_base_url,
+            timeout=settings.rag_llm_timeout_seconds,
+            max_retries=1,
+        )
+        messages = [{"role": "system", "content": ROUTER_SYSTEM_PROMPT}]
+        for item in (history or [])[-8:]:
+            role = item.get("role")
+            content = str(item.get("content") or "").strip()
+            if role in {"user", "assistant"} and content:
+                messages.append({"role": role, "content": content[:2500]})
+        messages.append({"role": "user", "content": query[:4000]})
+
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "bullionyx_request_route",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "route": {"type": "string", "enum": ["conversation", "research"]},
+                        "search_query": {"type": "string"},
+                        "answer": {"type": "string"},
+                    },
+                    "required": ["route", "search_query", "answer"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        response = client.chat.completions.create(
+            model=settings.llm_model,
+            messages=messages,
+            response_format=response_format,
+            temperature=0.1,
+            max_completion_tokens=450,
+            **_model_request_options(settings.llm_model),
+        )
+        raw = response.choices[0].message.content or "{}"
+        payload = json.loads(raw)
+        route = str(payload.get("route") or "").lower()
+        if route not in {"conversation", "research"}:
+            raise ValueError("Router returned an unsupported route.")
+        search_query = str(payload.get("search_query") or "").strip()
+        direct_answer = str(payload.get("answer") or "").strip()
+        if route == "research":
+            search_query = search_query or query
+            direct_answer = ""
+        elif not direct_answer:
+            raise ValueError("Router selected conversation but returned no answer.")
+
+        # A DOI or explicit paper reference cannot be routed away from research.
+        from .search import resolve_reference_doi
+        if resolve_reference_doi(query, history):
+            route = "research"
+            search_query = search_query or query
+            direct_answer = ""
+
+        elapsed = round((time.perf_counter() - started) * 1000, 2)
+        return {
+            "route": route,
+            "search_query": search_query,
+            "answer": direct_answer,
+        }, client, elapsed, None
+    except Exception as exc:
+        log.warning("Request routing failed (%s); using conservative fallback routing", type(exc).__name__)
+        elapsed = round((time.perf_counter() - started) * 1000, 2)
+        return _fallback_route(query), client, elapsed, type(exc).__name__
+
+
 def answer(
     query: str,
     top_k: int | None = None,
