@@ -35,16 +35,17 @@ def retrieve(
     query: str,
     top_k: int | None = None,
     filters: dict[str, Any] | None = None,
+    history: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     if not query or len(query.strip()) < 2:
         raise ValueError("Query must contain at least two non-whitespace characters")
     from .config import get_settings
-    from .db import search_chunks
-    from .embeddings import embed_query
+    from .db import search_chunks_lexical
+    from .search import retrieval_query
 
     settings = get_settings()
-    vector = embed_query(query.strip())
-    return search_chunks(query.strip(), vector, top_k or settings.rag_top_k, filters)
+    search_query = retrieval_query(query.strip(), history)
+    return search_chunks_lexical(search_query, top_k or settings.rag_top_k, filters)
 
 
 def _source_metadata(row: dict[str, Any]) -> dict[str, Any]:
@@ -163,11 +164,13 @@ def answer(
     query: str,
     top_k: int | None = None,
     filters: dict[str, Any] | None = None,
+    history: list[dict[str, str]] | None = None,
+    on_token=None,
 ) -> dict[str, Any]:
     from .config import get_settings
 
     settings = get_settings()
-    rows = retrieve(query, top_k, filters)
+    rows = retrieve(query, top_k, filters, history)
     rows = [r for r in rows if float(r.get("combined_score") or 0) >= settings.rag_min_score]
 
     if not rows:
