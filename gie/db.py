@@ -336,25 +336,28 @@ def save_chunks(document_id: str, chunks: list[dict[str, Any]]) -> int:
     return len(chunks)
 
 
-def chunks_for_embedding(after_id: int = 0, limit: int = 64) -> list[dict[str, Any]]:
-    """Read indexed passages in stable ID order for resumable batch vectorization."""
+def chunks_for_embedding(model: str, limit: int = 64) -> list[dict[str, Any]]:
+    """Read passages missing the configured model's vector; safe to resume after interruption."""
     limit = max(1, min(int(limit), 512))
     with connect() as conn:
         return list(conn.execute(
             """SELECT c.id, c.search_text
                  FROM chunks c
                  JOIN documents d ON d.id = c.document_id
-                WHERE c.id > %s
-                  AND d.status = 'indexed'
+                WHERE d.status = 'indexed'
                   AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                  AND (
+                    c.embedding IS NULL
+                    OR COALESCE(c.metadata->>'embedding_model', '') <> %s
+                  )
                 ORDER BY c.id
                 LIMIT %s""",
-            (max(0, int(after_id)), limit),
+            (str(model), limit),
         ).fetchall())
 
 
-def update_chunk_embeddings(items: list[dict[str, Any]]) -> int:
-    """Persist a batch of vectors after checking they share the configured dimension."""
+def update_chunk_embeddings(items: list[dict[str, Any]], model: str) -> int:
+    """Persist vectors and model provenance after validating configured dimensions."""
     if not items:
         return 0
     expected_dimension = int(get_settings().embedding_dimension)
@@ -367,10 +370,21 @@ def update_chunk_embeddings(items: list[dict[str, Any]]) -> int:
                     f"expected {expected_dimension}."
                 )
             conn.execute(
-                "UPDATE chunks SET embedding=%s WHERE id=%s",
-                (Vector(vector), int(item["id"])),
+                """UPDATE chunks
+                      SET embedding=%s,
+                          metadata=metadata || %s::jsonb
+                    WHERE id=%s""",
+                (
+                    Vector(vector),
+                    json.dumps({
+                        "embedding_model": str(model),
+                        "embedding_dimensions": expected_dimension,
+                    }),
+                    int(item["id"]),
+                ),
             )
     return len(items)
+
 
 
 def get_document_by_url(url: str) -> dict[str, Any] | None:
