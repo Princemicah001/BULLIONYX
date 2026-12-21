@@ -17,7 +17,9 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - PDF extraction with PyMuPDF and article extraction with Trafilatura/BeautifulSoup.
 - Scanned-PDF OCR through PyMuPDF/Tesseract, with OCR-page provenance and a `needs_ocr` state when OCR is unavailable.
 - Explainable six-factor scoring: authority, methodology, XAU/USD relevance, verifiability, recency and completeness, plus a separate metadata/extraction confidence label.
-- Human review CSV export/import. **Only documents explicitly marked `accept` are indexed by default.**
+- Separate human review and automated quality-triage decisions. **A quality accept is not a human approval or rights clearance.**
+- Evidence-backed rights review. Cleared documents require a public HTTPS evidence URL and reviewer notes; `open_license_verified` additionally requires an allowlisted CC BY, CC BY-SA or CC0 licence URL.
+- Indexing and RAG retrieval require an accept decision (human or automated quality triage), an approved rights state, and recorded rights evidence.
 - Heading-aware, sentence-preserving chunking with overlap.
 - Lightweight local ONNX embeddings using FastEmbed with `BAAI/bge-small-en-v1.5` (384 dimensions by default), avoiding the large PyTorch dependency stack.
 - PostgreSQL + pgvector hybrid vector/keyword search.
@@ -29,7 +31,7 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 
 1. **No trading decisions or guaranteed returns.** A source score ranks research candidates; it does not prove that a claim is correct or that a strategy has a positive expectancy.
 2. **No unrestricted scraping.** The crawler uses a source allowlist, checks `robots.txt` by default, stays on the source domain after redirects, applies a per-domain delay, and does not bypass login, paywalls, CAPTCHA, anti-bot controls or other restrictions.
-3. **Copyright and data rights still matter.** Publicly reachable does not mean public domain or unrestricted AI-training permission. Check each publisher's terms and each document's licence before retaining, indexing, sharing or commercially using material. Each stored item is marked `rights_review=pending_human_review` until reviewed.
+3. **Copyright and data rights still matter.** Publicly reachable does not mean public domain or unrestricted AI-training permission. Quality curation never grants rights. Cleared rights states require an HTTPS evidence URL and reviewer note; `open_license_verified` also requires an exact CC BY, CC BY-SA or CC0 licence URL. Open-access status and third-party index metadata are evidence leads, not final legal conclusions.
 4. **Reddit is deliberately not scraped.** Reddit's current policies require approved access and restrict unauthorised collection and AI use. Only add a Reddit adapter after you have received appropriate written/API permission and verified the permitted use.
 5. **Scholarly full-text acquisition is licence-gated.** OpenAlex `is_oa`, Crossref metadata and arXiv API records are discovery signals, not reuse licences. By default, scholarly API PDFs are acquired only when a recognised canonical CC BY, CC BY-SA or CC0 licence is supplied; otherwise BULLIONYX stores bibliographic metadata and any abstract only. `ALLOW_UNVERIFIED_LICENSE_DOWNLOADS=true` is an explicit acquisition override, not a rights approval. Every downloaded or metadata-only record remains `rights_review=pending_human_review` until a person verifies its rights.
 6. **Research sources disagree.** Preserve publication dates, provenance, evidence quality and counterarguments. Do not turn an author's opinion into a hard-coded trading rule.
@@ -105,6 +107,36 @@ python -m gie.benchmark_doi_audit
 ```
 
 It reports whether each expected DOI is absent from the database, present but not indexed, indexed but excluded by retrieval eligibility, or eligible. The report is saved to `data/reports/benchmark_doi_audit.json`.
+
+Recover the benchmark DOI references using authoritative scholarly metadata:
+
+```bash
+python -m gie.benchmark_doi_recovery
+```
+
+This default mode writes a candidate JSONL and report without changing PostgreSQL. To acquire the candidates, run:
+
+```bash
+python -m gie.benchmark_doi_recovery --acquire
+```
+
+OpenAlex is checked first and Crossref is the metadata fallback. A PDF is selected only when an explicit CC BY, CC BY-SA or CC0 licence is recorded for the public repository copy. Other papers are retained as metadata-only candidates; publisher restrictions, robots.txt and normal crawler limits remain in force. Acquired documents remain pending rights review until a reviewer checks the source and records evidence.
+
+### Separate legacy automated-c​​uration decisions
+
+Older versions of `scripts/auto_curates.py` wrote automated quality decisions into `human_decision` and copied the quality result into `rights_review`. Preview the one-time remediation:
+
+```bash
+python scripts/migrate_auto_curation.py
+```
+
+The preview is read-only after the additive schema setup. To apply it after reviewing the counts:
+
+```bash
+python scripts/migrate_auto_curation.py --apply
+```
+
+It moves identified legacy quality decisions into `curation_decision`, clears misleading `human_decision` labels, and resets rights flags that were set by quality scoring alone. It preserves PDF files and chunks. Affected records remain stored but are excluded from RAG until rights evidence is reviewed and entered.
 
 Both tools use the existing indexed/accepted/retrieval-eligible set. The `rights_review` field is a database workflow flag, not independent verification of legal reuse rights.
 
@@ -213,12 +245,20 @@ playwright install chromium
 gie export-review --out data/reports/document_review.csv
 ```
 
-Open the CSV in Excel or LibreOffice. Review provenance, licence, full text, authority and score components. Populate:
+Open the CSV in Excel or LibreOffice. Review provenance, licence, full text, authority and score components. Populate the quality fields separately from rights fields:
 
-- `human_decision`: `accept`, `review`, `reject` or `quarantine`.
+- `human_decision`: a genuine human decision: `accept`, `review`, `reject` or `quarantine`.
 - `human_score`: optional score from 0–100.
-- `human_notes`: why the decision was made, rights questions or corrections.
-- `licence_url`, `open_access` and `rights_review`: verify the actual rights; an open-access flag is not a blanket reuse permission.
+- `human_notes`: why the human decision was made.
+- `rights_review`: `pending_human_review`, `open_license_verified`, `public_domain`, `permission_granted`, `approved_internal_indexing` or `blocked`.
+- `rights_evidence_url`: public HTTPS publisher/repository terms or permission evidence.
+- `rights_evidence_license_url`: exact licence URL; required for `open_license_verified`.
+- `rights_notes`: what was checked and why the rights state is justified.
+- `rights_reviewed_by`: reviewer identifier or initials.
+
+The import rejects cleared rights states without a reviewer note and HTTPS evidence URL. `open_license_verified` additionally rejects licences outside the CC BY, CC BY-SA and CC0 allowlist. The evidence-presence checks do not independently decide legal questions.
+
+For automated quality triage, use `python scripts/auto_curates.py --dry-run` followed by `python scripts/auto_curates.py`. It writes `curation_decision`, not `human_decision`, and never changes `rights_review`.
 
 The automated score is a triage aid. It is not a substitute for reading the source. A high source-authority score does not mean every statement is correct.
 
@@ -238,7 +278,7 @@ python scripts/fast_index.py --workers 20 --embed-batch 200
 
 On an 8 GB machine, begin with `--workers 8` and increase only if CPU and memory remain stable. Do not run two indexer processes against the same corpus at the same time. The indexer commits each completed embedding batch, so a graceful stop can be resumed without reprocessing already indexed documents.
 
-The parallel indexer preserves the same eligibility rules: only documents with `human_decision=accept` and an allowed `rights_review` state are indexed. The embedding model downloads on first use and runs locally. The older `gie index` command remains available for small, sequential runs.
+The parallel indexer accepts a document only when `human_decision` or `curation_decision` is `accept`, the `rights_review` state is allowlisted, and `rights_evidence_url` is a public HTTPS URL. A manual human decision takes precedence over automated curation. The embedding model downloads on first use and runs locally. The older `gie index` command remains available for small, sequential runs.
 
 ### 7. Ask the knowledge base
 
