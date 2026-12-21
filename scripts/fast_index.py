@@ -1,11 +1,10 @@
 """Parallel chunking and batched indexing for all locally stored usable sources.
 
-Chunk preparation runs in a bounded thread pool. Embedding remains a single,
-batched model pipeline and PostgreSQL writes remain serial and transactional.
+Chunk preparation runs in a bounded thread pool. PostgreSQL text indexing writes remain serial and transactional.
 Source and review fields are preserved as provenance, not access gates.
 
 Usage:
-    .venv/bin/python scripts/fast_index.py --workers 20 --embed-batch 200
+    .venv/bin/python scripts/fast_index.py --workers 8 --chunk-batch 200
 """
 from __future__ import annotations
 
