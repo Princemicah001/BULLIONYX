@@ -544,7 +544,7 @@ def document_by_id(document_id: str) -> dict[str, Any] | None:
 
 
 def docs_for_index(limit: int = 100) -> list[dict[str, Any]]:
-    """Return all non-duplicate titled records not yet represented by chunks.
+    """Return all non-duplicate records with a canonical URL not yet represented by chunks.
 
     Full text and abstracts are preferred. Records with neither are represented
     by bibliographic metadata, with their evidence scope labelled accordingly.
