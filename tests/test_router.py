@@ -288,3 +288,30 @@ def test_full_research_turn_routes_retrieves_and_synthesizes_evidence(monkeypatc
     assert result["answer"] == final_text
     assert result["citation_validation"]["valid"] is True
     assert result["performance"]["router_ms"] >= 0
+
+
+
+def test_router_overrides_model_research_misclassification_for_plain_greeting(monkeypatch):
+    class FakeCompletions:
+        def create(self, **kwargs):
+            payload = {
+                "route": "research",
+                "search_query": "gold market hi",
+                "answer": "",
+            }
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))]
+            )
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
+    route, client, _, error = rag._route_request("hi", [], _settings())
+
+    assert route["route"] == "conversation"
+    assert route["search_query"] == ""
+    assert route["answer"] == "Hello. What would you like to explore today?"
+    assert client is not None
+    assert error is None
