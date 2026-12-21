@@ -89,6 +89,8 @@ def collect_audit() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM chunks) AS chunks_total,
                 (SELECT COUNT(*) FROM chunks WHERE embedding IS NOT NULL) AS chunks_with_embeddings,
                 (SELECT COUNT(*) FROM chunks WHERE embedding IS NULL) AS chunks_without_embeddings,
+                (SELECT COUNT(*) FROM chunks WHERE search_text IS NOT NULL AND btrim(search_text) <> '') AS chunks_with_search_text,
+                (SELECT COUNT(*) FROM chunks WHERE search_text IS NULL OR btrim(search_text) = '') AS chunks_without_search_text,
                 (SELECT COUNT(DISTINCT document_id) FROM chunks) AS documents_with_chunks,
                 (SELECT ROUND(AVG(chunk_count)::numeric, 2)
                    FROM (SELECT COUNT(*) AS chunk_count FROM chunks GROUP BY document_id) q
@@ -205,12 +207,19 @@ def collect_audit() -> dict[str, Any]:
             "eligible_documents_require": [
                 "non-duplicate record",
                 "a canonical source URL (a missing title falls back to that URL)",
-                "indexed chunks with embeddings",
+                "indexed passage text with a populated search_text field",
             ],
             "review_and_rights_fields": (
                 "Human and rights-review fields are retained as provenance metadata. "
                 "They do not block private technical retrieval in this corpus."
             ),
+        },
+        "retrieval_engine": {
+            "mode": "postgresql_full_text",
+            "index": "GIN on to_tsvector(english, chunks.search_text)",
+            "semantic_vector_search": "disabled; existing vector values are retained as legacy data",
+            "new_indexing": "writes searchable text passages without downloading an embedding model",
+            "groq": "cloud LLM synthesis only; Groq embeddings are not available for this project/account",
         },
         "read_only": True,
     }
