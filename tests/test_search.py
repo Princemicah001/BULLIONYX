@@ -52,7 +52,17 @@ def test_grouped_gold_macro_query_uses_compact_concept_anchors():
     assert " & " in query
     assert "(gold | xauusd | xau | bullion)" in query
     assert "(dollar | usd | dxy)" in query
+    assert "(interest | rate | rates | yield | yields | treasury | tips | birate | fedrate)" in query
+    assert "inflasiidn" not in query
+
+
+def test_generic_prices_word_does_not_displace_interest_rate_anchor():
+    query = grouped_tsquery(
+        "How do US real interest rates and the dollar influence gold prices?"
+    )
+    assert "interest" in query
     assert "treasury" in query
+    assert "inflasiidn" not in query
 
 
 def test_grouped_query_uses_rupiah_as_a_selective_currency_anchor():
