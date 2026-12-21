@@ -448,10 +448,19 @@ def stats() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents WHERE content_type='metadata_only') AS metadata_only,
                 (SELECT COUNT(*) FROM documents WHERE
                     COALESCE(metadata->>'rights_review','pending_human_review') NOT IN
-                    ('approved_internal_indexing','public_domain','open_license_verified','permission_granted','blocked')) AS rights_pending,
+                    ('approved_internal_indexing','public_domain','open_license_verified','permission_granted','blocked')
+                    OR (
+                        metadata->>'rights_review' IN
+                        ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
+                        AND metadata->>'rights_evidence_url' NOT LIKE 'https://%'
+                    )) AS rights_pending,
                 (SELECT COUNT(*) FROM documents WHERE human_decision='accept') AS human_accepted,
                 (SELECT COUNT(*) FROM documents WHERE metadata->>'rights_review' IN
-                    ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')) AS rights_cleared,
+                    ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
+                    AND metadata->>'rights_evidence_url' LIKE 'https://%') AS rights_cleared,
+                (SELECT COUNT(*) FROM documents WHERE metadata->>'rights_review' IN
+                    ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
+                    AND metadata->>'rights_evidence_url' NOT LIKE 'https://%') AS rights_flags_missing_evidence,
                 (SELECT COUNT(*) FROM documents WHERE status='indexed'
                     AND COALESCE(human_decision, curation_decision)='accept'
                     AND metadata->>'rights_review' IN
