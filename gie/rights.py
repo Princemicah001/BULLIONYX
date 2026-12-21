@@ -32,8 +32,8 @@ def is_supported_open_license_url(value: str | None) -> bool:
         return False
     path = parsed.path.rstrip("/")
     return bool(
-        re.fullmatch(r"/licenses/(?:by|by-sa)/(?:1\.0|2\.0|2\.5|3\.0|4\.0)", path)
-        or re.fullmatch(r"/publicdomain/zero/1\.0|/licenses/zero/1\.0", path)
+        re.fullmatch(r"/licenses/(?:by|by-sa)/(?:1\.0|2\.0|2\.5|3\.0|4\.0)(?:/legalcode)?", path)
+        or re.fullmatch(r"/publicdomain/zero/1\.0(?:/legalcode)?|/licenses/zero/1\.0(?:/legalcode)?", path)
     )
 
 
