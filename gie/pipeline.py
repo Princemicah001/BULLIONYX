@@ -177,11 +177,13 @@ def import_review_csv(path: Path) -> dict[str, int]:
 def write_report(path: Path) -> dict[str, Any]:
     report = stats()
     report["quality_note"] = "Scoring is a heuristic triage aid; document authority and relevance require human review."
-    report["data_rights_note"] = "Only rights-cleared records are eligible for RAG indexing. Open-access status alone is not a reuse licence."
+    report["provenance_note"] = (
+        "Source, quality and rights-review fields are retained for traceability; "
+        "they do not block private technical retrieval from locally stored corpus data."
+    )
     report["rag_eligibility_note"] = (
-        "RAG retrieval requires status=indexed, an accept decision from either "
-        "human_decision or curation_decision, an approved rights_review state, "
-        "and a recorded HTTPS rights_evidence_url."
+        "RAG retrieval requires a non-duplicate record with usable extracted text "
+        "or an abstract, indexed into chunks with embeddings."
     )
     json_dump(path, report)
     return report
