@@ -291,27 +291,41 @@ def test_full_research_turn_routes_retrieves_and_synthesizes_evidence(monkeypatc
 
 
 
-def test_router_overrides_model_research_misclassification_for_plain_greeting(monkeypatch):
-    class FakeCompletions:
-        def create(self, **kwargs):
-            payload = {
-                "route": "research",
-                "search_query": "gold market hi",
-                "answer": "",
-            }
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))]
-            )
-
-    class FakeOpenAI:
+def test_router_short_circuits_plain_greetings_before_groq(monkeypatch):
+    class ForbiddenOpenAI:
         def __init__(self, **kwargs):
-            self.chat = SimpleNamespace(completions=FakeCompletions())
+            raise AssertionError("A plain greeting must not construct a Groq client.")
 
-    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=FakeOpenAI))
-    route, client, _, error = rag._route_request("hi", [], _settings())
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=ForbiddenOpenAI))
 
-    assert route["route"] == "conversation"
-    assert route["search_query"] == ""
-    assert route["answer"] == "Hello. What would you like to explore today?"
-    assert client is not None
+    for greeting in ("hi", "Hello!", "HEY", "good morning", "Thanks."):
+        route, client, elapsed, error = rag._route_request(greeting, [], _settings())
+
+        assert route["route"] == "conversation"
+        assert route["search_query"] == ""
+        assert route["answer"]
+        assert client is None
+        assert elapsed == 0.0
+        assert error is None
+
+
+def test_plain_greeting_works_without_groq_configuration(monkeypatch):
+    class ForbiddenOpenAI:
+        def __init__(self, **kwargs):
+            raise AssertionError("The offline greeting path must not import/use Groq.")
+
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=ForbiddenOpenAI))
+    settings = _settings()
+    settings.llm_api_key = ""
+    settings.llm_model = ""
+
+    route, client, elapsed, error = rag._route_request("Hi", [], settings)
+
+    assert route == {
+        "route": "conversation",
+        "search_query": "",
+        "answer": "Hello. What would you like to explore today?",
+    }
+    assert client is None
+    assert elapsed == 0.0
     assert error is None
