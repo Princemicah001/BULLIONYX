@@ -68,7 +68,11 @@ def _openalex_location(work: dict[str, Any]) -> tuple[dict[str, Any] | None, str
         if not isinstance(location, dict):
             continue
         pdf_url = location.get("pdf_url")
-        if not pdf_url or pdf_url in seen:
+        if (
+            not pdf_url
+            or not str(pdf_url).lower().startswith("https://")
+            or pdf_url in seen
+        ):
             continue
         seen.add(pdf_url)
         raw_license = location.get("license") or location.get("license_id")
