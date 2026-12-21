@@ -125,8 +125,8 @@ def candidate_from_openalex(doi: str, work: dict[str, Any]) -> Candidate:
             "license": location.get("license") or location.get("license_id"),
             "license_url": licence_url,
             "license_evidence_source": "OpenAlex location metadata; publisher verification still required",
-            "rights_evidence_url": landing_page or pdf_url,
-            "rights_evidence_license_url": licence_url,
+            "rights_evidence_candidate_url": landing_page or pdf_url,
+            "rights_evidence_license_candidate_url": licence_url,
         })
 
     return Candidate(
@@ -198,8 +198,8 @@ def candidate_from_crossref(doi: str, message: dict[str, Any]) -> Candidate:
             "pdf_link": selected_pdf,
             "license_url": selected_license,
             "license_evidence_source": "Crossref metadata; publisher verification still required",
-            "rights_evidence_url": str(message.get("URL") or chosen_url),
-            "rights_evidence_license_url": selected_license,
+            "rights_evidence_candidate_url": str(message.get("URL") or chosen_url),
+            "rights_evidence_license_candidate_url": selected_license,
         })
 
     return Candidate(
@@ -253,13 +253,20 @@ async def _fetch_one(
             params["mailto"] = mailto
         if api_key:
             params["api_key"] = api_key
+        openalex_candidate = None
         try:
             response = await client.get("https://api.openalex.org/works", params=params)
             if response.status_code == 200:
                 results = response.json().get("results") or []
                 for work in results:
                     if normalize_doi(work.get("doi")) == doi:
-                        return doi, candidate_from_openalex(doi, work), "openalex"
+                        candidate = candidate_from_openalex(doi, work)
+                        if candidate.metadata.get("full_text_available"):
+                            return doi, candidate, "openalex"
+                        # Keep metadata as a fallback, but still ask Crossref for
+                        # a publisher/repository PDF with a separately recorded licence.
+                        openalex_candidate = candidate
+                        break
         except (httpx.HTTPError, ValueError, TypeError) as exc:
             log.warning("OpenAlex lookup failed for %s: %s", doi, exc)
 
@@ -272,10 +279,16 @@ async def _fetch_one(
             if response.status_code == 200:
                 message = response.json().get("message") or {}
                 if normalize_doi(message.get("DOI")) == doi:
-                    return doi, candidate_from_crossref(doi, message), "crossref"
+                    crossref_candidate = candidate_from_crossref(doi, message)
+                    if crossref_candidate.metadata.get("full_text_available"):
+                        return doi, crossref_candidate, "crossref"
+                    if openalex_candidate is None:
+                        openalex_candidate = crossref_candidate
         except (httpx.HTTPError, ValueError, TypeError) as exc:
             log.warning("Crossref lookup failed for %s: %s", doi, exc)
 
+    if openalex_candidate is not None:
+        return doi, openalex_candidate, "openalex_metadata_only"
     return doi, None, "not_found"
 
 
@@ -374,8 +387,9 @@ def main() -> int:
         "acquisition": acquisition,
         "rights_note": (
             "Only explicit CC BY, CC BY-SA or CC0 location licences are eligible for PDF "
-            "acquisition. Acquired documents remain pending rights review. Verify the "
-            "publisher or repository licence before recording a cleared rights state."
+            "acquisition. API-returned evidence URLs are candidates, not reviewed evidence. "
+            "Acquired documents remain pending rights review. Verify the publisher or "
+            "repository licence before recording a cleared rights state."
         ),
     }
     args.report_out.parent.mkdir(parents=True, exist_ok=True)
