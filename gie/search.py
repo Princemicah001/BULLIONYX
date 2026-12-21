@@ -179,8 +179,6 @@ def grouped_tsquery(query: str, max_groups: int = 4) -> str:
         for token in tokens
         if token in _TOKEN_TO_CONCEPT
     }
-    if len(selected) < 2:
-        return ""
 
     methodology_intent = bool(re.search(
         r"\b(method|methodology|methodological|variables?|sample|observations?|"
@@ -189,9 +187,26 @@ def grouped_tsquery(query: str, max_groups: int = 4) -> str:
     ))
     results_intent = bool(re.search(
         r"\b(table|coefficients?|t[- ]?statistics?|short[- ]run|long[- ]run|"
-        r"estimates?|numerical results?|significance|p[- ]values?)\b",
+        r"estimates?|numerical results?|significance|p[- ]?values?)\b",
         q,
     ))
+
+    # A standalone question about methods/results still has a useful bounded
+    # fallback. Split the intent into two AND groups to avoid a single broad OR.
+    if len(selected) < 2:
+        if methodology_intent:
+            return (
+                "(method | methodology | quantitative | econometric | variable | variables | sample | observations | data)"
+                " & "
+                "(test | tests | stationarity | adf | dickey | johansen | cointegration | vecm | eviews)"
+            )
+        if results_intent:
+            return (
+                "(table | coefficient | coefficients | estimate | estimates | short | long)"
+                " & "
+                "(statistic | statistics | standard | errors | significance | pvalue)"
+            )
+        return ""
 
     if methodology_intent or results_intent:
         # Reserve one query group for the requested evidence type. Secondary
