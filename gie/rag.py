@@ -593,6 +593,10 @@ def answer(
 
     settings = get_settings()
     route, client, router_ms, route_error = _route_request(query, history, settings)
+    router_llm_used = bool(client is not None and route_error is None)
+    llm_configured = bool(
+        getattr(settings, "llm_api_key", "") and getattr(settings, "llm_model", "")
+    )
     if route.get("route") == "conversation":
         direct_answer = route.get("answer") or "I'm here. What would you like to discuss?"
         if on_token is not None:
@@ -602,8 +606,9 @@ def answer(
             "sources": [],
             "retrieval_count": 0,
             "distinct_documents": 0,
-            "llm_used": bool(client is not None and route_error is None),
-            "llm_attempted": bool(getattr(settings, "llm_api_key", "")),
+            "llm_used": router_llm_used,
+            "llm_attempted": llm_configured,
+            "router_llm_used": router_llm_used,
             "answer_method": "conversation",
             "route": "conversation",
             "router_error": route_error,
@@ -644,7 +649,8 @@ def answer(
             "retrieval_count": 0,
             "distinct_documents": 0,
             "llm_used": False,
-            "llm_attempted": False,
+            "llm_attempted": llm_configured,
+            "router_llm_used": router_llm_used,
             "answer_method": "no_retrieved_evidence",
             "route": "research",
             "search_query": search_query,
@@ -693,7 +699,8 @@ def answer(
             "retrieval_count": len(rows),
             "distinct_documents": len(sources),
             "llm_used": False,
-            "llm_attempted": False,
+            "llm_attempted": llm_configured,
+            "router_llm_used": router_llm_used,
             "answer_method": "deterministic_vecm_table_extraction",
             "route": "research",
             "search_query": search_query,
@@ -727,7 +734,8 @@ def answer(
             "retrieval_count": len(rows),
             "distinct_documents": len(sources),
             "llm_used": False,
-            "llm_attempted": False,
+            "llm_attempted": llm_configured,
+            "router_llm_used": router_llm_used,
             "answer_method": "retrieval_only_evidence" if evidence_sources else "metadata_only_no_research_evidence",
             "route": "research",
             "search_query": search_query,
@@ -839,6 +847,7 @@ def answer(
             "distinct_documents": len(sources),
             "llm_used": False,
             "llm_attempted": True,
+            "router_llm_used": router_llm_used,
             "answer_method": "retrieval_only_fallback",
             "route": "research",
             "search_query": search_query,
@@ -883,6 +892,7 @@ def answer(
         "distinct_documents": len(sources),
         "llm_used": True,
         "llm_attempted": True,
+        "router_llm_used": router_llm_used,
         "answer_method": "groq_evidence_synthesis",
         "route": "research",
         "search_query": search_query,
