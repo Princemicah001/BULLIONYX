@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     openalex_content_api_enabled: bool = False
     openalex_mailto: str = ""
     crossref_mailto: str = ""
+    fred_api_key: str = ""
+    twelve_data_api_key: str = ""
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     embedding_dimension: int = 384
     llm_provider: str = "groq"
