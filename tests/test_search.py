@@ -1,4 +1,4 @@
-from gie.search import broad_search_terms, broad_tsquery, retrieval_query
+from gie.search import broad_search_terms, broad_tsquery, grouped_tsquery, retrieval_query
 
 
 def test_gold_query_expands_financial_market_synonyms():
@@ -42,3 +42,18 @@ def test_short_new_topic_does_not_inherit_previous_question():
     history = [{"role": "user", "content": "Explain real yields and gold."}]
     query = "COT positioning?"
     assert retrieval_query(query, history) == query
+
+
+def test_grouped_gold_macro_query_uses_and_between_concepts():
+    query = grouped_tsquery(
+        "How do US real interest rates and the dollar influence gold prices?"
+    )
+    assert query
+    assert " & " in query
+    assert "(real | interest | rate | rates | yield | yields | treasury | tips)" in query
+    assert "(dollar | usd | dxy)" in query
+    assert "(gold | xauusd | xau | bullion)" in query
+
+
+def test_grouped_query_rejects_single_concept_as_broad_fallback():
+    assert grouped_tsquery("COT positioning") == ""
