@@ -10,9 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, timezone
 from typing import Any
-from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -159,6 +158,8 @@ def parse_cftc_gold_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not report_date:
             continue
         stamp = _as_utc(str(report_date))
+        market_code = str(row.get("cftc_contract_market_code") or row.get("cftc_market_code") or "")
+        market_key = market_code or "".join(ch.lower() if ch.isalnum() else "_" for ch in market)
         parsed: dict[str, float | None] = {}
         for label, aliases in fields.items():
             raw = next((row.get(alias) for alias in aliases if row.get(alias) is not None), None)
@@ -177,7 +178,7 @@ def parse_cftc_gold_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 continue
             records.append({
                 "provider": "cftc",
-                "series_id": f"GOLD:{metric}",
+                "series_id": f"GOLD:{market_key}:{metric}",
                 "observed_at": stamp,
                 "value": value,
                 "unit": "contracts",
