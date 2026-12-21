@@ -14,6 +14,7 @@ from psycopg.rows import dict_row
 from .config import get_settings
 from .rerank import reciprocal_rank_fusion
 from .rights import validate_rights_decision
+from .search import query_requests_single_document_detail
 
 log = logging.getLogger(__name__)
 
