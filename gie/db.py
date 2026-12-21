@@ -397,12 +397,10 @@ def search_chunks(
     top_k = max(1, min(int(top_k), 50))
     candidate_limit = min(max(top_k * 8, 40), 240)
     filter_sql, filter_params = _search_filters(filters)
+    # All indexed, non-duplicate passages are searchable. Review/rights
+    # fields remain provenance metadata, not technical access controls.
     eligible = """d.status='indexed'
-        AND COALESCE(d.human_decision, d.curation_decision)='accept'
-        AND d.metadata->>'rights_review' IN (
-            'approved_internal_indexing','public_domain','open_license_verified','permission_granted'
-        )
-        AND d.metadata->>'rights_evidence_url' LIKE 'https://%'"""
+        AND COALESCE(d.content_type, '') <> 'duplicate_reference'"""
     select_fields = """c.id, c.document_id, c.chunk_index, c.heading, c.content, c.approx_tokens,
         d.title, d.canonical_url, d.original_url, d.author, d.published_at, d.doi,
         d.document_type, d.content_type, d.score_total, d.score_band, d.human_score,
@@ -410,6 +408,7 @@ def search_chunks(
         d.metadata->>'source_category' AS source_category,
         d.metadata->>'trust_tier' AS trust_tier,
         d.metadata->>'rights_review' AS rights_review,
+        c.metadata->>'evidence_scope' AS evidence_scope,
         COALESCE(d.metadata->>'source_domain', split_part(split_part(d.canonical_url, '/', 3), ':', 1)) AS source_domain"""
 
     with connect() as conn:
@@ -497,11 +496,20 @@ def stats() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents WHERE metadata->>'rights_review' IN
                     ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
                     AND COALESCE(metadata->>'rights_evidence_url', '') NOT LIKE 'https://%') AS rights_flags_missing_evidence,
-                (SELECT COUNT(*) FROM documents WHERE status='indexed'
-                    AND COALESCE(human_decision, curation_decision)='accept'
-                    AND metadata->>'rights_review' IN
-                    ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
-                    AND metadata->>'rights_evidence_url' LIKE 'https://%') AS rag_ready_documents"""
+                (SELECT COUNT(*) FROM documents
+                    WHERE COALESCE(length(btrim(extracted_text)), 0) >= 150
+                       OR COALESCE(length(btrim(abstract)), 0) >= 150
+                 ) AS documents_with_searchable_text,
+                 (SELECT COUNT(*) FROM documents d
+                    WHERE d.status <> 'duplicate'
+                      AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                      AND (COALESCE(length(btrim(d.extracted_text)), 0) >= 150
+                           OR COALESCE(length(btrim(d.abstract)), 0) >= 150)
+                      AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
+                 ) AS documents_waiting_for_index,
+                 (SELECT COUNT(*) FROM documents d WHERE d.status='indexed'
+                    AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
+                 ) AS rag_ready_documents"""
         ).fetchone()
         return dict(row)
 
@@ -535,17 +543,27 @@ def document_by_id(document_id: str) -> dict[str, Any] | None:
 
 
 def docs_for_index(limit: int = 100) -> list[dict[str, Any]]:
-    """Return only explicitly accepted and rights-cleared documents for indexing."""
-    rights_filter = """metadata->>'rights_review' IN (
-        'approved_internal_indexing','public_domain','open_license_verified','permission_granted'
-    ) AND metadata->>'rights_evidence_url' LIKE 'https://%'"""
+    """Return every non-duplicate record with usable extracted text or an abstract.
+
+    Source and review fields remain attached as provenance, not access gates.
+    Records without enough readable text stay out of the vector index.
+    """
     with connect() as conn:
         return list(conn.execute(
-            f"""SELECT id,title,canonical_url,author,published_at,extracted_text,metadata,score_total,
-                       human_decision,curation_decision,document_type,content_type
-                FROM documents WHERE extracted_text IS NOT NULL
-                  AND status IN ('scored','extracted','downloaded')
-                  AND COALESCE(human_decision, curation_decision)='accept' AND {rights_filter}
-                ORDER BY COALESCE(human_score, score_total) DESC NULLS LAST LIMIT %s""",
+            """SELECT id,title,canonical_url,author,published_at,extracted_text,abstract,
+                      COALESCE(NULLIF(BTRIM(extracted_text), ''), NULLIF(BTRIM(abstract), '')) AS index_text,
+                      CASE WHEN length(btrim(COALESCE(extracted_text, ''))) >= 150
+                           THEN 'full_text' ELSE 'abstract_only' END AS index_scope,
+                      metadata,score_total,human_decision,curation_decision,document_type,content_type
+                 FROM documents d
+                WHERE d.status <> 'duplicate'
+                  AND COALESCE(d.content_type, '') <> 'duplicate_reference'
+                  AND (COALESCE(length(btrim(d.extracted_text)), 0) >= 150
+                       OR COALESCE(length(btrim(d.abstract)), 0) >= 150)
+                  AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
+                ORDER BY CASE WHEN length(btrim(COALESCE(d.extracted_text, ''))) >= 150
+                              THEN 0 ELSE 1 END,
+                         COALESCE(d.score_total, 0) DESC
+                LIMIT %s""",
             (limit,),
         ).fetchall())
