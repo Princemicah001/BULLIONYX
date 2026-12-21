@@ -119,8 +119,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("folder", type=Path)
     p.add_argument("--no-recursive", action="store_true")
 
-    p = sub.add_parser("index", help="Chunk and text-index all usable non-duplicate corpus passages for PostgreSQL full-text search")
-    p.add_argument("--limit", type=int, default=100)
+    p = sub.add_parser("index", help="Chunk and text-index usable corpus passages for PostgreSQL full-text search")
+    p.add_argument("--limit", type=int, default=100, help="Maximum documents to index in one batch")
+    p.add_argument("--all", dest="index_all", action="store_true", help="Index every remaining document in bounded batches")
+    p.add_argument("--batch-size", type=int, default=100, help="Batch size used with --all (1–1000)")
 
     p = sub.add_parser("export-review", help="Export scorecard CSV for human review")
     p.add_argument("--out", type=Path, default=Path("data/reports/document_review.csv"))
@@ -322,7 +324,35 @@ def main() -> None:
 
     elif args.command == "index":
         init_db()
-        print(json.dumps(index_documents(args.limit), indent=2))
+        if not args.index_all:
+            print(json.dumps(index_documents(args.limit), indent=2))
+        else:
+            if not 1 <= args.batch_size <= 1000:
+                raise SystemExit("--batch-size must be between 1 and 1000")
+            totals = {
+                "documents_indexed": 0,
+                "chunks_indexed": 0,
+                "documents_seen": 0,
+                "batches": 0,
+            }
+            while True:
+                batch = index_documents(args.batch_size)
+                totals["batches"] += 1
+                for key in ("documents_indexed", "chunks_indexed", "documents_seen"):
+                    totals[key] += int(batch.get(key, 0))
+                print(json.dumps({
+                    "batch": totals["batches"],
+                    "documents_indexed": batch.get("documents_indexed", 0),
+                    "chunks_indexed": batch.get("chunks_indexed", 0),
+                    "documents_seen": batch.get("documents_seen", 0),
+                    "totals": totals,
+                }), flush=True)
+                if (
+                    int(batch.get("documents_seen", 0)) < args.batch_size
+                    or int(batch.get("documents_indexed", 0)) == 0
+                ):
+                    break
+            print(json.dumps({"index_complete": True, **totals}, indent=2))
 
     elif args.command == "export-review":
         init_db()
