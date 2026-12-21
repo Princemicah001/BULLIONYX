@@ -85,3 +85,28 @@ def test_empty_evaluation_dataset_is_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="empty"):
         evaluation.evaluate_retrieval(dataset)
+
+
+
+def test_benchmark_ranking_ignores_metadata_only_leads(monkeypatch):
+    monkeypatch.setattr(
+        evaluation,
+        "retrieve",
+        lambda question, top_k: [
+            {
+                "document_id": "catalogue",
+                "doi": "10.1000/catalogue",
+                "title": "Metadata-only paper",
+                "evidence_scope": "metadata_only",
+            },
+            {
+                "document_id": "abstract",
+                "doi": "10.1000/abstract",
+                "title": "Abstract-backed paper",
+                "evidence_scope": "abstract_only",
+            },
+        ],
+    )
+    dois, titles = evaluation._ranked_document_dois("gold and real yields", 8)
+    assert dois == ["10.1000/abstract"]
+    assert titles == ["Abstract-backed paper"]
