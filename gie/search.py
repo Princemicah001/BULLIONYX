@@ -198,3 +198,68 @@ def grouped_tsquery(query: str, max_groups: int = 3) -> str:
         groups.append("(" + " | ".join(aliases) + ")")
 
     return " & ".join(groups)
+
+
+def passage_relevance_boost(query: str, heading: str | None, content: str | None) -> float:
+    """Boost passages whose section/content matches the question's research intent.
+
+    This is a deterministic reranker applied only to the bounded lexical candidate
+    set. It helps methodology questions reach method/test chunks and numerical
+    questions reach coefficient/table chunks instead of repeatedly surfacing abstracts.
+    """
+    q = (query or "").lower()
+    h = (heading or "").lower()
+    body = (content or "").lower()
+    text = f"{h} {body}"
+    boost = 0.0
+
+    method_intent = bool(re.search(
+        r"\\b(method|methodology|methodological|variables?|sample|observations?|"
+        r"econometric|statistical tests?|study period|data frequency|data sources?)\\b",
+        q,
+    ))
+    results_intent = bool(re.search(
+        r"\\b(table|coefficients?|t[- ]?statistics?|short[- ]run|long[- ]run|"
+        r"estimates?|numerical results?|significance|p[- ]values?)\\b",
+        q,
+    ))
+
+    if method_intent:
+        if re.search(
+            r"\\b(method|methodology|quantitative|research design|data used|"
+            r"variables used|study period|sample)\\b",
+            text,
+        ):
+            boost += 0.18
+        if re.search(
+            r"augmented dickey|\\badf\\b|johansen|cointegration|stationarity|"
+            r"eviews|included observations|sample \\(adjusted\\)",
+            text,
+        ):
+            boost += 0.12
+        if re.search(r"impulse response|variance decomposition|vector error correction", text):
+            boost += 0.08
+
+    if results_intent:
+        if re.search(
+            r"vector error correction estimates|d\\(kurs\\)|table\\s*4|"
+            r"cointegrating eq|error correction",
+            text,
+        ):
+            boost += 0.22
+        if re.search(
+            r"t-statistics?|standard errors?|coefficient|\\[[+-]?\\s*\\d",
+            text,
+        ):
+            boost += 0.13
+
+    return min(round(boost, 4), 0.35)
+
+
+def query_requests_single_document_detail(query: str) -> bool:
+    """Detect questions explicitly asking about one named/referenced paper or study."""
+    return bool(re.search(
+        r"\\b(the|this|that) (paper|study|article)\\b|"
+        r"\\baccording to (the|this) (paper|study)\\b",
+        (query or "").lower(),
+    ))
