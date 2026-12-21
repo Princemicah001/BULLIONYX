@@ -68,8 +68,9 @@ class Store:
                   (SELECT COUNT(*) FROM documents
                     WHERE extracted_text IS NOT NULL AND length(btrim(extracted_text)) >= 150
                       AND status IN ('scored','extracted','downloaded')
-                      AND human_decision='accept'
+                      AND COALESCE(human_decision, curation_decision)='accept'
                       AND metadata->>'rights_review' = ANY(%s)
+                      AND metadata->>'rights_evidence_url' LIKE 'https://%'
                   ) AS index_eligible,
                   (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
                   (SELECT COUNT(*) FROM chunks) AS chunks,
@@ -79,17 +80,25 @@ class Store:
                   (SELECT COUNT(*) FROM documents WHERE status='duplicate') AS duplicates,
                   (SELECT COUNT(*) FROM documents WHERE content_type='metadata_only') AS metadata_only,
                   (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_review,
-                  (SELECT COUNT(*) FROM documents WHERE human_decision='accept') AS accepted,
+                  (SELECT COUNT(*) FROM documents
+                    WHERE COALESCE(human_decision, curation_decision)='accept'
+                  ) AS accepted,
+                  (SELECT COUNT(*) FROM documents WHERE curation_decision='accept') AS quality_accepted,
                   (SELECT COUNT(*) FROM documents
                     WHERE COALESCE(metadata->>'rights_review','pending_human_review')
                       NOT IN ('approved_internal_indexing','public_domain','open_license_verified','permission_granted','blocked')
+                    OR (
+                      metadata->>'rights_review' = ANY(%s)
+                      AND COALESCE(metadata->>'rights_evidence_url','') NOT LIKE 'https://%'
+                    )
                   ) AS rights_pending,
                   (SELECT COUNT(*) FROM documents
                     WHERE metadata->>'rights_review' = ANY(%s)
+                      AND metadata->>'rights_evidence_url' LIKE 'https://%'
                   ) AS rights_cleared,
                   (SELECT MAX(updated_at) FROM documents) AS last_document_update
                 """,
-                (list(RIGHTS_STATES), list(RIGHTS_STATES)),
+                (list(RIGHTS_STATES), list(RIGHTS_STATES), list(RIGHTS_STATES)),
             ).fetchone()
             data = dict(row or {})
 
