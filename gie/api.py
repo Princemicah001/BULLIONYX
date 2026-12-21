@@ -6,13 +6,14 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
+from .config import get_settings
 from .db import init_db, stats, list_documents
 from .rag import answer, retrieve
 
 app = FastAPI(
     title="Gold Intelligence Engine — Research RAG",
     version="0.2.0",
-    description="Rights-aware research acquisition, hybrid retrieval and source-cited XAU/USD research Q&A.",
+    description="Rights-aware research acquisition, PostgreSQL GIN and DOI-scoped passage retrieval, structured extraction and Groq-grounded XAU/USD research Q&A.",
 )
 
 
@@ -54,9 +55,26 @@ def startup() -> None:
 def health():
     try:
         corpus = stats()
-        return {"status": "ok", "service": "gie-rag", "rag_ready_documents": corpus.get("rag_ready_documents", 0), "indexed_chunks": corpus.get("chunks", 0)}
+        settings = get_settings()
+        llm_configured = bool(settings.llm_api_key.strip() and settings.llm_model.strip())
+        return {
+            "status": "ok",
+            "service": "gie-rag",
+            "database": "connected",
+            "retrieval": "postgresql_gin_full_text_with_doi_scoping",
+            "answer_modes": [
+                "deterministic_structured_extraction",
+                "groq_evidence_synthesis" if llm_configured else "retrieval_only_evidence",
+            ],
+            "llm_configured": llm_configured,
+            "llm_provider": settings.llm_provider if llm_configured else None,
+            "llm_model": settings.llm_model if llm_configured else None,
+            "rag_ready_documents": corpus.get("rag_ready_documents", 0),
+            "indexed_chunks": corpus.get("chunks", 0),
+            "documents_waiting_for_index": corpus.get("documents_waiting_for_index", 0),
+        }
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Database unavailable: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"RAG health check failed: {exc}") from exc
 
 
 @app.get("/api/v1/stats")
@@ -83,10 +101,12 @@ def search(request: SearchRequest):
         rows = retrieve(request.query, request.top_k, request.filters.to_query_filters())
         return [{
             "chunk_id": r["id"], "document_id": str(r["document_id"]),
+            "chunk_index": r.get("chunk_index"), "match_mode": r.get("match_mode"),
             "title": r["title"], "url": r["canonical_url"], "doi": r.get("doi"),
             "author": r.get("author"), "published_at": r.get("published_at"),
             "publisher_or_source": r.get("source_name"), "heading": r.get("heading"),
             "content": r["content"], "score": float(r.get("combined_score") or 0),
+            "section_boost": r.get("section_boost"),
             "vector_rank": r.get("vector_rank"), "text_rank": r.get("text_rank"),
             "document_score": r.get("score_total"),
             "content_type": r.get("content_type"),
