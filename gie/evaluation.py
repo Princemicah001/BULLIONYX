@@ -31,7 +31,12 @@ def _indexed_corpus_dois() -> set[str]:
                 WHERE d.doi IS NOT NULL
                   AND btrim(d.doi) <> ''
                   AND d.status='indexed'
-                  AND EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)"""
+                  AND EXISTS (
+                      SELECT 1 FROM chunks c
+                       WHERE c.document_id=d.id
+                         AND COALESCE(c.metadata->>'evidence_scope', 'full_text')
+                             IN ('full_text','abstract_only')
+                  )"""
         ).fetchall()
     return {
         normalize_doi(row.get("doi"))
