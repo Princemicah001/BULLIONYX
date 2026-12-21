@@ -225,3 +225,62 @@ def test_deterministic_vecm_answer_fails_closed_when_table_is_incomplete():
         [{"label": "S1"}],
     )
     assert result is None
+
+
+
+def test_answer_uses_deterministic_vecm_path_without_calling_llm(monkeypatch):
+    from types import SimpleNamespace
+    import gie.rag as rag
+
+    passage = (
+        "Error Correction: D(KURS) D(INFLASIIDN) D(INFLASIAS) D(BIRATE) D(FEDRATE) "
+        "CointEq1 0.000650 -0.005544 -0.002904 0.000564 -0.001140 "
+        "(0.00116) (0.00188) (0.00100) (0.00071) (0.00059) "
+        "[0.56188] [-2.94842] [-2.91657] [0.79152] [-1.92642] "
+        "D(KURS(-1)) -0.335601 0.023968 0.011996 0.142111 0.205583 "
+        "(0.16809) (0.27338) (0.14477) (0.10351) (0.08600) "
+        "[-1.99659] [0.08767] [0.08286] [1.37296] [2.39052] "
+        "D(INFLASIIDN(-1)) 0.106215 -0.175645 0.067284 0.024030 0.055696 "
+        "(0.09396) (0.15282) (0.08093) (0.05786) (0.04807) "
+        "[1.13042] [-1.14937] [0.83139] [0.41531] [1.15855] "
+        "D(INFLASIAS(-1)) 0.044861 -0.333907 -0.386245 0.072741 -0.032727 "
+        "(0.20586) (0.33482) (0.17731) (0.12677) (0.10533) "
+        "[0.21792] [-0.99727] [-2.17833] [0.57381] [-0.31072] "
+        "D(BIRATE(-1)) -0.024848 0.434242 0.014375 0.135322 -0.132469 "
+        "(0.28117) (0.45730) (0.24217) (0.17314) (0.14386) "
+        "[-0.08837] [0.94958] [0.05936] [0.78156] [-0.92084] "
+        "D(FEDRATE(-1)) 0.212935 0.497859 0.214084 0.347075 0.780078 "
+        "(0.26679) (0.43391) (0.22979) (0.16429) (0.13650) "
+        "[0.79814] [1.14738] [0.93166] [2.11261] [5.71491]"
+    )
+    row = {
+        "id": 17, "document_id": "doc-1", "title": "VECM paper",
+        "canonical_url": "https://example.org/paper", "original_url": "https://example.org/paper",
+        "doi": "10.1000/example", "author": "A Author", "published_at": "2025-01-01",
+        "source_name": "Example Journal", "source_domain": "example.org",
+        "source_category": "journal", "document_type": "article",
+        "content_type": "application/pdf", "score_total": 80, "score_band": "A",
+        "rights_review": "permission_granted", "evidence_scope": "full_text",
+        "heading": "VECM results", "chunk_index": 17, "combined_score": 2.7,
+        "content": passage,
+    }
+
+    monkeypatch.setattr(rag, "retrieve", lambda *args, **kwargs: [row])
+    monkeypatch.setattr(
+        "gie.config.get_settings",
+        lambda: SimpleNamespace(rag_min_score=0.0, rag_context_char_limit=20000),
+    )
+
+    result = rag.answer(
+        "Report the four macroeconomic lagged predictors in the D(KURS) equation in Table 4, "
+        "with coefficients and t-statistics. Exclude D(KURS(-1))."
+    )
+
+    assert result["answer_method"] == "deterministic_vecm_table_extraction"
+    assert result["llm_used"] is False
+    assert result["citation_validation"]["validation_level"] == "deterministic_structured_table_extraction"
+    assert "0.106215" in result["answer"]
+    assert "0.044861" in result["answer"]
+    assert "-0.024848" in result["answer"]
+    assert "0.212935" in result["answer"]
+    assert "0.023968" not in result["answer"]
