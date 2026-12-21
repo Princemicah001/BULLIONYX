@@ -19,7 +19,7 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - Explainable six-factor scoring: authority, methodology, XAU/USD relevance, verifiability, recency and completeness, plus a separate metadata/extraction confidence label.
 - Separate human review and automated quality-triage decisions. **A quality accept is not a human approval or rights clearance.**
 - Evidence-backed rights review. Cleared documents require a public HTTPS evidence URL and reviewer notes; `open_license_verified` additionally requires an allowlisted CC BY, CC BY-SA or CC0 licence URL.
-- Every non-duplicate local record with at least 150 characters of extracted text or abstract can be indexed. Retrieval uses all indexed chunks; source, quality and rights-review fields remain attached as provenance rather than serving as technical access gates.
+- Every non-duplicate titled local record can be indexed. Full extracted text is preferred, an abstract is the next fallback, and records without either are represented by bibliographic metadata. Metadata-only results are labelled as discovery leads, not research findings. Retrieval uses all indexed chunks; source, quality and rights-review fields remain attached as provenance rather than serving as technical access gates.
 - Heading-aware, sentence-preserving chunking with overlap.
 - Lightweight local ONNX embeddings using FastEmbed with `BAAI/bge-small-en-v1.5` (384 dimensions by default), avoiding the large PyTorch dependency stack.
 - PostgreSQL + pgvector hybrid vector/keyword search.
