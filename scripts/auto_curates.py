@@ -1,12 +1,8 @@
-"""Automated rules-based curation of the verified PDF corpus.
+"""Automated quality triage for the verified PDF corpus.
 
-Applies defensible thresholds to the six-factor scores, authority prior, and
-document status to separate clearly high-quality sources from clearly
-low-quality ones. This is programmatic triage (not human reading), but it
-lets us scale the accept/reject/quarantine decision across 2,000+ documents.
-
-Defaults are conservative: a document must clear multiple quality bars to be
-auto-accepted; anything ambiguous is quarantined for your review.
+This is programmatic quality triage only. It writes curation_decision and
+never writes human_decision or rights_review. A quality score cannot establish
+copyright, licence terms, permission or lawful reuse.
 
 Run:
 
@@ -47,9 +43,6 @@ REJECT_MAX_AUTHORITY = 40.0    # very low authority prior
 # ---------------------------------------------------------------------------
 NONINDEXABLE_STATUSES = {"metadata_only", "duplicate_reference", "failed", "needs_ocr"}
 
-RIGHTS_APPROVED = "approved_internal_indexing"
-RIGHTS_BLOCKED = "blocked"
-
 NOTES_ACCEPT = (
     "Auto-curated: cleared quality thresholds "
     f"(total>={ACCEPT_MIN_TOTAL}, authority>={ACCEPT_MIN_AUTHORITY}, "
@@ -71,17 +64,18 @@ def eligible_rows(conn) -> list[dict[str, Any]]:
         conn.execute(
             """
             SELECT id, canonical_url, title, score_total, score_band,
-                   metadata->>'rights_review' AS rights_review,
                    COALESCE(metadata->>'authority_base', '0') AS authority_base,
                    metadata->>'source_domain' AS source_domain,
-                   status, content_type, human_decision
+                   status, content_type, human_decision, curation_decision
             FROM documents
             WHERE content_type = 'application/pdf'
               AND file_path IS NOT NULL
               AND sha256 IS NOT NULL
-              AND COALESCE(metadata->>'pdf_validation', 'legacy_unverified') <> 'failed'
+              AND COALESCE(metadata->>'pdf_validation', 'legacy_unverified') = 'passed'
               AND extracted_text IS NOT NULL
               AND length(extracted_text) >= 150
+              AND human_decision IS NULL
+              AND curation_decision IS NULL
             ORDER BY score_total DESC NULLS LAST
             """,
         ).fetchall()
@@ -103,91 +97,48 @@ def curate(
             status = row["status"]
             content_type = row["content_type"]
 
-            # Never index non-document statuses.
+            # Quality decisions never alter legal rights-review states.
             if status in NONINDEXABLE_STATUSES or content_type in NONINDEXABLE_STATUSES:
-                cur.execute(
-                    """
-                    UPDATE documents
-                       SET human_decision = 'reject',
-                           human_notes = %s,
-                           updated_at = NOW()
-                     WHERE id = %s
-                    """,
-                    (NOTES_REJECT, doc_id),
-                )
-                cur.execute(
-                    """
-                    UPDATE documents
-                       SET metadata = metadata || jsonb_build_object(
-                               'rights_review', %s::text,
-                               'rights_reviewed_at', NOW()::text,
-                               'rights_notes', %s::text
-                           ),
-                           updated_at = NOW()
-                     WHERE id = %s
-                    """,
-                    (RIGHTS_BLOCKED, "non-indexable status/content type", doc_id),
-                )
-                counts["skip_nonindexable"] += 1
-                continue
-
-            try:
-                total = float(row["score_total"] or 0)
-                authority = float(row["authority_base"] or 0)
-            except (TypeError, ValueError):
-                total, authority = 0.0, 0.0
-
-            # Auto-accept: clears score_total + authority bars. score_total already
-            # weights relevance and verifiability (from score_json components),
-            # so no separate sub-check is needed.
-            if (
-                total >= accept_min_total
-                and authority >= accept_min_authority
-            ):
-                decision = "accept"
-                rights = RIGHTS_APPROVED
-                notes = NOTES_ACCEPT
-                counts["accept"] += 1
-            # Auto-reject: clearly below bar.
-            elif total <= reject_max_total or authority <= reject_max_authority:
                 decision = "reject"
-                rights = RIGHTS_BLOCKED
-                notes = NOTES_REJECT
-                counts["reject"] += 1
-            # Quarantine: mid-range, hold for human review.
+                notes = NOTES_REJECT + " Non-indexable content/status."
+                counts["skip_nonindexable"] += 1
             else:
-                decision = "quarantine"
-                rights = "pending_human_review"
-                notes = NOTES_QUARANTINE
-                counts["quarantine"] += 1
+                try:
+                    total = float(row["score_total"] or 0)
+                    authority = float(row["authority_base"] or 0)
+                except (TypeError, ValueError):
+                    total, authority = 0.0, 0.0
+
+                if total >= accept_min_total and authority >= accept_min_authority:
+                    decision = "accept"
+                    notes = NOTES_ACCEPT
+                    counts["accept"] += 1
+                elif total <= reject_max_total or authority <= reject_max_authority:
+                    decision = "reject"
+                    notes = NOTES_REJECT
+                    counts["reject"] += 1
+                else:
+                    decision = "quarantine"
+                    notes = NOTES_QUARANTINE
+                    counts["quarantine"] += 1
 
             cur.execute(
                 """
                 UPDATE documents
-                   SET human_decision = %s,
-                       human_score = COALESCE(human_score, score_total),
-                       human_notes = %s,
+                   SET curation_decision = %s,
+                       curation_method = 'automated_quality_triage',
+                       curation_notes = %s,
+                       curation_decided_at = NOW(),
                        updated_at = NOW()
                  WHERE id = %s
-                """,
-                (decision, notes, doc_id),
-            )
-            cur.execute(
+                   AND human_decision IS NULL
+                   AND curation_decision IS NULL
                 """
-                UPDATE documents
-                   SET metadata = metadata || jsonb_build_object(
-                           'rights_review', %s::text,
-                           'rights_reviewed_at', NOW()::text,
-                           'rights_notes', %s::text
-                       ),
-                       updated_at = NOW()
-                 WHERE id = %s
-                """,
-                (rights, notes, doc_id),
+                ,
+                (decision, notes, doc_id),
             )
 
     return counts
-
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Auto-curate verified PDF corpus")
@@ -206,7 +157,7 @@ def main() -> int:
     settings = get_settings()
     with psycopg.connect(settings.database_url, row_factory=dict_row) as conn:
         rows = eligible_rows(conn)
-        print(f"Eligible validated PDFs to curate: {len(rows)}")
+        print(f"Eligible validated PDFs without human/prior curation decisions: {len(rows)}")
         if args.dry_run:
             # Simulate without writing.
             accept = reject = quarantine = skip = 0
@@ -229,9 +180,9 @@ def main() -> int:
                     quarantine += 1
             print(json.dumps({
                 "dry_run": True,
-                "auto_accept": accept,
-                "auto_reject": reject,
-                "quarantine": quarantine,
+                "quality_auto_accept": accept,
+                "quality_auto_reject": reject,
+                "quality_quarantine": quarantine,
                 "skip_nonindexable": skip,
             }, indent=2))
             return 0
@@ -242,7 +193,7 @@ def main() -> int:
             reject_max_total, reject_max_authority,
         )
         conn.commit()
-        print(json.dumps(result, indent=2))
+        print(json.dumps({**result, "rights_review_changed": 0, "human_decision_changed": 0}, indent=2))
     return 0
 
 
