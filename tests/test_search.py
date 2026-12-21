@@ -37,3 +37,8 @@ def test_standalone_question_does_not_mix_previous_topic():
     history = [{"role": "user", "content": "Explain real yields and gold."}]
     query = "How does CFTC speculative positioning relate to gold returns?"
     assert retrieval_query(query, history) == query
+
+def test_short_new_topic_does_not_inherit_previous_question():
+    history = [{"role": "user", "content": "Explain real yields and gold."}]
+    query = "COT positioning?"
+    assert retrieval_query(query, history) == query
