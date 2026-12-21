@@ -44,35 +44,40 @@ def test_short_new_topic_does_not_inherit_previous_question():
     assert retrieval_query(query, history) == query
 
 
-def test_grouped_gold_macro_query_uses_and_between_concepts():
+def test_grouped_gold_macro_query_uses_compact_concept_anchors():
     query = grouped_tsquery(
         "How do US real interest rates and the dollar influence gold prices?"
     )
     assert query
     assert " & " in query
-    assert "(real | interest | rate | rates | yield | yields | treasury | tips | birate | fedrate)" in query
-    assert "(dollar | usd | dxy | rupiah | idr | indonesian | indonesia | exchange | currency | forex | fx | kurs)" in query
     assert "(gold | xauusd | xau | bullion)" in query
+    assert "(dollar | usd | dxy)" in query
+    assert "treasury" in query
 
 
-def test_grouped_query_supports_rupiah_inflation_and_interest_rate_research():
+def test_grouped_query_uses_rupiah_as_a_selective_currency_anchor():
     query = grouped_tsquery(
         "Explain the methodology for Indonesian inflation and interest rates against the Rupiah USD exchange rate."
     )
     assert query
-    assert "(inflation | cpi | pce | price | prices | inflasiidn | inflasias)" in query
-    assert "(real | interest | rate | rates | yield | yields | treasury | tips | birate | fedrate)" in query
-    assert "(dollar | usd | dxy | rupiah | idr | indonesian | indonesia | exchange | currency | forex | fx | kurs)" in query
+    assert "(rupiah | idr)" in query
+    assert "(inflation | cpi | pce | inflasiidn | inflasias)" in query
+    assert "(interest | rate | rates | yield | yields | treasury | tips | birate | fedrate)" in query
+    assert "currency | exchange | forex" not in query
 
 
 def test_grouped_query_recognizes_table_variable_abbreviations():
     query = grouped_tsquery(
         "Indonesian inflation, Bank Indonesia rate, Fed rate and Rupiah exchange rate."
     )
-    assert "inflasiidn" in query
+    assert "(rupiah | idr)" in query
+    assert "inflation" in query
     assert "birate" in query
     assert "fedrate" in query
-    assert "kurs" in query
+
+
+def test_grouped_query_rejects_single_concept_as_broad_fallback():
+    assert grouped_tsquery("COT positioning") == ""
 
 
 def test_grouped_query_rejects_single_concept_as_broad_fallback():
