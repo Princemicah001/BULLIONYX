@@ -118,17 +118,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(exc)})
             return
 
-        settings = get_settings()
-        if not settings.llm_api_key.strip():
-            self._send_json(503, {
-                "error": "Groq is not configured. Add your key as LLM_API_KEY in the project .env file, then restart the chat server."
-            })
-            return
-        if not settings.llm_model.strip():
-            self._send_json(503, {
-                "error": "LLM_MODEL is empty. Set a Groq-supported model in .env and restart the chat server."
-            })
-            return
+        # The RAG orchestrator decides whether Groq is needed. Deterministic
+        # structured extraction and retrieval-only evidence must work without an LLM key.
 
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -174,7 +165,7 @@ def main() -> None:
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
     print(f"BULLIONYX research chat: http://{HOST}:{PORT}")
-    print("RAG: PostgreSQL GIN retrieval → bounded evidence context → Groq synthesis")
+    print("RAG: PostgreSQL GIN retrieval → structured extraction or bounded Groq synthesis")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
