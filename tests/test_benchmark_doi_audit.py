@@ -26,4 +26,14 @@ def test_classify_retrieval_eligible_record():
         "status": "indexed",
         "human_decision": "accept",
         "rights_review": "approved_internal_indexing",
+        "rights_evidence_url": "https://publisher.example/licence",
     }]) == "retrieval_eligible"
+
+
+def test_indexed_record_without_rights_evidence_is_excluded():
+    assert classify_records([{
+        "status": "indexed",
+        "curation_decision": "accept",
+        "rights_review": "approved_internal_indexing",
+        "rights_evidence_url": None,
+    }]) == "indexed_but_excluded"
