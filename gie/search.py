@@ -133,7 +133,7 @@ _CONCEPTS = {
         "tips", "birate", "fedrate",
     ),
     "inflation": (
-        "inflation", "cpi", "pce", "price", "prices", "inflasiidn", "inflasias",
+        "inflation", "cpi", "pce", "inflasiidn", "inflasias",
     ),
     "policy": (
         "fed", "federal", "reserve", "fomc", "monetary", "tightening", "easing",
