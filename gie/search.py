@@ -151,18 +151,27 @@ _TOKEN_TO_CONCEPT = {
 _CONCEPT_PRIORITY = (
     "gold", "positioning", "currency", "inflation", "rates", "policy", "demand", "risk"
 )
+_INTENT_GROUPS = {
+    "methodology": (
+        "method", "methodology", "quantitative", "econometric", "variables",
+        "sample", "observations", "test", "tests", "stationarity", "adf",
+        "augmented", "dickey", "johansen", "cointegration", "vecm", "eviews",
+        "data",
+    ),
+    "results": (
+        "table", "coefficient", "coefficients", "estimate", "estimates",
+        "statistic", "statistics", "short", "run", "long", "significance",
+        "pvalue", "standard", "errors",
+    ),
+}
 
 
-def grouped_tsquery(query: str, max_groups: int = 3) -> str:
-    """Build a compact, high-selectivity fallback query from concept anchors.
-
-    Prioritise distinctive instrument/market terms and use narrow aliases when
-    the query explicitly names Rupiah/IDR or the US dollar. This avoids the
-    large synonym cross-products that made fallback retrieval time out.
-    """
+def grouped_tsquery(query: str, max_groups: int = 4) -> str:
+    """Build a selective query with market anchors and research-section intent."""
+    q = (query or "").lower()
     tokens = {
         token.lower()
-        for token in re.findall(r"[a-zA-Z0-9]{2,}", query)
+        for token in re.findall(r"[a-zA-Z0-9]{2,}", q)
         if token.lower() not in _STOP_WORDS
     }
     selected = {
@@ -174,11 +183,25 @@ def grouped_tsquery(query: str, max_groups: int = 3) -> str:
         return ""
 
     ordered = [concept for concept in _CONCEPT_PRIORITY if concept in selected]
-    ordered = ordered[: max(2, min(int(max_groups), 4))]
+    if re.search(
+        r"\b(method|methodology|methodological|variables?|sample|observations?|"
+        r"econometric|statistical tests?|study period|data frequency|data sources?)\b",
+        q,
+    ):
+        ordered.append("methodology")
+    elif re.search(
+        r"\b(table|coefficients?|t[- ]?statistics?|short[- ]run|long[- ]run|"
+        r"estimates?|numerical results?|significance|p[- ]values?)\b",
+        q,
+    ):
+        ordered.append("results")
 
+    ordered = ordered[: max(2, min(int(max_groups), 4))]
     groups: list[str] = []
     for concept in ordered:
-        if concept == "currency":
+        if concept in _INTENT_GROUPS:
+            aliases = _INTENT_GROUPS[concept]
+        elif concept == "currency":
             if tokens & {"rupiah", "idr"}:
                 aliases = ("rupiah", "idr")
             elif tokens & {"dollar", "usd", "dxy"}:
@@ -196,7 +219,6 @@ def grouped_tsquery(query: str, max_groups: int = 3) -> str:
         else:
             aliases = _CONCEPTS[concept]
         groups.append("(" + " | ".join(aliases) + ")")
-
     return " & ".join(groups)
 
 
@@ -243,7 +265,7 @@ def passage_relevance_boost(query: str, heading: str | None, content: str | None
     if results_intent:
         if re.search(
             r"vector error correction estimates|d\(kurs\)|table\s*4|"
-            r"cointegrating eq|error correction",
+            r"cointegrating eq|standard errors in|t-statistics in",
             text,
         ):
             boost += 0.22
