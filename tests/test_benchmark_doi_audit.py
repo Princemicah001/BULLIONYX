@@ -28,6 +28,7 @@ def test_classify_retrieval_eligible_record():
         "rights_review": "pending_human_review",
         "rights_evidence_url": None,
         "chunk_count": 4,
+        "research_chunk_count": 4,
     }]) == "retrieval_eligible"
 
 
@@ -38,3 +39,13 @@ def test_indexed_record_without_chunks_is_not_searchable():
         "rights_evidence_url": None,
         "chunk_count": 0,
     }]) == "indexed_but_excluded"
+
+
+
+def test_metadata_only_indexed_doi_is_a_searchable_lead_not_evidence_coverage():
+    assert classify_records([{
+        "status": "indexed",
+        "rights_review": "pending_human_review",
+        "chunk_count": 1,
+        "research_chunk_count": 0,
+    }]) == "metadata_only_lead"
