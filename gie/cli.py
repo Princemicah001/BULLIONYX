@@ -335,6 +335,7 @@ def main() -> None:
             totals = {
                 "documents_indexed": 0,
                 "chunks_indexed": 0,
+                "vectorized_chunks": 0,
                 "documents_seen": 0,
                 "batches": 0,
             }
