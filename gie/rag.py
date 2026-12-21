@@ -435,6 +435,10 @@ def answer(
     if deterministic_table_answer is not None:
         if on_token is not None:
             on_token(deterministic_table_answer)
+        table_values_verified = (
+            "No coefficients or t-statistics are reported" not in deterministic_table_answer
+            and "No numerical answer is generated" not in deterministic_table_answer
+        )
         return {
             "answer": deterministic_table_answer,
             "sources": sources,
@@ -456,8 +460,8 @@ def answer(
                 "has_citations": True,
                 "unknown_labels": [],
                 "used_labels": [sources[0]["label"]] if sources else [],
-                "validation_level": "deterministic_structured_table_extraction",
-                "claim_entailment_verified": True,
+                "validation_level": "deterministic_structured_table_extraction" if table_values_verified else "table_parse_failed_closed",
+                "claim_entailment_verified": table_values_verified,
                 "note": "Requested values were extracted from the cited passage using explicit equation-column and predictor-row coordinates. This does not independently verify original PDF rendering.",
             },
         }
