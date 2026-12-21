@@ -65,6 +65,8 @@ def index_documents(limit: int = 100) -> dict[str, int]:
             raise RuntimeError("Embedding count did not match the number of new chunks.")
         for item, vector in zip(flat_chunks, vectors):
             item["embedding"] = vector
+            item["metadata"]["embedding_model"] = get_settings().embedding_model
+            item["metadata"]["embedding_dimensions"] = get_settings().embedding_dimension
         vectorized_chunks = len(vectors)
 
     indexed_docs = 0
