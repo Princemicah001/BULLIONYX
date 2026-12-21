@@ -105,7 +105,7 @@ def _source_metadata(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-_TABLE_NUMBER = r"[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[Ee][-+]?\\d+)?"
+_TABLE_NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?"
 
 
 def _vecm_table_annotation(body: str) -> str | None:
@@ -116,21 +116,21 @@ def _vecm_table_annotation(body: str) -> str | None:
     contains a complete coefficient, standard-error and t-statistic vector.
     """
     header = re.search(
-        r"Error Correction:\\s*(?P<columns>.*?)\\s+CointEq1\\b",
+        r"Error Correction:\s*(?P<columns>.*?)\s+CointEq1\b",
         body,
         flags=re.IGNORECASE | re.DOTALL,
     )
     if not header:
         return None
 
-    columns = re.findall(r"\\bD\\([A-Z0-9_]+\\)", header.group("columns"), flags=re.IGNORECASE)
+    columns = re.findall(r"\bD\([A-Z0-9_]+\)", header.group("columns"), flags=re.IGNORECASE)
     if len(columns) < 2:
         return None
 
     data_start = header.end() - len("CointEq1")
     table_text = body[data_start:]
     row_matches = list(re.finditer(
-        r"(?<![A-Za-z0-9_])(?P<label>CointEq1|D\\([A-Z0-9_]+\\(-1\\)\\))\\s+",
+        r"(?<![A-Za-z0-9_])(?P<label>CointEq1|D\([A-Z0-9_]+\(-1\)\))\s+",
         table_text,
         flags=re.IGNORECASE,
     ))
@@ -147,11 +147,11 @@ def _vecm_table_annotation(body: str) -> str | None:
         coefficient_text = segment.split("(", 1)[0]
         coefficients = re.findall(_TABLE_NUMBER, coefficient_text)
         standard_errors = re.findall(
-            rf"\\(\\s*({_TABLE_NUMBER})\\s*\\)",
+            rf"\(\s*({_TABLE_NUMBER})\s*\)",
             segment,
         )
         t_statistics = re.findall(
-            rf"\\[\\s*({_TABLE_NUMBER})\\s*\\]",
+            rf"\[\s*({_TABLE_NUMBER})\s*\]",
             segment,
         )
         expected = len(columns)
@@ -175,7 +175,7 @@ def _vecm_table_annotation(body: str) -> str | None:
             in zip(columns, coefficients, standard_errors, t_statistics)
         ]
         lines.append(f"Row {label}: " + " | ".join(cells))
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 def _prepare_evidence(rows: list[dict[str, Any]], max_chars: int) -> tuple[list[dict[str, Any]], str]:
