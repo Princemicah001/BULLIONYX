@@ -508,7 +508,6 @@ def answer(
             ]
         return result
 
-    from openai import OpenAI
     history_messages = []
     for item in (history or [])[-8:]:
         role = item.get("role")
@@ -553,6 +552,8 @@ def answer(
             on_token(piece)
 
     try:
+        from openai import OpenAI
+
         client = OpenAI(
             api_key=settings.llm_api_key,
             base_url=settings.llm_base_url,
