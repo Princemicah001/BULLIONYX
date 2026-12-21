@@ -68,8 +68,9 @@ def apply_migration(conn) -> dict:
                       END,
                       metadata = CASE
                           WHEN metadata->>'rights_notes' LIKE %s THEN
-                              metadata || jsonb_build_object(
+                              (metadata - 'rights_notes') || jsonb_build_object(
                                   'rights_previous_state', COALESCE(metadata->>'rights_review', 'missing'),
+                                  'rights_previous_notes', metadata->>'rights_notes',
                                   'rights_review', 'pending_human_review',
                                   'rights_remediation_at', NOW()::text,
                                   'rights_remediation_reason',
