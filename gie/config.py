@@ -29,7 +29,6 @@ class Settings(BaseSettings):
     crossref_mailto: str = ""
     fred_api_key: str = ""
     twelve_data_api_key: str = ""
-    embedding_model: str = "BAAI/bge-small-en-v1.5"
     embedding_dimension: int = 384
     llm_provider: str = "groq"
     llm_api_key: str = ""
@@ -38,7 +37,6 @@ class Settings(BaseSettings):
     rag_top_k: int = 8
     rag_min_score: float = 0.15
     rag_fusion_k: int = 60
-    rag_vector_weight: float = 1.0
     rag_text_weight: float = 1.0
     rag_max_per_document: int = 2
     rag_max_per_domain: int = 3
