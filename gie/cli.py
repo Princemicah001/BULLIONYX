@@ -123,6 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=100, help="Maximum documents to index in one batch")
     p.add_argument("--all", dest="index_all", action="store_true", help="Index every remaining document in bounded batches")
     p.add_argument("--batch-size", type=int, default=100, help="Batch size used with --all (1–1000)")
+    p = sub.add_parser("vectorize", help="Create or refresh dense vectors for every indexed corpus chunk")
+    p.add_argument("--batch-size", type=int, default=64, help="Embedding batch size (1–256)")
+    p.add_argument("--limit", type=int, default=None, help="Optional maximum number of chunks to embed in this run")
 
     p = sub.add_parser("export-review", help="Export scorecard CSV for human review")
     p.add_argument("--out", type=Path, default=Path("data/reports/document_review.csv"))
@@ -353,6 +356,13 @@ def main() -> None:
                 ):
                     break
             print(json.dumps({"index_complete": True, **totals}, indent=2))
+
+    elif args.command == "vectorize":
+        init_db()
+        if not 1 <= args.batch_size <= 256:
+            raise SystemExit("--batch-size must be between 1 and 256")
+        from .pipeline import vectorize_chunks
+        print(json.dumps(vectorize_chunks(args.batch_size, args.limit), indent=2))
 
     elif args.command == "export-review":
         init_db()
