@@ -56,10 +56,15 @@ def classify_records(records: list[dict[str, Any]]) -> str:
     if not records:
         return "not_in_database"
     if any(
-        row.get("status") == "indexed" and int(row.get("chunk_count") or 0) > 0
+        row.get("status") == "indexed" and int(row.get("research_chunk_count") or 0) > 0
         for row in records
     ):
         return "retrieval_eligible"
+    if any(
+        row.get("status") == "indexed" and int(row.get("chunk_count") or 0) > 0
+        for row in records
+    ):
+        return "metadata_only_lead"
     if any(row.get("status") == "indexed" for row in records):
         return "indexed_but_excluded"
     return "present_but_not_indexed"
@@ -135,6 +140,7 @@ def collect_diagnostic(dataset: Path = DEFAULT_DATASET) -> dict[str, Any]:
             state: counts.get(state, 0)
             for state in (
                 "retrieval_eligible",
+                "metadata_only_lead",
                 "indexed_but_excluded",
                 "present_but_not_indexed",
                 "not_in_database",
