@@ -214,26 +214,26 @@ def passage_relevance_boost(query: str, heading: str | None, content: str | None
     boost = 0.0
 
     method_intent = bool(re.search(
-        r"\\b(method|methodology|methodological|variables?|sample|observations?|"
-        r"econometric|statistical tests?|study period|data frequency|data sources?)\\b",
+        r"\b(method|methodology|methodological|variables?|sample|observations?|"
+        r"econometric|statistical tests?|study period|data frequency|data sources?)\b",
         q,
     ))
     results_intent = bool(re.search(
-        r"\\b(table|coefficients?|t[- ]?statistics?|short[- ]run|long[- ]run|"
-        r"estimates?|numerical results?|significance|p[- ]values?)\\b",
+        r"\b(table|coefficients?|t[- ]?statistics?|short[- ]run|long[- ]run|"
+        r"estimates?|numerical results?|significance|p[- ]values?)\b",
         q,
     ))
 
     if method_intent:
         if re.search(
-            r"\\b(method|methodology|quantitative|research design|data used|"
-            r"variables used|study period|sample)\\b",
+            r"\b(method|methodology|quantitative|research design|data used|"
+            r"variables used|study period|sample)\b",
             text,
         ):
             boost += 0.18
         if re.search(
-            r"augmented dickey|\\badf\\b|johansen|cointegration|stationarity|"
-            r"eviews|included observations|sample \\(adjusted\\)",
+            r"augmented dickey|\badf\b|johansen|cointegration|stationarity|"
+            r"eviews|included observations|sample \(adjusted\)",
             text,
         ):
             boost += 0.12
@@ -242,13 +242,13 @@ def passage_relevance_boost(query: str, heading: str | None, content: str | None
 
     if results_intent:
         if re.search(
-            r"vector error correction estimates|d\\(kurs\\)|table\\s*4|"
+            r"vector error correction estimates|d\(kurs\)|table\s*4|"
             r"cointegrating eq|error correction",
             text,
         ):
             boost += 0.22
         if re.search(
-            r"t-statistics?|standard errors?|coefficient|\\[[+-]?\\s*\\d",
+            r"t-statistics?|standard errors?|coefficient|\[[+-]?\s*\d",
             text,
         ):
             boost += 0.13
@@ -259,7 +259,7 @@ def passage_relevance_boost(query: str, heading: str | None, content: str | None
 def query_requests_single_document_detail(query: str) -> bool:
     """Detect questions explicitly asking about one named/referenced paper or study."""
     return bool(re.search(
-        r"\\b(the|this|that) (paper|study|article)\\b|"
-        r"\\baccording to (the|this) (paper|study)\\b",
+        r"\b(the|this|that) (paper|study|article)\b|"
+        r"\baccording to (the|this) (paper|study)\b",
         (query or "").lower(),
     ))
