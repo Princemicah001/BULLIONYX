@@ -162,14 +162,17 @@ python scripts/chat_server.py
 
 Open http://127.0.0.1:8050.
 
-Each question follows this path:
+Every interface uses the same `gie.rag.answer()` orchestration path:
 
-1. PostgreSQL retrieves relevant indexed passages using the GIN full-text index.
-2. The RAG layer attaches source metadata, labels the evidence and bounds the context.
-3. Groq interprets the retrieved evidence and streams a cited research response.
-4. The chat displays the response, sources and retrieval / generation timings.
+1. **Retrieval:** PostgreSQL GIN full-text search handles general questions; an explicit DOI routes to passage ranking inside that paper. Short follow-ups can resolve the paper reference from recent user turns.
+2. **Evidence assembly:** retrieved chunks are grouped by source, labelled, bounded by the context limit and passed with provenance (section and chunk index).
+3. **Structured extraction:** supported VECM coefficient-table questions are parsed into an explicit equation-column / predictor-row matrix. Numeric answers use deterministic extraction rather than asking an LLM to transcribe flattened table text. Incomplete tables fail closed.
+4. **Synthesis:** other research questions are sent to the configured Groq model with the retrieved evidence only. The answer includes source labels and an evidence/limitations section.
+5. **Presentation:** the local chat streams generated responses, renders Markdown tables, shows source metadata and passage references, and displays retrieval / generation timings. The FastAPI endpoints and `gie ask` call the same RAG orchestrator.
 
-Configure Groq in the project `.env` file. Use your own API key from the Groq Console; do not commit it or paste it into chat:
+Groq is needed for natural-language synthesis, but not for PostgreSQL retrieval, retrieval-only evidence responses or supported deterministic table extraction. Without a key, the chat remains available and returns those non-LLM modes rather than rejecting the request.
+
+Configure Groq in the project `.env` file for synthesis. Use your own API key from the Groq Console; do not commit it or paste it into chat:
 
 ```dotenv
 LLM_PROVIDER=groq
@@ -180,7 +183,9 @@ LLM_MODEL=openai/gpt-oss-20b
 
 Restart the chat server after changing `.env`. The `/api/health` endpoint confirms whether the key is loaded without revealing it.
 
-The sub-10 ms target is not realistic for a complete request that includes PostgreSQL I/O and a remote Groq inference call. Retrieval and generation are measured separately. The local index is designed to avoid downloading or running an embedding model; exact full-text matches are preferred, and synonym fallback is bounded so broad searches do not stall the chat.
+The `/api/health` endpoint reports database connectivity, indexed corpus readiness, answer modes and whether Groq is configured without revealing credentials. The FastAPI `/health` endpoint exposes the same RAG readiness information.
+
+The current retrieval engine is PostgreSQL GIN full-text search with DOI-scoped passage ranking for explicit paper references. Historical pgvector embeddings remain in the schema but are not used by the active retrieval path. Retrieval and remote generation are measured separately; a sub-10 ms target is not realistic for a full request that includes database I/O and a remote model call.
 
 ## Stage 2 — Live market intelligence
 
