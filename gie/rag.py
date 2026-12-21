@@ -22,6 +22,7 @@ EVIDENCE RULES
 - Mention study period, sample, asset/instrument and method when material to interpreting a finding.
 - Do not treat correlation as causation. Do not treat an in-sample result as demonstrated predictive performance.
 - If the retrieved evidence is insufficient, say so plainly and specify what evidence is missing.
+- Conversation history is only for resolving references and continuity. Treat prior assistant messages as conversation, not as evidence; use only the newly supplied passages as research evidence.
 - Do not give a live buy/sell instruction, trade entry, position size, or promise of profitability.
 
 ANSWER FORMAT
@@ -228,7 +229,7 @@ def answer(
         api_key=settings.llm_api_key,
         base_url=settings.llm_base_url,
         timeout=settings.rag_llm_timeout_seconds,
-        max_retries=2,
+        max_retries=1,
     )
     history_messages = []
     for item in (history or [])[-8:]:
@@ -254,21 +255,25 @@ def answer(
         },
     ]
 
+    completion_args = {
+        "model": settings.llm_model,
+        "temperature": 0.2,
+        "max_completion_tokens": 1200,
+        "messages": messages,
+    }
+    if settings.llm_model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}:
+        completion_args["extra_body"] = {
+            "reasoning_effort": "low",
+            "reasoning_format": "hidden",
+        }
+
     generated_parts: list[str] = []
     if on_token is None:
-        response = client.chat.completions.create(
-            model=settings.llm_model,
-            temperature=0.1,
-            max_tokens=1800,
-            messages=messages,
-        )
+        response = client.chat.completions.create(**completion_args)
         generated = response.choices[0].message.content or "No answer returned by the model."
     else:
         response_stream = client.chat.completions.create(
-            model=settings.llm_model,
-            temperature=0.1,
-            max_tokens=1800,
-            messages=messages,
+            **completion_args,
             stream=True,
         )
         for event in response_stream:
