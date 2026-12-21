@@ -247,9 +247,18 @@ def write_report(path: Path) -> dict[str, Any]:
         "Source, quality and rights-review fields are retained for traceability; "
         "they do not block private technical retrieval from locally stored corpus data."
     )
+    from .embeddings import embeddings_configured
+
     report["rag_eligibility_note"] = (
-        "RAG retrieval uses PostgreSQL GIN-indexed full-text search over indexed passage text. "
-        "No local embedding model is required; Groq is used for answer synthesis."
+        "BULLIONYX routes each message through an LLM conversation/research classifier. "
+        "Research queries use DOI-scoped retrieval or pgvector plus PostgreSQL GIN lexical fusion "
+        "when a configured embedding provider has populated the corpus; otherwise GIN lexical "
+        "retrieval remains the fallback. Retrieved evidence is passed to Groq for synthesis."
     )
+    report["vector_readiness"] = {
+        "embedding_provider_configured": embeddings_configured(),
+        "vectorized_chunks": report.get("vectorized_chunks", 0),
+        "chunks_missing_embeddings": report.get("chunks_missing_embeddings", 0),
+    }
     json_dump(path, report)
     return report
