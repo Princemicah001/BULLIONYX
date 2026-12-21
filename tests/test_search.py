@@ -202,3 +202,90 @@ def test_explicit_single_paper_question_allows_more_same_document_passages():
     assert not query_requests_single_document_detail(
         "How do real interest rates influence gold prices?"
     )
+
+
+
+def test_extract_doi_from_text_and_strip_trailing_punctuation():
+    from gie.search import extract_doi
+
+    assert extract_doi(
+        "According to DOI 10.47191/jefms/v8-i5-72, explain the method."
+    ) == "10.47191/jefms/v8-i5-72"
+    assert extract_doi("No DOI appears here.") is None
+
+
+def test_paper_followup_resolves_doi_from_prior_user_turn():
+    from gie.search import resolve_reference_doi
+
+    history = [
+        {"role": "user", "content": "Find DOI 10.47191/jefms/v8-i5-72."},
+        {"role": "assistant", "content": "I found the paper."},
+    ]
+    assert resolve_reference_doi(
+        "According to the paper, what does Table 4 report?", history
+    ) == "10.47191/jefms/v8-i5-72"
+
+
+def test_independent_question_does_not_inherit_doi_from_history():
+    from gie.search import resolve_reference_doi
+
+    history = [
+        {"role": "user", "content": "Find DOI 10.47191/jefms/v8-i5-72."}
+    ]
+    assert resolve_reference_doi(
+        "How do real yields influence gold prices?", history
+    ) is None
+
+
+def test_doi_scoped_table_score_prefers_estimate_table_over_abstract():
+    from gie.search import passage_intent_score
+
+    query = (
+        "According to DOI 10.47191/jefms/v8-i5-72, extract the short-run "
+        "coefficients and t-statistics from Table 4."
+    )
+    abstract = passage_intent_score(
+        query,
+        None,
+        "The study uses the Vector Error Correction Model. US inflation has "
+        "a significant short-term effect with t statistic -2.17833."
+    )
+    table = passage_intent_score(
+        query,
+        "3. VECM Model",
+        "Vector Error Correction Estimates. Standard errors in parentheses "
+        "and t-statistics in brackets. D(KURS) D(INFLASIIDN) D(INFLASIAS) "
+        "D(BIRATE) D(FEDRATE). 0.106215 [1.13042] 0.044861 [0.21792] "
+        "-0.024848 [-0.08837] 0.212935 [0.79814]."
+    )
+    assert table > abstract + 0.5
+
+
+def test_doi_scoped_methodology_score_prefers_method_and_test_chunks():
+    from gie.search import passage_intent_score
+
+    query = (
+        "According to DOI 10.47191/jefms/v8-i5-72, explain the methodology, "
+        "study period, variables, observations, model and statistical tests."
+    )
+    abstract = passage_intent_score(
+        query, None,
+        "This study examines inflation and interest rates using the VECM method."
+    )
+    method = passage_intent_score(
+        query, None,
+        "III. METHOD. This research uses a quantitative method with quarterly "
+        "data from 2013Q1 to 2023Q4. Variables used are Rupiah exchange rate, "
+        "Indonesian inflation, US inflation, BI Rate and FED Rate. VECM in EViews 12."
+    )
+    adf = passage_intent_score(
+        query, "1. Data Stationarity Test",
+        "Augmented Dickey-Fuller (ADF) test. All series were tested at level and first difference."
+    )
+    johansen = passage_intent_score(
+        query, "2. Cointegration Test",
+        "Johansen cointegration test. Included observations: 42 after adjustments."
+    )
+    assert method > abstract
+    assert adf > abstract
+    assert johansen > abstract
