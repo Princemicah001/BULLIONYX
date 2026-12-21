@@ -8,7 +8,8 @@ Run:
 
     .venv/bin/python scripts/auto_curates.py
 
-Then inspect the summary, adjust thresholds if desired, re-run, and finally:
+Then inspect quality decisions, perform rights review with evidence, and only
+after that run:
 
     .venv/bin/python scripts/fast_index.py --workers 8 --embed-batch 200
 """
@@ -47,12 +48,12 @@ NOTES_ACCEPT = (
     f"(score_total>={ACCEPT_MIN_TOTAL}, authority_base>={ACCEPT_MIN_AUTHORITY})."
 )
 NOTES_REJECT = (
-    "Auto-curated: failed quality thresholds "
+    "Automated quality triage rejected the record "
     f"(total<{REJECT_MAX_TOTAL} or authority<{REJECT_MAX_AUTHORITY} "
     f"or non-indexable status)."
 )
 NOTES_QUARANTINE = (
-    "Auto-curated: mid-range quality, held for human review."
+    "Automated quality triage marked the record for human review."
 )
 
 
