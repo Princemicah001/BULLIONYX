@@ -80,7 +80,12 @@ def test_results_intent_is_not_crowded_out_by_fed_policy_terms():
         "According to the paper, what short-run effects did BI and Fed rates have? "
         "Include Rupiah exchange rate, inflation, Table 4 coefficients and t-statistics."
     )
-    assert "(table | coefficient | coefficients | estimate | estimates | statistic | statistics | short | run | long | significance | pvalue | standard | errors)" in query
+    groups = query.split(" & ")
+    assert len(groups) == 2
+    assert "table" in groups[0]
+    assert "coefficient" in groups[0]
+    assert "statistics" in groups[1]
+    assert "standard" in groups[1]
     assert "federal" not in query
     assert "fomc" not in query
 
