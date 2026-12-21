@@ -31,7 +31,7 @@ def test_embeddings_are_requested_in_batches_and_return_in_input_order(monkeypat
         embedding_batch_size=2,
         embedding_timeout_seconds=20,
     )
-    monkeypatch.setattr("gie.config.get_settings", lambda: settings)
+    monkeypatch.setattr(embeddings, "get_settings", lambda: settings)
     monkeypatch.setattr(embeddings, "_get_client", lambda: SimpleNamespace(embeddings=FakeEmbeddings()))
 
     vectors = embeddings.embed_texts(["passage one", "passage two", "passage three"])
@@ -60,7 +60,7 @@ def test_embeddings_reject_provider_dimension_mismatch(monkeypatch):
         embedding_batch_size=64,
         embedding_timeout_seconds=20,
     )
-    monkeypatch.setattr("gie.config.get_settings", lambda: settings)
+    monkeypatch.setattr(embeddings, "get_settings", lambda: settings)
     monkeypatch.setattr(embeddings, "_get_client", lambda: SimpleNamespace(embeddings=FakeEmbeddings()))
 
     with pytest.raises(RuntimeError, match="PostgreSQL expects 384"):
