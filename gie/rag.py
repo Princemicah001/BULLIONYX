@@ -486,6 +486,8 @@ def answer(
             "retrieval_count": len(rows),
             "distinct_documents": len(sources),
             "llm_used": False,
+            "llm_attempted": False,
+            "answer_method": "retrieval_only_evidence" if evidence_sources else "metadata_only_no_research_evidence",
             "evidence_strength": evidence_strength,
             "research_evidence_sources": len(evidence_sources),
             "metadata_leads": len(metadata_leads),
