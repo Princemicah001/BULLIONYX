@@ -500,13 +500,6 @@ def answer(
         return result
 
     from openai import OpenAI
-
-    client = OpenAI(
-        api_key=settings.llm_api_key,
-        base_url=settings.llm_base_url,
-        timeout=settings.rag_llm_timeout_seconds,
-        max_retries=1,
-    )
     history_messages = []
     for item in (history or [])[-8:]:
         role = item.get("role")
@@ -550,22 +543,71 @@ def answer(
         if on_token is not None:
             on_token(piece)
 
-    if on_token is None:
-        response = client.chat.completions.create(**completion_args)
-        generated = response.choices[0].message.content or "No answer returned by the model."
-    else:
-        response_stream = client.chat.completions.create(
-            **completion_args,
-            stream=True,
+    try:
+        client = OpenAI(
+            api_key=settings.llm_api_key,
+            base_url=settings.llm_base_url,
+            timeout=settings.rag_llm_timeout_seconds,
+            max_retries=1,
         )
-        for event in response_stream:
-            if not event.choices:
-                continue
-            piece = event.choices[0].delta.content
-            if piece:
-                generated_parts.append(piece)
-                deliver_token(piece)
-        generated = "".join(generated_parts) or "No answer returned by the model."
+        if on_token is None:
+            response = client.chat.completions.create(**completion_args)
+            generated = response.choices[0].message.content or "No answer returned by the model."
+        else:
+            response_stream = client.chat.completions.create(
+                **completion_args,
+                stream=True,
+            )
+            for event in response_stream:
+                if not event.choices:
+                    continue
+                piece = event.choices[0].delta.content
+                if piece:
+                    generated_parts.append(piece)
+                    deliver_token(piece)
+            generated = "".join(generated_parts) or "No answer returned by the model."
+    except Exception as exc:
+        generation_ms = round((time.perf_counter() - generation_started) * 1000, 2)
+        log.warning("Groq synthesis unavailable (%s); returning retrieved evidence only", type(exc).__name__)
+        fallback_answer = (
+            _no_llm_evidence(context)
+            + f"\n\n[Groq synthesis unavailable ({type(exc).__name__}). "
+              "The retrieved passages are shown without a synthesized conclusion.]"
+        )
+        if on_token is not None:
+            try:
+                on_token(fallback_answer)
+            except Exception:
+                pass
+        return {
+            "answer": fallback_answer,
+            "sources": sources,
+            "retrieval_count": len(rows),
+            "distinct_documents": len(sources),
+            "llm_used": False,
+            "llm_attempted": True,
+            "answer_method": "retrieval_only_fallback",
+            "model": settings.llm_model,
+            "evidence_strength": evidence_strength,
+            "research_evidence_sources": len(evidence_sources),
+            "metadata_leads": len(metadata_leads),
+            "evidence_assessment_note": "Evidence strength counts only full-text and abstract sources. Metadata-only records are bibliographic leads, not research evidence.",
+            "generation_error": type(exc).__name__,
+            "performance": {
+                "retrieval_ms": retrieval_ms,
+                "generation_ms": generation_ms,
+                "first_token_ms": first_token_ms,
+            },
+            "citation_validation": {
+                "valid": True,
+                "has_citations": False,
+                "unknown_labels": [],
+                "used_labels": [],
+                "validation_level": "retrieval_only_no_synthesis",
+                "claim_entailment_verified": False,
+                "note": "No generated research claims were made; the response displays retrieved evidence only.",
+            },
+        }
     generation_ms = round((time.perf_counter() - generation_started) * 1000, 2)
     valid_labels = {str(source["label"]) for source in sources}
     generated, unknown_labels = _validate_citations(generated, valid_labels)
