@@ -341,12 +341,13 @@ def main() -> None:
             while True:
                 batch = index_documents(args.batch_size)
                 totals["batches"] += 1
-                for key in ("documents_indexed", "chunks_indexed", "documents_seen"):
+                for key in ("documents_indexed", "chunks_indexed", "vectorized_chunks", "documents_seen"):
                     totals[key] += int(batch.get(key, 0))
                 print(json.dumps({
                     "batch": totals["batches"],
                     "documents_indexed": batch.get("documents_indexed", 0),
                     "chunks_indexed": batch.get("chunks_indexed", 0),
+                    "vectorized_chunks": batch.get("vectorized_chunks", 0),
                     "documents_seen": batch.get("documents_seen", 0),
                     "totals": totals,
                 }), flush=True)
