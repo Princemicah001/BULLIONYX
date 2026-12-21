@@ -47,20 +47,47 @@ def enqueue_candidates(candidates: Iterable[Any]) -> int:
             return max(0, int(cur.rowcount))
 
 
-def claim_jobs(limit: int, lease_minutes: int = 120) -> list[dict[str, Any]]:
-    """Atomically claim due jobs; abandoned worker leases become claimable again."""
+def claim_jobs(
+    limit: int,
+    lease_minutes: int = 120,
+    canonical_urls: Iterable[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Atomically claim due jobs, optionally restricted to specific candidate URLs.
+
+    The default remains a global queue claim for the harvest worker. Targeted
+    acquisition workflows should pass canonical_urls so they cannot consume
+    unrelated jobs that were already waiting in the shared durable queue.
+    """
     if limit < 1:
         return []
+
+    canonical_filter: list[str] | None = None
+    if canonical_urls is not None:
+        canonical_filter = sorted({
+            canonicalize_url(str(url).strip())
+            for url in canonical_urls
+            if str(url).strip()
+        })
+        if not canonical_filter:
+            return []
+
     token = str(uuid.uuid4())
+    scope_sql = "AND canonical_url = ANY(%s)" if canonical_filter is not None else ""
+    parameters: tuple[Any, ...] = (
+        (lease_minutes, canonical_filter, limit, token)
+        if canonical_filter is not None
+        else (lease_minutes, limit, token)
+    )
     with connect() as conn:
         rows = conn.execute(
-            """WITH picked AS (
+            f"""WITH picked AS (
                    SELECT id
                    FROM acquisition_queue
                    WHERE (
                        (status IN ('pending','retry_wait') AND available_at <= NOW())
                        OR (status='processing' AND locked_at < NOW() - (%s * INTERVAL '1 minute'))
                    )
+                   {scope_sql}
                    ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, available_at, id
                    LIMIT %s
                    FOR UPDATE SKIP LOCKED
@@ -71,7 +98,7 @@ def claim_jobs(limit: int, lease_minutes: int = 120) -> list[dict[str, Any]]:
                FROM picked
                WHERE q.id=picked.id
                RETURNING q.id, q.canonical_url, q.candidate, q.attempts, q.max_attempts, q.lock_token""",
-            (lease_minutes, limit, token),
+            parameters,
         ).fetchall()
     return list(rows)
 
