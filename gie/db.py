@@ -387,9 +387,9 @@ def search_chunks(
     top_k: int = 8,
     filters: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Hybrid search using reciprocal-rank fusion and result diversification.
+    """Hybrid search across indexed, non-duplicate corpus passages.
 
-    Only explicitly accepted and rights-cleared documents are searchable.
+    Source-quality and review fields remain attached to each result as provenance.
     Vector and lexical candidate lists are ranked independently, then fused.
     """
     if not query or not query.strip():
