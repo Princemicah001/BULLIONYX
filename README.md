@@ -304,6 +304,12 @@ gie import-review data/reports/document_review.csv
 
 ### 6. Chunk and index the full catalogue
 
+If retrieval times out, first inspect the actual GIN index and PostgreSQL query plan. This is a read-only diagnostic:
+
+```bash
+python scripts/diagnose_retrieval.py
+```
+
 Benchmark retrieval independently of Groq so database search latency can be measured without model generation or embedding downloads:
 
 ```bash
