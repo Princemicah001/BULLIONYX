@@ -21,6 +21,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 from gie.config import get_settings
+from chat_ui import CHAT_HTML
+from gie.rag import answer as rag_answer
 
 HOST = "127.0.0.1"
 PORT = 8050
@@ -205,7 +207,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:20px;ma
 .brandline{display:flex;align-items:center;gap:11px}.mark{width:34px;height:34px;border-radius:11px;background:#111;color:#fff;display:grid;place-items:center;font-size:15px;font-weight:750;letter-spacing:-1px}
 h1{font-size:23px;line-height:1.1;letter-spacing:-.7px;margin:0;font-weight:720}.subtitle{font-size:12px;color:var(--muted);margin-top:5px}
 .header-right{display:flex;align-items:center;gap:12px}.live{display:flex;align-items:center;gap:8px;color:#248b49;font-size:12px;font-weight:650;background:#eaf7ee;border:1px solid #d6efdd;padding:8px 12px;border-radius:999px}.pulse{width:7px;height:7px;background:var(--green);border-radius:50%;animation:pulse 1.8s infinite}
-.refresh{border:1px solid var(--line);background:#fff;border-radius:999px;padding:9px 14px;font:600 12px inherit;color:var(--ink);cursor:pointer;transition:transform .18s,box-shadow .18s}.refresh:hover{transform:translateY(-1px);box-shadow:0 5px 15px #0000000d}
+.refresh{border:1px solid var(--line);background:#fff;border-radius:999px;padding:9px 14px;font:600 12px inherit;color:var(--ink);cursor:pointer;transition:transform .18s,box-shadow .18s}.refresh:hover{transform:translateY(-1px);box-shadow:0 5px 15px #0000000d}.chat-link{border:0;background:#171719;color:#fff;border-radius:999px;padding:9px 14px;font:600 12px inherit;text-decoration:none;transition:transform .18s,background .18s}.chat-link:hover{background:#343438;transform:translateY(-1px)}
 .section-head{display:flex;justify-content:space-between;align-items:end;margin:0 2px 13px}.section-head h2{font-size:14px;letter-spacing:-.2px;margin:0;font-weight:700}.section-head p{font-size:11px;color:var(--muted);margin:4px 0 0}
 .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:20px}
 .metric{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px 19px;min-height:118px;box-shadow:0 4px 18px #00000005;animation:rise .45s both;transition:transform .2s,border-color .2s}.metric:hover{transform:translateY(-2px);border-color:#c9c9d0}
@@ -275,7 +277,7 @@ def page(data: dict[str, Any]) -> str:
 <meta name="theme-color" content="#f5f5f7"><title>BULLIONYX · Corpus Monitor</title><style>{CSS}</style></head>
 <body><main class="shell">
 <header><div><div class="brandline"><div class="mark">B</div><h1>BULLIONYX</h1></div><div class="subtitle">Gold Intelligence Engine · Corpus operations</div></div>
-<div class="header-right"><div class="live"><span class="pulse"></span><span id="live-label">Live · read only</span></div><button class="refresh" onclick="load()">Refresh</button></div></header>
+<div class="header-right"><div class="live"><span class="pulse"></span><span id="live-label">Live · read only</span></div><a class="chat-link" href="/chat">Research chat ↗</a><button class="refresh" onclick="load()">Refresh</button></div></header>
 <div class="error" id="error"></div>
 <div class="section-head"><div><h2>Processing overview</h2><p>Live database snapshot · refreshed every {REFRESH_SECONDS} seconds</p></div><div class="subtitle" id="updated">{escape(data.get('updated_at','—'))}</div></div>
 <section class="grid">{card_html}</section>
@@ -293,6 +295,8 @@ def page(data: dict[str, Any]) -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, fmt: str, *args: Any) -> None:
         pass
 
@@ -304,7 +308,79 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self) -> None:
+        if self.path != "/api/chat":
+            self._send(404, b"not found", "text/plain; charset=utf-8")
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 1 or length > 65536:
+                raise ValueError("Request body must be between 1 byte and 64 KB.")
+            payload = json.loads(self.rfile.read(length))
+            question = str(payload.get("question") or "").strip()
+            if len(question) < 5 or len(question) > 4000:
+                raise ValueError("Question must contain 5 to 4,000 characters.")
+            top_k = max(1, min(int(payload.get("top_k") or 8), 20))
+            raw_history = payload.get("history") or []
+            if not isinstance(raw_history, list):
+                raise ValueError("History must be a list.")
+            history = []
+            for item in raw_history[-8:]:
+                if not isinstance(item, dict):
+                    continue
+                role = item.get("role")
+                content = str(item.get("content") or "").strip()
+                if role in {"user", "assistant"} and content:
+                    history.append({"role": role, "content": content[:3000]})
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            body = json.dumps({"error": str(exc)}).encode("utf-8")
+            self._send(400, body, "application/json; charset=utf-8")
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+        def emit(event: dict[str, Any]) -> None:
+            data = json.dumps(event, ensure_ascii=False, default=str).encode("utf-8") + b"\n"
+            chunk = f"{len(data):X}\r\n".encode("ascii") + data + b"\r\n"
+            self.wfile.write(chunk)
+            self.wfile.flush()
+
+        streamed = False
+        try:
+            def on_token(piece: str) -> None:
+                nonlocal streamed
+                streamed = True
+                emit({"type": "token", "text": piece})
+
+            result = rag_answer(
+                question,
+                top_k=top_k,
+                history=history,
+                on_token=on_token,
+            )
+            if not streamed and result.get("answer"):
+                emit({"type": "token", "text": result["answer"]})
+            emit({"type": "done", "result": result})
+        except Exception as exc:
+            emit({"type": "error", "message": f"Research request failed: {exc}"})
+        finally:
+            try:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def do_GET(self) -> None:
+        if self.path in {"/chat", "/chat/"}:
+            self._send(200, CHAT_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            return
         if self.path == "/":
             with store._lock:
                 snapshot = dict(store._data)
