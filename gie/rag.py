@@ -59,7 +59,7 @@ def _source_metadata(row: dict[str, Any]) -> dict[str, Any]:
         "source_category": row.get("source_category"),
         "document_type": row.get("document_type"),
         "content_type": row.get("content_type"),
-        "evidence_scope": "abstract_only" if row.get("content_type") == "metadata_only" else "full_text",
+        "evidence_scope": row.get("evidence_scope") or ("abstract_only" if row.get("content_type") == "metadata_only" else "full_text"),
         "document_score": row.get("score_total"),
         "document_score_band": row.get("score_band"),
         "rights_review": row.get("rights_review"),
@@ -164,9 +164,9 @@ def answer(
     if not rows:
         return {
             "answer": (
-                "I could not find sufficiently relevant, rights-cleared and human-approved passages in the indexed corpus. "
-                "This does not establish that no research exists. Check whether relevant documents have been downloaded, "
-                "approved, rights-cleared and indexed."
+                "I could not find sufficiently relevant passages in the indexed corpus. "
+                "This does not establish that no research exists. Check whether relevant documents have been acquired, "
+                "extracted and indexed."
             ),
             "sources": [],
             "retrieval_count": 0,
