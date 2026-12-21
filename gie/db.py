@@ -336,9 +336,14 @@ def save_chunks(document_id: str, chunks: list[dict[str, Any]]) -> int:
     return len(chunks)
 
 
-def chunks_for_embedding(model: str, limit: int = 64) -> list[dict[str, Any]]:
-    """Read passages missing the configured model's vector; safe to resume after interruption."""
+def chunks_for_embedding(
+    model: str,
+    dimensions: int | None = None,
+    limit: int = 64,
+) -> list[dict[str, Any]]:
+    """Read chunks missing a vector for the exact model/dimension pair."""
     limit = max(1, min(int(limit), 512))
+    expected_dimensions = int(dimensions or get_settings().embedding_dimension)
     with connect() as conn:
         return list(conn.execute(
             """SELECT c.id, c.search_text
@@ -349,10 +354,11 @@ def chunks_for_embedding(model: str, limit: int = 64) -> list[dict[str, Any]]:
                   AND (
                     c.embedding IS NULL
                     OR COALESCE(c.metadata->>'embedding_model', '') <> %s
+                    OR COALESCE(c.metadata->>'embedding_dimensions', '') <> %s
                   )
                 ORDER BY c.id
                 LIMIT %s""",
-            (str(model), limit),
+            (str(model), str(expected_dimensions), limit),
         ).fetchall())
 
 
