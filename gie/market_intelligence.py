@@ -352,7 +352,7 @@ async def sync_cftc_gold() -> dict[str, Any]:
         headers={"User-Agent": settings.user_agent},
     ) as client:
         response = await client.get(CFTC_GOLD_URL, params={
-            "$where": "upper(contract_market_name) like '%GOLD%'",
+            "$where": "contract_market_name like '%GOLD%'",
             "$order": "report_date_as_yyyy_mm_dd DESC",
             "$limit": "100",
         })
