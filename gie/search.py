@@ -79,11 +79,9 @@ def broad_tsquery(query: str, limit: int = 28) -> str:
 
 
 def is_contextual_followup(query: str) -> bool:
-    words = re.findall(r"[a-zA-Z0-9]+", query.lower())
-    if len(words) <= 5:
-        return True
+    """Recognise explicit conversational continuations, not every short query."""
     return bool(re.match(
-        r"^(and|what about|how about|why|then|therefore|in that case|what if|does that|would that|is that)\\b",
+        r"^(?:and\\b|what about\\b|how about\\b|why\\b|then\\b|therefore\\b|in that case\\b|what if\\b|does that\\b|would that\\b|is that\\b|same for\\b|during that\\b|what happened in\\b)",
         query.strip().lower(),
     ))
 
