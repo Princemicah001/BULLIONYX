@@ -261,6 +261,7 @@ Open the CSV in Excel or LibreOffice. Review provenance, licence, full text, aut
 - `rights_review`: `pending_human_review`, `open_license_verified`, `public_domain`, `permission_granted`, `approved_internal_indexing` or `blocked`.
 - `rights_evidence_url`: public HTTPS publisher/repository terms or permission evidence.
 - `rights_evidence_license_url`: exact licence URL; required for `open_license_verified`.
+- `rights_evidence_candidate_url` and `rights_evidence_license_candidate_url` are unverified leads surfaced by scholarly APIs. They are not accepted as rights evidence automatically. Check the actual publisher or repository page, then copy the verified source URL and licence URL into the evidence fields.
 - `rights_notes`: what was checked and why the rights state is justified.
 - `rights_reviewed_by`: reviewer identifier or initials.
 
