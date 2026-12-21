@@ -21,7 +21,11 @@ import psycopg
 from psycopg.rows import dict_row
 
 from gie.config import get_settings
-from chat_ui import CHAT_HTML
+try:
+    from .chat_ui import CHAT_HTML
+except ImportError:
+    from chat_ui import CHAT_HTML
+
 from gie.rag import answer as rag_answer
 
 HOST = "127.0.0.1"
@@ -121,7 +125,7 @@ class Store:
                 self._rate_per_sec = 0.0
             elif indexed > self._last_progress_indexed:
                 # Measure from the last observed commit, not the last 3-second poll.
-                # This prevents long embedding batches from artificially driving
+                # This prevents long indexing batches from artificially driving
                 # the estimated throughput toward zero between database commits.
                 elapsed = now - (self._last_progress_time or now)
                 delta = indexed - self._last_progress_indexed
@@ -243,8 +247,8 @@ def page(data: dict[str, Any]) -> str:
         ("documents", "Documents", "All stored records"),
         ("pdfs_acquired", "PDFs acquired", "Validated PDF files"),
         ("extracted_docs", "Text extracted", "Usable extracted text"),
-        ("indexed", "Indexed", "Documents embedded"),
-        ("chunks", "Chunks", "Stored vector passages"),
+        ("indexed", "Indexed", "Documents text-indexed"),
+        ("chunks", "Chunks", "Searchable text passages"),
         ("index_eligible", "Awaiting index", "Non-duplicate records"),
         ("metadata_only", "Metadata only", "Bibliographic leads"),
     ]
@@ -284,7 +288,7 @@ def page(data: dict[str, Any]) -> str:
 <section class="hero">
 <div class="hero-top"><div><div class="eyebrow">Estimated indexing time remaining</div><div class="eta" id="eta">{escape(data.get('eta_human','Calculating…'))}</div><div class="eta-note" id="remaining">{number('index_eligible')} documents remaining</div></div>
 <div class="rate"><strong id="rate">{float(data.get('index_rate_per_min') or 0):.1f} documents / min</strong><span>Rolling throughput estimate</span></div></div>
-<div class="progress-block"><div class="progress-label"><span>PDF acquisition target</span><strong id="progress-harvest">{float(data.get('progress_pct') or 0):.1f}%</strong></div><div class="track"><div class="fill green" id="harvest-fill" style="width:{float(data.get('progress_pct') or 0):.1f}%"></div></div><div class="progress-label" style="margin-top:17px"><span>Chunking &amp; embedding</span><strong id="progress-index">{float(data.get('index_progress_pct') or 0):.1f}%</strong></div><div class="track"><div class="fill" id="index-fill" style="width:{float(data.get('index_progress_pct') or 0):.1f}%"></div></div>
+<div class="progress-block"><div class="progress-label"><span>PDF acquisition target</span><strong id="progress-harvest">{float(data.get('progress_pct') or 0):.1f}%</strong></div><div class="track"><div class="fill green" id="harvest-fill" style="width:{float(data.get('progress_pct') or 0):.1f}%"></div></div><div class="progress-label" style="margin-top:17px"><span>Chunking &amp; full-text indexing</span><strong id="progress-index">{float(data.get('index_progress_pct') or 0):.1f}%</strong></div><div class="track"><div class="fill" id="index-fill" style="width:{float(data.get('index_progress_pct') or 0):.1f}%"></div></div>
 <div class="progress-label" style="margin-top:8px"><span id="harvest-fill-label">{number('pdfs_acquired')} / {TARGET_PDFS} PDFs</span><span id="index-fill-label">{number('indexed')} / {number('index_total')} documents</span></div></div>
 </section>
 <section class="two-col"><article class="panel"><h2>Score distribution</h2><div id="bands">{initial_table(bands,('score_band','n'))}</div></article>
@@ -318,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
             if length < 1 or length > 65536:
                 raise ValueError("Request body must be between 1 byte and 64 KB.")
             payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError("JSON body must be an object.")
             question = str(payload.get("question") or "").strip()
             if len(question) < 5 or len(question) > 4000:
                 raise ValueError("Question must contain 5 to 4,000 characters.")
