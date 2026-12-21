@@ -226,6 +226,17 @@ def test_paper_followup_resolves_doi_from_prior_user_turn():
     ) == "10.47191/jefms/v8-i5-72"
 
 
+def test_table_number_followup_resolves_doi_from_history():
+    from gie.search import resolve_reference_doi
+
+    history = [
+        {"role": "user", "content": "Analyze DOI 10.47191/jefms/v8-i5-72."}
+    ]
+    assert resolve_reference_doi(
+        "Extract the coefficients from Table 4.", history
+    ) == "10.47191/jefms/v8-i5-72"
+
+
 def test_independent_question_does_not_inherit_doi_from_history():
     from gie.search import resolve_reference_doi
 
