@@ -33,6 +33,21 @@ Avoid overstating certainty. This is a research retrieval system, not a verified
 _CITATION_RE = re.compile(r"\[(S\d+)\]")
 
 
+def _model_request_options(model: str) -> dict[str, Any]:
+    """Return Groq-specific options supported by the selected model."""
+    if model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}:
+        # Groq's GPT-OSS endpoint does not accept reasoning_format for these
+        # models. include_reasoning=false suppresses the separate reasoning
+        # field while preserving the low-effort reasoning setting.
+        return {
+            "extra_body": {
+                "reasoning_effort": "low",
+                "include_reasoning": False,
+            }
+        }
+    return {}
+
+
 def retrieve(
     query: str,
     top_k: int | None = None,
@@ -263,14 +278,10 @@ def answer(
     completion_args = {
         "model": settings.llm_model,
         "temperature": 0.2,
-        "max_completion_tokens": 1200,
+        "max_completion_tokens": 900,
         "messages": messages,
+        **_model_request_options(settings.llm_model),
     }
-    if settings.llm_model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}:
-        completion_args["extra_body"] = {
-            "reasoning_effort": "low",
-            "reasoning_format": "hidden",
-        }
 
     generated_parts: list[str] = []
     generation_started = time.perf_counter()
