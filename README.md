@@ -212,7 +212,7 @@ gie stats
 
 `gie vectorize` is resumable. It records the model and dimension used for every vector and only embeds missing or mismatched chunks. `gie stats` reports vectorized and missing-embedding counts. Without an embedding API key, PostgreSQL GIN lexical retrieval remains active.
 
-The local chat health endpoint reports database readiness, Groq configuration, embedding configuration, vector counts and available retrieval modes without exposing credentials. FastAPI exposes the same readiness information at `/health`.
+The local chat's `GET /api/health` endpoint is a lightweight liveness/configuration check and never queries PostgreSQL; the chat page calls only this endpoint during startup. Use `GET /api/health/ready` when you explicitly need database connectivity and full corpus/vector counts. This readiness check runs the corpus statistics query and may take longer on a large corpus. FastAPI's `GET /health` remains a full database/RAG readiness check.
 
 The full request includes a Groq routing call, database retrieval and—on research requests—a separate Groq synthesis call. Retrieval and model timings are measured separately; a sub-10 ms end-to-end target is not realistic for this architecture.
 
@@ -405,8 +405,10 @@ Open `http://127.0.0.1:8000/docs`.
 
 Endpoints:
 
-- `GET /health`
+- `GET /health` (full backend/database readiness)
 - `GET /api/v1/stats`
+- Local chat: `GET /api/health` (lightweight liveness; no database query)
+- Local chat: `GET /api/health/ready` (explicit database/corpus readiness)
 - `GET /api/v1/documents?limit=100&status=indexed`
 - `POST /api/v1/search` with `{"query":"gold real yields","top_k":8}`
 - `POST /api/v1/ask` with `{"question":"Explain the evidence on gold and real rates.","top_k":8}`
