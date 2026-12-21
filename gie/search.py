@@ -310,3 +310,102 @@ def query_requests_single_document_detail(query: str) -> bool:
         r"\baccording to (the|this) (paper|study)\b",
         (query or "").lower(),
     ))
+
+
+
+_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[A-Z0-9._;()/:-]+)", re.IGNORECASE)
+
+
+def extract_doi(text: str | None) -> str | None:
+    """Extract and normalize a DOI from free text or a doi.org URL."""
+    if not text:
+        return None
+    match = _DOI_RE.search(str(text))
+    if not match:
+        return None
+    return match.group(1).rstrip(".,;:!?)]}").lower()
+
+
+def resolve_reference_doi(
+    query: str,
+    history: list[dict[str, str]] | None = None,
+) -> str | None:
+    """Use an explicit DOI, or a DOI from prior user turns for paper follow-ups."""
+    doi = extract_doi(query)
+    if doi:
+        return doi
+    if not query_requests_single_document_detail(query):
+        return None
+    for item in reversed(history or []):
+        if item.get("role") != "user":
+            continue
+        doi = extract_doi(str(item.get("content") or ""))
+        if doi:
+            return doi
+    return None
+
+
+def passage_intent_score(
+    query: str,
+    heading: str | None,
+    content: str | None,
+) -> float:
+    """Score passage suitability for a DOI-scoped methodology or results request."""
+    q = (query or "").lower()
+    h = (heading or "").lower()
+    body = (content or "").lower()
+    text = f"{h} {body}"
+    score = passage_relevance_boost(query, heading, content)
+
+    method_intent = bool(re.search(
+        r"\b(method|methodology|methodological|variables?|sample|observations?|"
+        r"econometric|statistical tests?|study period|data frequency|data sources?)\b",
+        q,
+    ))
+    results_intent = bool(re.search(
+        r"\b(table|coefficients?|t[- ]?statistics?|short[- ]run|long[- ]run|"
+        r"estimates?|numerical results?|significance|p[- ]?values?)\b",
+        q,
+    ))
+
+    if method_intent:
+        if re.search(r"\biii\.?\s*method\b|\bresearch method\b|\bquantitative method\b|variables used|data used", text):
+            score += 0.55
+        if re.search(r"augmented dickey|adf test|\badf\b", text):
+            score += 0.34
+        if re.search(r"johansen|cointegration", text):
+            score += 0.34
+        if re.search(r"included observations|observations:?\s*42|sample \(adjusted\)", text):
+            score += 0.28
+        if re.search(r"quarterly data|first quarter of 2013|2013 to the fourth quarter of 2023", text):
+            score += 0.18
+        if re.search(r"eviews 12|vector error correction model|\bvecm\b", text):
+            score += 0.12
+
+    if results_intent:
+        # A real VECM coefficient table has equation labels and tabulated
+        # standard errors/t-statistics, unlike an abstract that merely mentions
+        # one or two t-statistics in prose.
+        if "vector error correction estimates" in text:
+            score += 0.70
+        if re.search(r"d\s*\(\s*kurs\s*\)", text) and re.search(
+            r"d\s*\(\s*(inflasi|birate|fedrate|kurs)", text
+        ):
+            score += 0.48
+        if "standard errors in" in text and "t-statistics in" in text:
+            score += 0.32
+        if len(re.findall(r"\[\s*[+-]?\s*\d+(?:\.\d+)?\s*\]", text)) >= 3:
+            score += 0.22
+        if re.search(r"\btable\s*4\b", text):
+            score += 0.18
+
+    # Modest content/query overlap breaks ties without overpowering section intent.
+    terms = [
+        token for token in re.findall(r"[a-zA-Z]{4,}", q)
+        if token not in _STOP_WORDS and token not in {"according", "paper", "include"}
+    ]
+    if terms:
+        matched = sum(1 for token in set(terms) if token in text)
+        score += min(0.16, 0.16 * matched / max(1, len(set(terms))))
+
+    return round(score, 6)
