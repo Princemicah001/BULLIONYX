@@ -30,13 +30,14 @@ RIGHTS_STATES = {
 def eligible_docs(conn, limit: int | None = None) -> list[dict[str, Any]]:
     """Return accepted, rights-cleared documents that have not been indexed."""
     sql = """SELECT id,title,canonical_url,author,published_at,extracted_text,
-                    metadata,score_total,human_decision,document_type,content_type
+                    metadata,score_total,human_decision,curation_decision,document_type,content_type
                FROM documents
               WHERE extracted_text IS NOT NULL
                 AND length(btrim(extracted_text)) >= 150
                 AND status IN ('scored','extracted','downloaded')
-                AND human_decision='accept'
+                AND COALESCE(human_decision, curation_decision)='accept'
                 AND metadata->>'rights_review' = ANY(%s)
+                AND metadata->>'rights_evidence_url' LIKE 'https://%'
               ORDER BY COALESCE(human_score, score_total) DESC NULLS LAST"""
     if limit is not None:
         sql += f" LIMIT {max(1, int(limit))}"
