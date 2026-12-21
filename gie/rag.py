@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections import OrderedDict
 from typing import Any
 
@@ -171,7 +172,9 @@ def answer(
     from .config import get_settings
 
     settings = get_settings()
+    retrieval_started = time.perf_counter()
     rows = retrieve(query, top_k, filters, history)
+    retrieval_ms = round((time.perf_counter() - retrieval_started) * 1000, 2)
     rows = [r for r in rows if float(r.get("combined_score") or 0) >= settings.rag_min_score]
 
     if not rows:
@@ -187,6 +190,7 @@ def answer(
             "llm_used": False,
             "evidence_strength": "insufficient",
             "limitations": ["No eligible passages met the retrieval threshold."],
+            "performance": {"retrieval_ms": retrieval_ms, "generation_ms": None, "first_token_ms": None},
         }
 
     sources, context = _prepare_evidence(rows, settings.rag_context_char_limit)
@@ -216,6 +220,7 @@ def answer(
             "metadata_leads": len(metadata_leads),
             "evidence_assessment_note": "Evidence strength counts only full-text and abstract sources. Metadata-only records are bibliographic leads, not research evidence.",
             "citation_validation": {"valid": True, "unknown_labels": [], "note": "No generated synthesis was performed; source labels refer to retrieved passages."},
+            "performance": {"retrieval_ms": retrieval_ms, "generation_ms": None, "first_token_ms": None},
         }
         if not evidence_sources:
             result["limitations"] = [
@@ -268,6 +273,16 @@ def answer(
         }
 
     generated_parts: list[str] = []
+    generation_started = time.perf_counter()
+    first_token_ms: float | None = None
+
+    def deliver_token(piece: str) -> None:
+        nonlocal first_token_ms
+        if first_token_ms is None:
+            first_token_ms = round((time.perf_counter() - generation_started) * 1000, 2)
+        if on_token is not None:
+            on_token(piece)
+
     if on_token is None:
         response = client.chat.completions.create(**completion_args)
         generated = response.choices[0].message.content or "No answer returned by the model."
@@ -282,8 +297,9 @@ def answer(
             piece = event.choices[0].delta.content
             if piece:
                 generated_parts.append(piece)
-                on_token(piece)
+                deliver_token(piece)
         generated = "".join(generated_parts) or "No answer returned by the model."
+    generation_ms = round((time.perf_counter() - generation_started) * 1000, 2)
     valid_labels = {str(source["label"]) for source in sources}
     generated, unknown_labels = _validate_citations(generated, valid_labels)
 
@@ -292,7 +308,7 @@ def answer(
         warning = "\n\n[Evidence warning: the model did not include any verifiable source citations. Treat this answer as unsubstantiated until checked against the retrieved passages.]"
         generated += warning
         if on_token is not None:
-            on_token(warning)
+            deliver_token(warning)
     return {
         "answer": generated,
         "sources": sources,
@@ -304,6 +320,11 @@ def answer(
         "research_evidence_sources": len(evidence_sources),
         "metadata_leads": len(metadata_leads),
         "evidence_assessment_note": "Evidence strength counts only full-text and abstract sources. Metadata-only records are bibliographic leads, not research evidence.",
+        "performance": {
+            "retrieval_ms": retrieval_ms,
+            "generation_ms": generation_ms,
+            "first_token_ms": first_token_ms,
+        },
         "citation_validation": {
             "valid": not unknown_labels and bool(used_labels),
             "has_citations": bool(used_labels),
