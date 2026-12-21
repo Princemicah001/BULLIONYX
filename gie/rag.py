@@ -17,6 +17,7 @@ EVIDENCE RULES
 - Cite every material factual claim with one or more supplied labels exactly as [S1], [S2], etc.
 - A citation supports only what its passage actually says. Do not attach a source to a claim it does not support.
 - Distinguish reported empirical findings, author interpretations, limitations, and your synthesis.
+- Treat ABSTRACT ONLY passages as summaries, not full-paper evidence. Treat METADATA ONLY passages as bibliographic leads only; never use a title, author, DOI, or citation record as evidence of a research finding.
 - Preserve disagreement between studies. Do not force a single conclusion where evidence is mixed or regime-dependent.
 - Mention study period, sample, asset/instrument and method when material to interpreting a finding.
 - Do not treat correlation as causation. Do not treat an in-sample result as demonstrated predictive performance.
@@ -83,13 +84,21 @@ def _prepare_evidence(rows: list[dict[str, Any]], max_chars: int) -> tuple[list[
         label = str(source["label"]) if source else f"S{len(source_by_doc) + 1}"
         metadata = source or _source_metadata(row)
 
+        scope = metadata.get("evidence_scope") or (
+            "abstract_only" if row.get("content_type") == "metadata_only" else "full_text"
+        )
+        scope_label = {
+            "full_text": "EXTRACTED FULL TEXT",
+            "abstract_only": "ABSTRACT ONLY",
+            "metadata_only": "METADATA ONLY — BIBLIOGRAPHIC LEAD, NOT FINDINGS",
+        }.get(scope, "UNKNOWN")
         header = (
             f"[{label}] {metadata.get('title') or 'Untitled'}\n"
             f"Author: {metadata.get('author') or 'Not supplied'} | "
             f"Published: {metadata.get('published_at') or 'Not supplied'} | "
             f"Source: {metadata.get('publisher_or_source') or metadata.get('source_domain') or 'Not supplied'}\n"
             f"DOI: {metadata.get('doi') or 'Not supplied'} | "
-            f"Evidence scope: {'ABSTRACT ONLY' if metadata.get('evidence_scope') == 'abstract_only' else 'EXTRACTED FULL TEXT'} | "
+            f"Evidence scope: {scope_label} | "
             f"Section: {row.get('heading') or 'Unlabelled section'} | "
             f"Chunk: {row.get('chunk_index')}\n"
         )
