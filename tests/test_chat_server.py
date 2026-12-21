@@ -114,3 +114,73 @@ def test_chat_endpoint_allows_structured_extraction_without_groq(monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+
+def test_chat_liveness_is_database_independent_and_readiness_is_explicit(monkeypatch):
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+    from types import SimpleNamespace
+
+    from scripts import chat_server
+
+    corpus = {
+        "vectorized_chunks": 12,
+        "chunks_missing_embeddings": 20,
+        "chunks_needing_embeddings": 20,
+        "rag_ready_documents": 7,
+        "chunks": 32,
+        "documents_waiting_for_index": 3,
+    }
+    db_calls = []
+
+    def fake_stats():
+        db_calls.append("stats")
+        return corpus
+
+    settings = SimpleNamespace(
+        llm_api_key="test-key",
+        llm_model="openai/gpt-oss-20b",
+        embedding_model="test-embedding",
+        embedding_dimension=384,
+    )
+    monkeypatch.setattr(chat_server, "get_settings", lambda: settings)
+    monkeypatch.setattr(chat_server, "embeddings_configured", lambda: True)
+    monkeypatch.setattr(chat_server, "stats", fake_stats)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), chat_server.Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def get_json(path):
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", server.server_port, timeout=5
+        )
+        try:
+            connection.request("GET", path)
+            response = connection.getresponse()
+            payload = json.loads(response.read().decode("utf-8"))
+            return response.status, payload
+        finally:
+            connection.close()
+
+    try:
+        status_code, health = get_json("/api/health")
+        assert status_code == 200
+        assert health["status"] == "alive"
+        assert health["database"] == "not_checked"
+        assert health["database_readiness_endpoint"] == "/api/health/ready"
+        assert db_calls == []
+
+        status_code, readiness = get_json("/api/health/ready")
+        assert status_code == 200
+        assert readiness["status"] == "ready"
+        assert readiness["database"] == "connected"
+        assert readiness["rag_ready_documents"] == 7
+        assert db_calls == ["stats"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
