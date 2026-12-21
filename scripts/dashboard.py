@@ -60,7 +60,7 @@ class Store:
                   (SELECT COUNT(*) FROM documents d
                     WHERE d.status <> 'duplicate'
                       AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                      AND NULLIF(BTRIM(d.title), '') IS NOT NULL
+                      AND NULLIF(BTRIM(d.canonical_url), '') IS NOT NULL
                       AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
                   ) AS index_eligible,
                   (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
