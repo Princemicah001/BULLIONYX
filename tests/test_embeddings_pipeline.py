@@ -66,7 +66,7 @@ def test_vectorize_chunks_resumes_until_no_unembedded_chunks_remain(monkeypatch)
     ]
     calls = []
 
-    def get_chunks(model, limit):
+    def get_chunks(model, dimensions, limit):
         calls.append((model, dimensions, limit))
         return batches.pop(0)
 
