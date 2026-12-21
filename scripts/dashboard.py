@@ -68,8 +68,7 @@ class Store:
                   (SELECT COUNT(*) FROM documents d
                     WHERE d.status <> 'duplicate'
                       AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                      AND (COALESCE(length(btrim(d.extracted_text)), 0) >= 150
-                           OR COALESCE(length(btrim(d.abstract)), 0) >= 150)
+                      AND NULLIF(BTRIM(d.title), '') IS NOT NULL
                       AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
                   ) AS index_eligible,
                   (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
