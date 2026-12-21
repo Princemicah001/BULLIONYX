@@ -171,6 +171,10 @@ def write_report(path: Path) -> dict[str, Any]:
     report = stats()
     report["quality_note"] = "Scoring is a heuristic triage aid; document authority and relevance require human review."
     report["data_rights_note"] = "Only rights-cleared records are eligible for RAG indexing. Open-access status alone is not a reuse licence."
-    report["rag_eligibility_note"] = "RAG retrieval requires human_decision=accept, status=indexed, and an approved rights_review state."
+    report["rag_eligibility_note"] = (
+        "RAG retrieval requires status=indexed, an accept decision from either "
+        "human_decision or curation_decision, an approved rights_review state, "
+        "and a recorded HTTPS rights_evidence_url."
+    )
     json_dump(path, report)
     return report
