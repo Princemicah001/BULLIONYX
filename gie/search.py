@@ -120,3 +120,48 @@ def retrieval_query(query: str, history: list[dict[str, str]] | None = None) -> 
     if not previous:
         return query
     return f"{previous} {query}"
+
+
+_CONCEPTS = {
+    "gold": ("gold", "xauusd", "xau", "bullion"),
+    "dollar": ("dollar", "usd", "dxy"),
+    "rates": ("real", "interest", "rate", "rates", "yield", "yields", "treasury", "tips"),
+    "inflation": ("inflation", "cpi", "pce", "price", "prices"),
+    "policy": ("fed", "federal", "reserve", "fomc", "monetary", "tightening", "easing", "hawkish", "dovish", "hike", "hikes", "cut", "cuts"),
+    "positioning": ("cftc", "cot", "speculative", "position", "positioning", "futures", "comex"),
+    "demand": ("demand", "central", "bank", "purchases", "holdings", "reserves", "etf", "etfs", "flows"),
+    "risk": ("risk", "volatility", "vix", "geopolitical", "war", "sanctions", "safe", "haven"),
+}
+_TOKEN_TO_CONCEPT = {
+    token: concept
+    for concept, aliases in _CONCEPTS.items()
+    for token in aliases
+}
+
+
+def grouped_tsquery(query: str, max_groups: int = 4) -> str:
+    """Build an AND of small synonym groups to avoid expensive corpus-wide OR searches."""
+    tokens = [
+        token.lower()
+        for token in re.findall(r"[a-zA-Z0-9]{2,}", query)
+        if token.lower() not in _STOP_WORDS
+    ]
+    selected: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        concept = _TOKEN_TO_CONCEPT.get(token)
+        if concept and concept not in seen:
+            selected.append(concept)
+            seen.add(concept)
+            if len(selected) >= max_groups:
+                break
+
+    # A two-concept query is a useful minimum for gold-market retrieval.
+    if len(selected) < 2:
+        return ""
+
+    groups = []
+    for concept in selected:
+        aliases = _CONCEPTS[concept]
+        groups.append("(" + " | ".join(aliases) + ")")
+    return " & ".join(groups)
