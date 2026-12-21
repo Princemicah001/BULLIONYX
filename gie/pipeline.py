@@ -54,7 +54,7 @@ def index_documents(limit: int = 100) -> dict[str, int]:
                              "author": row.get("author") or "", "source_score": row.get("score_total"),
                              "document_type": row.get("document_type") or "",
                              "content_type": row.get("content_type") or "",
-                             "evidence_scope": "abstract_only" if row.get("content_type") == "metadata_only" else "full_text"},
+                             "evidence_scope": row.get("index_scope") or ("abstract_only" if row.get("content_type") == "metadata_only" else "full_text")},
             })
         indexed_chunks += save_chunks(str(row["id"]), payload)
         indexed_docs += 1
