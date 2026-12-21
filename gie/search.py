@@ -81,9 +81,10 @@ def broad_tsquery(query: str, limit: int = 28) -> str:
 def is_contextual_followup(query: str) -> bool:
     """Recognise explicit conversational continuations, not every short query."""
     return bool(re.match(
-        r"^(?:and\\b|what about\\b|how about\\b|why\\b|then\\b|therefore\\b|in that case\\b|what if\\b|does that\\b|would that\\b|is that\\b|same for\\b|during that\\b|what happened in\\b)",
+        r"^(?:and\b|what about\b|how about\b|why\b|then\b|therefore\b|in that case\b|what if\b|does that\b|would that\b|is that\b|same for\b|during that\b|what happened in\b)",
         query.strip().lower(),
     ))
+
 
 
 def retrieval_query(query: str, history: list[dict[str, str]] | None = None) -> str:
