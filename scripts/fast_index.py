@@ -25,18 +25,37 @@ from gie.chunking import semantic_chunks
 def eligible_docs(conn, limit: int | None = None) -> list[dict[str, Any]]:
     """Return all non-duplicate unindexed documents with usable text or abstract."""
     sql = """SELECT id,title,canonical_url,author,published_at,extracted_text,abstract,
-                    COALESCE(NULLIF(BTRIM(extracted_text), ''), NULLIF(BTRIM(abstract), '')) AS index_text,
-                    CASE WHEN length(btrim(COALESCE(extracted_text, ''))) >= 150
-                         THEN 'full_text' ELSE 'abstract_only' END AS index_scope,
+                    CASE
+                      WHEN length(btrim(COALESCE(extracted_text, ''))) >= 150
+                        THEN extracted_text
+                      WHEN NULLIF(BTRIM(abstract), '') IS NOT NULL
+                        THEN abstract
+                      ELSE concat_ws(E'\\n',
+                        'Title: ' || title,
+                        CASE WHEN author IS NOT NULL AND author <> '' THEN 'Author: ' || author END,
+                        CASE WHEN doi IS NOT NULL AND doi <> '' THEN 'DOI: ' || doi END,
+                        CASE WHEN published_at IS NOT NULL THEN 'Published: ' || published_at::text END,
+                        CASE WHEN metadata->>'source_name' IS NOT NULL THEN 'Source: ' || (metadata->>'source_name') END,
+                        CASE WHEN extracted_text IS NOT NULL AND extracted_text <> ''
+                          THEN 'Short/partial extraction: ' || extracted_text END
+                      )
+                    END AS index_text,
+                    CASE
+                      WHEN length(btrim(COALESCE(extracted_text, ''))) >= 150 THEN 'full_text'
+                      WHEN NULLIF(BTRIM(abstract), '') IS NOT NULL THEN 'abstract_only'
+                      ELSE 'metadata_only'
+                    END AS index_scope,
                     metadata,score_total,human_decision,curation_decision,document_type,content_type
                FROM documents d
               WHERE d.status <> 'duplicate'
                 AND COALESCE(d.content_type, '') <> 'duplicate_reference'
-                AND (COALESCE(length(btrim(d.extracted_text)), 0) >= 150
-                     OR COALESCE(length(btrim(d.abstract)), 0) >= 150)
+                AND NULLIF(BTRIM(d.title), '') IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.document_id=d.id)
-              ORDER BY CASE WHEN length(btrim(COALESCE(d.extracted_text, ''))) >= 150
-                            THEN 0 ELSE 1 END,
+              ORDER BY CASE
+                         WHEN length(btrim(COALESCE(d.extracted_text, ''))) >= 150 THEN 0
+                         WHEN NULLIF(BTRIM(d.abstract), '') IS NOT NULL THEN 1
+                         ELSE 2
+                       END,
                        COALESCE(d.score_total, 0) DESC"""
     if limit is not None:
         sql += f" LIMIT {max(1, int(limit))}"
