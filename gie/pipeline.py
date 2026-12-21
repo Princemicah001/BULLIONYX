@@ -176,8 +176,8 @@ def write_report(path: Path) -> dict[str, Any]:
         "they do not block private technical retrieval from locally stored corpus data."
     )
     report["rag_eligibility_note"] = (
-        "RAG retrieval requires a non-duplicate record with usable extracted text "
-        "or an abstract, indexed into chunks with embeddings."
+        "RAG retrieval uses PostgreSQL GIN-indexed full-text search over indexed passage text. "
+        "No local embedding model is required; Groq is used for answer synthesis."
     )
     json_dump(path, report)
     return report
