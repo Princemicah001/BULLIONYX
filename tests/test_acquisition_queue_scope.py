@@ -30,7 +30,7 @@ def test_claim_jobs_can_be_scoped_to_canonical_candidate_urls(monkeypatch):
     acquisition_queue.claim_jobs(
         11,
         canonical_urls=[
-            "https://example.org/paper.pdf?download=1#page=2",
+            "https://example.org/paper.pdf?utm_source=queue-test#page=2",
             "https://example.org/another.pdf",
         ],
     )
