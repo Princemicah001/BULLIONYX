@@ -13,6 +13,7 @@ from psycopg.rows import dict_row
 
 from .config import get_settings
 from .rerank import reciprocal_rank_fusion
+from .rights import validate_rights_decision
 
 log = logging.getLogger(__name__)
 
@@ -253,28 +254,12 @@ def update_rights_review(
     if rights_review not in RIGHTS_STATES:
         raise ValueError(f"rights_review must be one of {sorted(RIGHTS_STATES)}")
 
-    cleared = {
-        "approved_internal_indexing",
-        "public_domain",
-        "open_license_verified",
-        "permission_granted",
-    }
-    if rights_review in cleared:
-        if not rights_notes or not rights_notes.strip():
-            raise ValueError("A reviewer note is required for a cleared rights state")
-        if not evidence_url or not evidence_url.strip():
-            raise ValueError("A public HTTPS rights evidence URL is required")
-    for label, value in (
-        ("rights evidence URL", evidence_url),
-        ("rights licence URL", evidence_license_url),
-    ):
-        if value:
-            from urllib.parse import urlsplit
-            parsed = urlsplit(value.strip())
-            if parsed.scheme.lower() != "https" or not parsed.netloc:
-                raise ValueError(f"{label} must be an absolute HTTPS URL")
-    if rights_review == "open_license_verified" and not evidence_license_url:
-        raise ValueError("open_license_verified requires the exact licence URL")
+    validate_rights_decision(
+        rights_review,
+        rights_notes,
+        evidence_url,
+        evidence_license_url,
+    )
 
     payload = {
         "rights_review": rights_review,
