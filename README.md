@@ -80,7 +80,7 @@ gie crawl --candidates data/reports/candidates.jsonl --limit 250 \
 
 `--limit` means new candidate attempts, not the first N lines of the catalogue. Previously acquired full-text records and metadata-only records with no newly licensed PDF are skipped without consuming the batch limit, so rerunning the same candidate file advances to the remaining records. Failed and `needs_ocr` documents are retryable. Exact duplicate files are represented by provenance records rather than downloaded twice.
 
-Every run writes a JSON report containing the run counts and total corpus counts, including metadata-only records, duplicates, OCR holds, failures and rights-review backlog. Acquisition does not approve rights or index documents. Export and review the CSV before running `gie index`.
+Every run writes a JSON report containing acquisition counts, metadata-only records, duplicates, OCR holds and failures. After acquisition, run the corpus indexer: full extracted text is preferred, abstracts are next, and bibliographic metadata is a final fallback. The review CSV is optional for inspecting source quality and provenance; it is not an indexing gate.
 
 ## Corpus quality and retrieval evaluation
 
@@ -114,7 +114,7 @@ To find out why a benchmark DOI is not covered, run the read-only all-record dia
 python -m gie.benchmark_doi_audit
 ```
 
-It reports whether each expected DOI is absent from the database, present but not indexed, indexed but excluded by retrieval eligibility, or eligible. The report is saved to `data/reports/benchmark_doi_audit.json`.
+It reports whether each expected DOI is absent, present but not indexed, searchable as metadata only, or indexed with substantive full-text/abstract evidence. The report is saved to `data/reports/benchmark_doi_audit.json`.
 
 Recover the benchmark DOI references using authoritative scholarly metadata:
 
@@ -144,9 +144,9 @@ The preview is read-only after the additive schema setup. To apply it after revi
 python scripts/migrate_auto_curation.py --apply
 ```
 
-It moves identified legacy quality decisions into `curation_decision`, clears misleading `human_decision` labels, and resets rights flags that were set by quality scoring alone. It preserves PDF files and chunks. This migration is optional for corpus search; the retrieval engine no longer uses these workflow flags as access gates.
+It moves identified legacy quality decisions into `curation_decision`, clears misleading `human_decision` labels, and resets rights flags that were set by quality scoring alone. It preserves PDF files and chunks. This migration is optional; the retrieval engine no longer uses these workflow fields as access gates.
 
-The audit and benchmark use the production retrieval-eligible set: indexed documents with an accept decision from either human review or automated quality triage, an allowlisted rights state and an HTTPS rights evidence URL. The `rights_review` field is a database workflow flag, not independent verification of legal reuse rights.
+The audit counts every indexed document with chunks as technically searchable. Benchmark evidence coverage counts only full-text and abstract chunks; metadata-only catalogue records remain searchable as discovery leads but do not count as research evidence. Human and rights-review fields remain attached as provenance.
 
 ## Live corpus dashboard
 
@@ -313,7 +313,7 @@ python scripts/fast_index.py --workers 20 --embed-batch 200
 
 On an 8 GB machine, begin with `--workers 8` and increase only if CPU and memory remain stable. Do not run two indexer processes against the same corpus at the same time. The indexer commits each completed embedding batch, so a graceful stop can be resumed without reprocessing already indexed documents.
 
-The parallel indexer accepts a document only when `human_decision` or `curation_decision` is `accept`, the `rights_review` state is allowlisted, and `rights_evidence_url` is a public HTTPS URL. A manual human decision takes precedence over automated curation. The embedding model downloads on first use and runs locally. The older `gie index` command remains available for small, sequential runs.
+The parallel indexer processes all non-duplicate titled records that do not yet have chunks. It prefers extracted full text, then abstracts, then bibliographic metadata. Evidence scope is stored with every chunk, and existing source/review fields are preserved. The embedding model downloads on first use and runs locally. The older `gie index` command remains available for small, sequential runs.
 
 ### 7. Ask the knowledge base
 
