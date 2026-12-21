@@ -141,6 +141,10 @@ def init_db() -> None:
         )""",
         "CREATE INDEX IF NOT EXISTS idx_acquisition_queue_ready ON acquisition_queue(status, available_at, id)",
         "CREATE INDEX IF NOT EXISTS idx_acquisition_queue_lease ON acquisition_queue(status, locked_at)",
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS curation_decision TEXT",
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS curation_method TEXT",
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS curation_notes TEXT",
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS curation_decided_at TIMESTAMPTZ",
         "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS search_text TEXT",
         "UPDATE chunks SET search_text=content WHERE search_text IS NULL",
         "ALTER TABLE chunks ALTER COLUMN search_text SET NOT NULL",
@@ -231,20 +235,68 @@ def update_human_review(canonical_url: str, decision: str | None, score: float |
         return cur.rowcount > 0
 
 
-def update_rights_review(canonical_url: str, rights_review: str, rights_notes: str | None = None) -> bool:
+def update_rights_review(
+    canonical_url: str,
+    rights_review: str,
+    rights_notes: str | None = None,
+    evidence_url: str | None = None,
+    evidence_license_url: str | None = None,
+    reviewed_by: str | None = None,
+) -> bool:
+    """Store a rights decision with an auditable evidence trail.
+
+    Cleared states require a public HTTPS evidence URL and a reviewer note.
+    An open-license decision additionally requires the exact licence URL.
+    This validates evidence presence, not the legal correctness of the decision.
+    """
     if rights_review not in RIGHTS_STATES:
         raise ValueError(f"rights_review must be one of {sorted(RIGHTS_STATES)}")
+
+    cleared = {
+        "approved_internal_indexing",
+        "public_domain",
+        "open_license_verified",
+        "permission_granted",
+    }
+    if rights_review in cleared:
+        if not rights_notes or not rights_notes.strip():
+            raise ValueError("A reviewer note is required for a cleared rights state")
+        if not evidence_url or not evidence_url.strip():
+            raise ValueError("A public HTTPS rights evidence URL is required")
+    for label, value in (
+        ("rights evidence URL", evidence_url),
+        ("rights licence URL", evidence_license_url),
+    ):
+        if value:
+            from urllib.parse import urlsplit
+            parsed = urlsplit(value.strip())
+            if parsed.scheme.lower() != "https" or not parsed.netloc:
+                raise ValueError(f"{label} must be an absolute HTTPS URL")
+    if rights_review == "open_license_verified" and not evidence_license_url:
+        raise ValueError("open_license_verified requires the exact licence URL")
+
+    payload = {
+        "rights_review": rights_review,
+        "rights_reviewed_at": __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc
+        ).isoformat(),
+    }
+    if rights_notes:
+        payload["rights_notes"] = rights_notes.strip()
+    if evidence_url:
+        payload["rights_evidence_url"] = evidence_url.strip()
+    if evidence_license_url:
+        payload["rights_evidence_license_url"] = evidence_license_url.strip()
+    if reviewed_by:
+        payload["rights_reviewed_by"] = reviewed_by.strip()
+
     with connect() as conn:
         cur = conn.execute(
             """UPDATE documents
-               SET metadata = metadata || jsonb_build_object(
-                   'rights_review', %s::text,
-                   'rights_reviewed_at', NOW()::text
-               ) || CASE WHEN %s::text IS NULL THEN '{}'::jsonb
-                         ELSE jsonb_build_object('rights_notes', %s::text) END,
+               SET metadata = metadata || %s::jsonb,
                    updated_at=NOW()
                WHERE canonical_url=%s""",
-            (rights_review, rights_notes, rights_notes, canonical_url),
+            (json.dumps(payload), canonical_url),
         )
         return cur.rowcount > 0
 
@@ -327,10 +379,11 @@ def search_chunks(
     candidate_limit = min(max(top_k * 8, 40), 240)
     filter_sql, filter_params = _search_filters(filters)
     eligible = """d.status='indexed'
-        AND d.human_decision='accept'
+        AND COALESCE(d.human_decision, d.curation_decision)='accept'
         AND d.metadata->>'rights_review' IN (
             'approved_internal_indexing','public_domain','open_license_verified','permission_granted'
-        )"""
+        )
+        AND d.metadata->>'rights_evidence_url' LIKE 'https://%'"""
     select_fields = """c.id, c.document_id, c.chunk_index, c.heading, c.content, c.approx_tokens,
         d.title, d.canonical_url, d.original_url, d.author, d.published_at, d.doi,
         d.document_type, d.content_type, d.score_total, d.score_band, d.human_score,
@@ -401,7 +454,9 @@ def stats() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents WHERE status IN ('downloaded','extracted','scored','indexed')) AS processed,
                 (SELECT COUNT(*) FROM documents WHERE status='indexed') AS indexed,
                 (SELECT COUNT(*) FROM chunks) AS chunks,
-                (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_review,
+                (SELECT COUNT(*) FROM documents WHERE human_decision IS NULL) AS awaiting_human_review,
+                (SELECT COUNT(*) FROM documents WHERE curation_decision IS NOT NULL) AS quality_triaged,
+                (SELECT COUNT(*) FROM documents WHERE curation_decision='accept') AS auto_quality_accepted,
                 (SELECT COUNT(*) FROM documents WHERE status IN ('error','failed')) AS errors,
                 (SELECT COUNT(*) FROM documents WHERE status='needs_ocr') AS needs_ocr,
                 (SELECT COUNT(*) FROM documents WHERE status='failed') AS failed,
@@ -413,9 +468,11 @@ def stats() -> dict[str, Any]:
                 (SELECT COUNT(*) FROM documents WHERE human_decision='accept') AS human_accepted,
                 (SELECT COUNT(*) FROM documents WHERE metadata->>'rights_review' IN
                     ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')) AS rights_cleared,
-                (SELECT COUNT(*) FROM documents WHERE status='indexed' AND human_decision='accept'
+                (SELECT COUNT(*) FROM documents WHERE status='indexed'
+                    AND COALESCE(human_decision, curation_decision)='accept'
                     AND metadata->>'rights_review' IN
-                    ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')) AS rag_ready_documents"""
+                    ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
+                    AND metadata->>'rights_evidence_url' LIKE 'https://%') AS rag_ready_documents"""
         ).fetchone()
         return dict(row)
 
@@ -450,14 +507,16 @@ def document_by_id(document_id: str) -> dict[str, Any] | None:
 
 def docs_for_index(limit: int = 100) -> list[dict[str, Any]]:
     """Return only explicitly accepted and rights-cleared documents for indexing."""
-    rights_filter = "metadata->>'rights_review' IN ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')"
+    rights_filter = """metadata->>'rights_review' IN (
+        'approved_internal_indexing','public_domain','open_license_verified','permission_granted'
+    ) AND metadata->>'rights_evidence_url' LIKE 'https://%'"""
     with connect() as conn:
         return list(conn.execute(
             f"""SELECT id,title,canonical_url,author,published_at,extracted_text,metadata,score_total,
-                       human_decision,document_type,content_type
+                       human_decision,curation_decision,document_type,content_type
                 FROM documents WHERE extracted_text IS NOT NULL
                   AND status IN ('scored','extracted','downloaded')
-                  AND human_decision='accept' AND {rights_filter}
+                  AND COALESCE(human_decision, curation_decision)='accept' AND {rights_filter}
                 ORDER BY COALESCE(human_score, score_total) DESC NULLS LAST LIMIT %s""",
             (limit,),
         ).fetchall())
