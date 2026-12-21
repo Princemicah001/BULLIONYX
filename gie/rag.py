@@ -477,23 +477,30 @@ For research requests:
 Return only the JSON object required by the response schema."""
 
 
+def _obvious_conversation_reply(query: str) -> str | None:
+    """Return a deterministic reply for unambiguous standalone social turns."""
+    lowered = (query or "").strip().lower()
+    if re.fullmatch(r"(hi|hello|hey|hiya|good morning|good afternoon|good evening)[!. ]*", lowered):
+        return "Hello. What would you like to explore today?"
+    if re.fullmatch(r"(thanks|thank you|thanks a lot|cheers|got it|okay|ok)[!. ]*", lowered):
+        return "You're welcome. What would you like to look at next?"
+    if re.fullmatch(r"(who are you|what are you|what can you do)[?!. ]*", lowered):
+        return (
+            "I'm BULLIONYX, your research assistant for gold markets. "
+            "I can discuss topics naturally or search the indexed research corpus when evidence is needed."
+        )
+    return None
+
+
 def _fallback_route(
     query: str,
     history: list[dict[str, str]] | None = None,
 ) -> dict[str, str]:
     """Conservative routing when the router model is unavailable."""
     text = (query or "").strip()
-    lowered = text.lower()
-    if re.fullmatch(r"(hi|hello|hey|good morning|good afternoon|good evening)[!. ]*", lowered):
-        return {"route": "conversation", "search_query": "", "answer": "Hello. What would you like to explore today?"}
-    if re.fullmatch(r"(thanks|thank you|thanks a lot|cheers|got it|okay|ok)[!. ]*", lowered):
-        return {"route": "conversation", "search_query": "", "answer": "You're welcome. What would you like to look at next?"}
-    if re.fullmatch(r"(who are you|what are you|what can you do)[?!. ]*", lowered):
-        return {
-            "route": "conversation",
-            "search_query": "",
-            "answer": "I'm BULLIONYX, your research assistant for gold markets. I can discuss topics naturally or search the indexed research corpus when evidence is needed.",
-        }
+    direct_reply = _obvious_conversation_reply(text)
+    if direct_reply:
+        return {"route": "conversation", "search_query": "", "answer": direct_reply}
     from .search import retrieval_query
     focused_query = retrieval_query(text, history)
     return {"route": "research", "search_query": focused_query or text, "answer": ""}
@@ -573,6 +580,15 @@ def _route_request(
             route = "research"
             search_query = search_query or query
             direct_answer = ""
+        else:
+            # Keep the LLM-first design, but enforce a final safety rail for
+            # unmistakable standalone greetings and acknowledgements. A
+            # misclassified "hi" must never trigger corpus retrieval.
+            direct_reply = _obvious_conversation_reply(query)
+            if direct_reply:
+                route = "conversation"
+                search_query = ""
+                direct_answer = direct_answer or direct_reply
 
         elapsed = round((time.perf_counter() - started) * 1000, 2)
         return {
