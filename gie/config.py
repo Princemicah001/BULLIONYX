@@ -4,7 +4,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", env_ignore_empty=True)
 
     database_url: str = "postgresql://gie:gie_local_password_change_me@localhost:5434/gie"
     data_dir: Path = Path("./data")
@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     llm_provider: str = "groq"
     llm_api_key: str = ""
     llm_base_url: str = "https://api.groq.com/openai/v1"
-    llm_model: str = ""
+    llm_model: str = "openai/gpt-oss-20b"
     rag_top_k: int = 8
     rag_min_score: float = 0.15
     rag_fusion_k: int = 60
@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     rag_text_weight: float = 1.0
     rag_max_per_document: int = 2
     rag_max_per_domain: int = 3
-    rag_context_char_limit: int = 24000
+    rag_context_char_limit: int = 14000
     rag_llm_timeout_seconds: int = 60
 
     @property
