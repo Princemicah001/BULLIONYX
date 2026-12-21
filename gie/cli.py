@@ -119,7 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("folder", type=Path)
     p.add_argument("--no-recursive", action="store_true")
 
-    p = sub.add_parser("index", help="Chunk and embed all usable non-duplicate corpus text and abstracts into pgvector")
+    p = sub.add_parser("index", help="Chunk and text-index all usable non-duplicate corpus passages for PostgreSQL full-text search")
     p.add_argument("--limit", type=int, default=100)
 
     p = sub.add_parser("export-review", help="Export scorecard CSV for human review")
