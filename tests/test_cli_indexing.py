@@ -26,7 +26,7 @@ def test_index_all_processes_documents_in_bounded_batches(monkeypatch, capsys):
     cli.main()
 
     output = capsys.readouterr().out.splitlines()
-    final = json.loads(output[-1])
+    final = json.loads("\n".join(output[-7:]))
 
     assert calls == [2, 2]
     assert final == {
