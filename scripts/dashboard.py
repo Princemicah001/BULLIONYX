@@ -69,7 +69,10 @@ class Store:
                   (SELECT COUNT(*) FROM documents WHERE status IN ('error','failed')) AS errors,
                   (SELECT COUNT(*) FROM documents WHERE status='failed') AS failed,
                   (SELECT COUNT(*) FROM documents WHERE status='duplicate') AS duplicates,
-                  (SELECT COUNT(*) FROM documents WHERE content_type='metadata_only') AS metadata_only,
+                  (SELECT COUNT(*) FROM documents
+                     WHERE (extracted_text IS NULL OR length(btrim(extracted_text)) < 150)
+                       AND (abstract IS NULL OR btrim(abstract) = '')
+                 ) AS metadata_only,
                   (SELECT MAX(updated_at) FROM documents) AS last_document_update
                 """,
                 (),
