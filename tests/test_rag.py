@@ -343,3 +343,62 @@ def test_deterministic_vecm_table_answer_cites_document_that_contains_selected_t
     assert result is not None
     assert "[S2]" in result
     assert "[S1]" not in result
+
+
+
+def test_answer_falls_back_to_retrieved_evidence_when_groq_client_fails(monkeypatch):
+    from types import SimpleNamespace
+    import sys
+    import gie.rag as rag
+
+    row = {
+        "id": 17,
+        "document_id": "doc-1",
+        "title": "Gold and real rates",
+        "canonical_url": "https://example.org/paper",
+        "original_url": "https://example.org/paper",
+        "doi": "10.1000/example",
+        "author": "A Author",
+        "published_at": "2024-01-01",
+        "source_name": "Example Journal",
+        "source_domain": "example.org",
+        "source_category": "journal",
+        "document_type": "article",
+        "content_type": "application/pdf",
+        "score_total": 80,
+        "score_band": "A",
+        "rights_review": "permission_granted",
+        "evidence_scope": "full_text",
+        "heading": "Results",
+        "chunk_index": 2,
+        "combined_score": 0.9,
+        "content": "The paper reports that real yields and gold returns are negatively associated in its sample.",
+    }
+
+    class BrokenOpenAI:
+        def __init__(self, **kwargs):
+            raise RuntimeError("simulated provider outage")
+
+    monkeypatch.setattr(rag, "retrieve", lambda *args, **kwargs: [row])
+    monkeypatch.setattr(
+        "gie.config.get_settings",
+        lambda: SimpleNamespace(
+            rag_min_score=0.0,
+            rag_context_char_limit=12000,
+            llm_api_key="configured",
+            llm_model="openai/gpt-oss-20b",
+            llm_base_url="https://api.groq.com/openai/v1",
+            rag_llm_timeout_seconds=10,
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=BrokenOpenAI))
+
+    result = rag.answer("Summarize the research evidence on gold and real yields.")
+
+    assert result["answer_method"] == "retrieval_only_fallback"
+    assert result["llm_attempted"] is True
+    assert result["llm_used"] is False
+    assert result["generation_error"] == "RuntimeError"
+    assert "simulated provider outage" not in result["answer"]
+    assert "retrieved passages" in result["answer"]
+    assert result["citation_validation"]["claim_entailment_verified"] is False
