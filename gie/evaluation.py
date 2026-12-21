@@ -60,6 +60,12 @@ def _ranked_document_dois(question: str, top_k: int) -> tuple[list[str], list[st
         if document_id:
             seen_documents.add(document_id)
 
+        scope = row.get("evidence_scope") or (
+            "abstract_only" if row.get("content_type") == "metadata_only" else "full_text"
+        )
+        if scope == "metadata_only":
+            continue
+
         doi = normalize_doi(row.get("doi"))
         # Different repository copies of the same DOI count as one relevant paper.
         if doi and doi in seen_dois:
