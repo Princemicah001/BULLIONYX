@@ -92,3 +92,67 @@ def test_grouped_query_rejects_single_concept_as_broad_fallback():
 
 def test_grouped_query_rejects_single_concept_as_broad_fallback():
     assert grouped_tsquery("COT positioning") == ""
+
+
+
+def test_methodology_query_boosts_method_and_diagnostic_chunks():
+    from gie.search import passage_relevance_boost
+
+    query = (
+        "Explain the methodology, variables, sample observations, econometric model "
+        "and statistical tests used in the study."
+    )
+    method_chunk = passage_relevance_boost(
+        query,
+        None,
+        "III. METHOD. This research uses a quantitative method. Variables used are "
+        "Rupiah exchange rate, inflation and interest rates. Quarterly data."
+    )
+    test_chunk = passage_relevance_boost(
+        query,
+        "2. Cointegration Test",
+        "Johansen cointegration test. Included observations: 42 after adjustments."
+    )
+    abstract_chunk = passage_relevance_boost(
+        query,
+        None,
+        "This study analyses inflation and interest rates over 2013 to 2023 using VECM."
+    )
+    assert method_chunk > abstract_chunk
+    assert test_chunk > 0
+
+
+def test_table_query_boosts_vecm_coefficient_chunks():
+    from gie.search import passage_relevance_boost
+
+    query = (
+        "What short-run effects are reported in Table 4? Include coefficients "
+        "and t-statistics."
+    )
+    table_chunk = passage_relevance_boost(
+        query,
+        "3. VECM Model",
+        "Vector Error Correction Estimates. D(KURS) 0.106215 [1.13042] "
+        "D(BIRATE) -0.024848 [-0.08837]."
+    )
+    abstract_chunk = passage_relevance_boost(
+        query,
+        None,
+        "The study uses a VECM model to analyse the Rupiah exchange rate."
+    )
+    assert table_chunk > abstract_chunk
+    assert table_chunk > 0
+
+
+def test_explicit_single_paper_question_allows_more_same_document_passages():
+    from gie.search import query_requests_single_document_detail
+
+    assert query_requests_single_document_detail(
+        "According to the paper, what does Table 4 report?"
+    )
+    assert query_requests_single_document_detail(
+        "Explain the methodology used in the study."
+    )
+    assert not query_requests_single_document_detail(
+        "How do real interest rates influence gold prices?"
+    )
