@@ -75,6 +75,16 @@ def test_grouped_query_uses_rupiah_as_a_selective_currency_anchor():
     assert "methodology" in query
 
 
+def test_results_intent_is_not_crowded_out_by_fed_policy_terms():
+    query = grouped_tsquery(
+        "According to the paper, what short-run effects did BI and Fed rates have? "
+        "Include Rupiah exchange rate, inflation, Table 4 coefficients and t-statistics."
+    )
+    assert "(table | coefficient | coefficients | estimate | estimates | statistic | statistics | short | run | long | significance | pvalue | standard | errors)" in query
+    assert "federal" not in query
+    assert "fomc" not in query
+
+
 def test_grouped_query_adds_results_intent_for_table_questions():
     query = grouped_tsquery(
         "According to the paper, what short-run effects are reported in Table 4? Include coefficients and t-statistics."
