@@ -64,6 +64,7 @@ class DecisionEngine:
         timeframe: str | None = None,
         symbol: str | None = None,
         persist: bool = False,
+        broker_candles: dict[str, list] | None = None,
     ) -> TradeProposal:
         """Full decision loop: connects broker if needed, evaluates, cleans up only if it connected."""
         already_connected = await self.broker.is_connected()
@@ -75,6 +76,7 @@ class DecisionEngine:
                 timeframe=timeframe,
                 symbol=symbol,
                 persist=persist,
+                broker_candles=broker_candles,
             )
         finally:
             if not already_connected:
@@ -132,6 +134,7 @@ class DecisionEngine:
         timeframe: str | None = None,
         symbol: str | None = None,
         persist: bool = False,
+        broker_candles: dict[str, list] | None = None,
     ) -> TradeProposal:
         settings = self.settings
         trade_symbol = symbol or self.strategy.config.symbol or settings.mt5_symbol
@@ -150,14 +153,33 @@ class DecisionEngine:
         stale = price.is_stale(settings.max_tick_age_seconds)
 
         # --- Step 2: Pull live broker candles (fallback to DB inside strategy if empty) ---
-        entry_candles = await self.broker.get_candles(trade_symbol, cfg.entry_timeframe, count=200)
-        trend_candles: dict[str, list] = {}
-        for tf in cfg.trend_timeframes:
-            tf_bars = await self.broker.get_candles(trade_symbol, tf, count=120)
-            if tf_bars:
-                trend_candles[tf] = tf_bars
+        if broker_candles is None:
+            entry_candles = await self.broker.get_candles(trade_symbol, cfg.entry_timeframe, count=200)
+            trend_candles: dict[str, list] = {}
+            for tf in cfg.trend_timeframes:
+                tf_bars = await self.broker.get_candles(trade_symbol, tf, count=120)
+                if tf_bars:
+                    trend_candles[tf] = tf_bars
+        else:
+            # Use the caller's validated live-broker snapshot verbatim. This
+            # also prevents a silent PostgreSQL candle fallback in dry-run.
+            entry_candles = list(broker_candles.get(cfg.entry_timeframe, []))
+            trend_candles = {
+                tf: list(broker_candles.get(tf, []))
+                for tf in cfg.trend_timeframes
+                if broker_candles.get(tf)
+            }
 
         if entry_candles:
+            signal = strat.analyze_candles(
+                candles=entry_candles,
+                trend_candles=trend_candles or None,
+                spread_points=price.spread_points,
+                live_bid=price.bid,
+                live_ask=price.ask,
+                use_rag=cfg.include_rag_context,
+            )
+        elif broker_candles is not None:
             signal = strat.analyze_candles(
                 candles=entry_candles,
                 trend_candles=trend_candles or None,
