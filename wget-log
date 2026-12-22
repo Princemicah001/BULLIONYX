@@ -1,0 +1,11 @@
+--2026-12-22 00:38:15--  https://dl.winehq.org/wine-builds/winehq.key
+Resolving dl.winehq.org (dl.winehq.org)... 151.101.2.217, 151.101.66.217, 151.101.130.217, ...
+Connecting to dl.winehq.org (dl.winehq.org)|151.101.2.217|:443... connected.
+HTTP request sent, awaiting response... 200 OK
+Length: 3212 (3.1K) [application/pgp-keys]
+Saving to: ‘STDOUT’
+
+-                                                   0%[                                                                                                           ]       0  --.-KB/s               -                                                 100%[==========================================================================================================>]   3.14K  --.-KB/s    in 0s      
+
+2026-12-22 00:38:17 (44.5 MB/s) - written to stdout [3212/3212]
+

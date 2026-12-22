@@ -1,3 +1,4 @@
+from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -48,6 +49,70 @@ class Settings(BaseSettings):
     rag_max_per_domain: int = 3
     rag_context_char_limit: int = 14000
     rag_llm_timeout_seconds: int = 60
+
+    # --- BULLIONYX trading system settings (Stages 3-7) ---
+    broker_type: str = "mock"  # mock | mt5_demo | mt5_live
+    mt5_path: str | None = None
+    mt5_login: int | str | None = None
+    mt5_password: str | None = None
+    mt5_server: str | None = None  # e.g. "Exness-MT5Demo7" or "Exness-MT5Demo8"
+    mt5_symbol: str = "XAUUSD"
+    mt5_symbols: list[str] = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY"]
+
+    # mt5linux (Wine + RPyC bridge on Linux) connection settings
+    mt5linux_host: str = "localhost"
+    mt5linux_port: int = 18812
+
+    # Exness demo server defaults (common Exness MT5 demo servers)
+    exness_demo_servers: list[str] = [
+        "Exness-MT5Demo7",
+        "Exness-MT5Demo8",
+        "Exness-MT5Demo9",
+    ]
+
+    # Risk management limits
+    max_risk_per_trade_pct: float = 1.0          # % of equity per trade
+    max_daily_loss_pct: float = 5.0              # % of equity per day
+    max_drawdown_pct: float = 10.0               # % peak-to-trough equity drawdown halt
+    max_simultaneous_positions: int = 3          # max open positions across all symbols
+    max_positions_per_symbol: int = 2            # max open positions per symbol (enables setup + scalp)
+    max_total_exposure_pct: float = 20.0         # % of equity (margin-based by default)
+    exposure_mode: str = "margin"                # "margin" | "notional"
+    min_risk_reward_ratio: float = 1.5           # minimum RR to accept
+    max_spread_points: float = 50.0              # max spread in MT5 points (point=0.01 -> $0.50)
+    max_scalp_spread_points: float = 35.0        # tighter max spread for scalping
+    max_slippage_points: float = 10.0            # max slippage / deviation in MT5 points
+    max_tick_age_seconds: float = 30.0           # reject stale quotes older than this
+    mandatory_stop_loss: bool = True             # every trade must have SL
+    require_human_approval: bool = True          # human must approve before execution
+    emergency_shutdown: bool = False             # kill switch
+    allow_live_trading: bool = False             # explicit gate before mt5_live is ever permitted
+    news_blackout_minutes_before: int = 30       # minutes before high-impact news
+    news_blackout_minutes_after: int = 30        # minutes after high-impact news
+
+    # Strategy & autonomous execution (setups + scalping)
+    trade_mode: str = "both"                     # "setup" | "scalp" | "both"
+    setup_entry_timeframe: str = "M15"
+    setup_trend_timeframes: list[str] = ["H1", "H4"]
+    scalp_entry_timeframe: str = "M5"
+    scalp_trend_timeframes: list[str] = ["M15"]
+    scalp_cooldown_seconds: int = 60
+    scalp_max_hold_minutes: int = 30
+    setup_cooldown_seconds: int = 300
+    breakeven_trigger_r: float = 1.0             # move SL to BE once profit reaches +1.0R
+    trailing_stop_atr_multiplier: float = 1.5    # trailing stop distance in ATR
+    enable_trailing_stop: bool = True
+    autonomous_poll_seconds: float = 10.0
+
+    # Journal persistence backend
+    journal_backend: str = "auto"                # "auto" | "postgres" | "sqlite"
+    journal_sqlite_path: Path = Path("./data/trading_journal.db")
+
+    # Backtesting / forward testing
+    backtest_initial_equity: float = 10000.0
+    backtest_commission_per_lot: float = 7.0     # USD per lot round turn
+    backtest_slippage_points: float = 1.0
+    backtest_spread_points: float = 20.0         # realistic XAUUSD spread in points ($0.20)
 
     @property
     def raw_dir(self) -> Path:

@@ -1,0 +1,822 @@
+"""Stage 7: Trade journal, proposal store, and performance evaluation.
+
+Primary backend: PostgreSQL (matches Stage 1/2 architecture).
+Fallback backend: SQLite (automatic when ``journal_backend='auto'`` and
+PostgreSQL is unreachable, or explicit via ``journal_backend='sqlite'``),
+ensuring durable trade journals, proposal approval state, and runtime state
+work cleanly both in full Docker stacks and standalone demo runs.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from ..config import get_settings
+from .types import (
+    PerformanceMetrics,
+    SetupType,
+    TradeDirection,
+    TradeProposal,
+    TradeRecord,
+    TradeStatus,
+)
+
+log = logging.getLogger(__name__)
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    text = str(value).strip()
+    if not text:
+        return None
+    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
+def _safe_pf(gross_profit: float, gross_loss: float) -> float:
+    if gross_loss > 0:
+        return round(gross_profit / gross_loss, 4)
+    return 999.99 if gross_profit > 0 else 0.0
+
+
+def _ensure_aware(dt: datetime | None) -> datetime:
+    if dt is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def compute_metrics_from_records(
+    records: list[TradeRecord],
+    period_start: datetime | None = None,
+    period_end: datetime | None = None,
+    initial_equity: float = 10000.0,
+) -> PerformanceMetrics:
+    """Compute aggregate performance metrics from TradeRecord items."""
+    if period_start:
+        ps = _ensure_aware(period_start)
+        records = [r for r in records if _ensure_aware(r.created_at) >= ps]
+    if period_end:
+        pe = _ensure_aware(period_end)
+        records = [r for r in records if _ensure_aware(r.created_at) <= pe]
+
+    closed = sorted(
+        [r for r in records if r.status == TradeStatus.CLOSED and r.pnl_usd is not None],
+        key=lambda r: _ensure_aware(r.closed_at or r.created_at),
+    )
+    winning = [r for r in closed if (r.pnl_usd or 0.0) > 0]
+    losing = [r for r in closed if (r.pnl_usd or 0.0) < 0]
+    breakeven = [r for r in closed if (r.pnl_usd or 0.0) == 0]
+
+    total_pnl = sum(r.pnl_usd or 0.0 for r in closed)
+    gross_profit = sum(r.pnl_usd or 0.0 for r in winning)
+    gross_loss = abs(sum(r.pnl_usd or 0.0 for r in losing))
+    win_rate = len(winning) / len(closed) if closed else 0.0
+    profit_factor = _safe_pf(gross_profit, gross_loss)
+    avg_win = gross_profit / len(winning) if winning else 0.0
+    avg_loss = gross_loss / len(losing) if losing else 0.0
+    avg_pnl = total_pnl / len(closed) if closed else 0.0
+
+    # Peak-to-trough drawdown relative to initial equity + running PnL
+    base_eq = max(float(initial_equity), 1.0)
+    equity = base_eq
+    peak = base_eq
+    max_dd_usd = 0.0
+    max_dd_pct = 0.0
+    for r in closed:
+        equity += r.pnl_usd or 0.0
+        peak = max(peak, equity)
+        dd_usd = peak - equity
+        dd_pct = (dd_usd / peak * 100.0) if peak > 0 else 0.0
+        if dd_usd > max_dd_usd:
+            max_dd_usd = dd_usd
+        if dd_pct > max_dd_pct:
+            max_dd_pct = dd_pct
+
+    expectancy = (win_rate * avg_win) - ((1.0 - win_rate) * avg_loss) if closed else 0.0
+
+    max_cons_win = max_cons_loss = 0
+    cur_win = cur_loss = 0
+    by_direction: dict[str, int] = {}
+    by_condition: dict[str, int] = {}
+    rr_values: list[float] = []
+
+    for r in closed:
+        pnl = r.pnl_usd or 0.0
+        if pnl > 0:
+            cur_win += 1
+            cur_loss = 0
+            max_cons_win = max(max_cons_win, cur_win)
+        elif pnl < 0:
+            cur_loss += 1
+            cur_win = 0
+            max_cons_loss = max(max_cons_loss, cur_loss)
+        else:
+            cur_win = cur_loss = 0
+
+        dir_key = r.direction.value if isinstance(r.direction, TradeDirection) else str(r.direction)
+        by_direction[dir_key] = by_direction.get(dir_key, 0) + 1
+
+        meta = r.metadata or {}
+        cond_key = str(meta.get("market_condition") or meta.get("setup_type") or "unknown")
+        by_condition[cond_key] = by_condition.get(cond_key, 0) + 1
+
+        if r.entry_price and r.stop_loss and r.take_profit:
+            risk = abs(r.entry_price - r.stop_loss)
+            reward = abs(r.take_profit - r.entry_price)
+            if risk > 0:
+                rr_values.append(reward / risk)
+
+    avg_rr = sum(rr_values) / len(rr_values) if rr_values else 0.0
+
+    returns = [r.pnl_usd or 0.0 for r in closed]
+    if len(returns) > 1:
+        mean_ret = sum(returns) / len(returns)
+        std_ret = math.sqrt(sum((x - mean_ret) ** 2 for x in returns) / len(returns))
+        sharpe = (mean_ret / std_ret * math.sqrt(len(returns))) if std_ret > 0 else None
+    else:
+        sharpe = None
+
+    return PerformanceMetrics(
+        period_start=period_start,
+        period_end=period_end,
+        total_trades=len(records),
+        winning_trades=len(winning),
+        losing_trades=len(losing),
+        breakeven_trades=len(breakeven),
+        win_rate=round(win_rate, 4),
+        total_pnl_usd=round(total_pnl, 2),
+        gross_profit_usd=round(gross_profit, 2),
+        gross_loss_usd=round(gross_loss, 2),
+        profit_factor=profit_factor,
+        average_win_usd=round(avg_win, 2),
+        average_loss_usd=round(avg_loss, 2),
+        average_pnl_usd=round(avg_pnl, 2),
+        max_drawdown_usd=round(max_dd_usd, 2),
+        max_drawdown_pct=round(max_dd_pct, 2),
+        expectancy_usd=round(expectancy, 2),
+        average_rr_ratio=round(avg_rr, 4),
+        sharpe_ratio=round(sharpe, 4) if sharpe is not None else None,
+        max_consecutive_losses=max_cons_loss,
+        max_consecutive_wins=max_cons_win,
+        trades_by_direction=by_direction,
+        trades_by_condition=by_condition,
+        metadata={
+            "closed_trades": len(closed),
+            "initial_equity": base_eq,
+            "final_equity": round(equity, 2),
+            "computed_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+
+
+class TradeJournal:
+    """Durable trade journal, proposal queue, and runtime state store."""
+
+    def __init__(self, backend: str | None = None, sqlite_path: Path | str | None = None):
+        settings = get_settings()
+        requested = (backend or getattr(settings, "journal_backend", "auto")).lower()
+        self.sqlite_path = Path(sqlite_path or getattr(settings, "journal_sqlite_path", Path("./data/trading_journal.db")))
+        self.backend = self._select_backend(requested)
+        self._ensure_schema()
+
+    def _select_backend(self, requested: str) -> str:
+        if requested == "sqlite":
+            return "sqlite"
+        if requested == "postgres":
+            return "postgres"
+        # "auto": probe PostgreSQL quickly without blocking when DB is offline
+        try:
+            from .strategy import _pg_quick_check
+            if not _pg_quick_check(timeout=0.5):
+                log.info("PostgreSQL unreachable; using SQLite journal at %s", self.sqlite_path)
+                return "sqlite"
+            import psycopg
+            settings = get_settings()
+            with psycopg.connect(settings.database_url, connect_timeout=1) as conn:
+                conn.execute("SELECT 1")
+            return "postgres"
+        except Exception as exc:
+            log.info("PostgreSQL unavailable (%s); using SQLite journal at %s", exc, self.sqlite_path)
+            return "sqlite"
+
+    def _pg_connect(self):
+        from ..db import connect
+        return connect()
+
+    def _sqlite_connect(self) -> sqlite3.Connection:
+        self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.sqlite_path))
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _ensure_schema(self) -> None:
+        if self.backend == "postgres":
+            statements = [
+                """CREATE TABLE IF NOT EXISTS trade_journal (
+                    trade_id TEXT PRIMARY KEY,
+                    proposal_id TEXT,
+                    signal_id TEXT,
+                    symbol TEXT NOT NULL,
+                    direction TEXT NOT NULL,
+                    entry_price DOUBLE PRECISION,
+                    stop_loss DOUBLE PRECISION,
+                    take_profit DOUBLE PRECISION,
+                    position_size_lots DOUBLE PRECISION NOT NULL,
+                    risk_amount_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending_approval',
+                    broker_order_id TEXT,
+                    broker_position_ticket TEXT,
+                    open_order_id TEXT,
+                    close_price DOUBLE PRECISION,
+                    pnl_usd DOUBLE PRECISION,
+                    pnl_pips DOUBLE PRECISION,
+                    duration_minutes INTEGER,
+                    exit_reason TEXT,
+                    rejection_reason TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    submitted_at TIMESTAMPTZ,
+                    filled_at TIMESTAMPTZ,
+                    closed_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    metadata JSONB NOT NULL DEFAULT '{}'::jsonb
+                )""",
+                "CREATE INDEX IF NOT EXISTS idx_trade_journal_symbol ON trade_journal(symbol)",
+                "CREATE INDEX IF NOT EXISTS idx_trade_journal_status ON trade_journal(status)",
+                "CREATE INDEX IF NOT EXISTS idx_trade_journal_created ON trade_journal(created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_trade_journal_proposal ON trade_journal(proposal_id)",
+                "ALTER TABLE trade_journal ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+                """CREATE TABLE IF NOT EXISTS trade_proposals (
+                    proposal_id TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
+                    direction TEXT NOT NULL,
+                    setup_type TEXT NOT NULL DEFAULT 'setup',
+                    timeframe TEXT NOT NULL DEFAULT 'M15',
+                    status TEXT NOT NULL,
+                    payload JSONB NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )""",
+                """CREATE TABLE IF NOT EXISTS performance_snapshots (
+                    id BIGSERIAL PRIMARY KEY,
+                    period_start TIMESTAMPTZ,
+                    period_end TIMESTAMPTZ,
+                    metrics JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )""",
+                """CREATE TABLE IF NOT EXISTS trading_runtime_state (
+                    key TEXT PRIMARY KEY,
+                    value JSONB NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )""",
+            ]
+            with self._pg_connect() as conn:
+                with conn.cursor() as cur:
+                    for stmt in statements:
+                        cur.execute(stmt)
+        else:
+            with self._sqlite_connect() as conn:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS trade_journal (
+                        trade_id TEXT PRIMARY KEY,
+                        proposal_id TEXT,
+                        signal_id TEXT,
+                        symbol TEXT NOT NULL,
+                        direction TEXT NOT NULL,
+                        entry_price REAL,
+                        stop_loss REAL,
+                        take_profit REAL,
+                        position_size_lots REAL NOT NULL,
+                        risk_amount_usd REAL NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'pending_approval',
+                        broker_order_id TEXT,
+                        broker_position_ticket TEXT,
+                        open_order_id TEXT,
+                        close_price REAL,
+                        pnl_usd REAL,
+                        pnl_pips REAL,
+                        duration_minutes INTEGER,
+                        exit_reason TEXT,
+                        rejection_reason TEXT,
+                        created_at TEXT NOT NULL,
+                        submitted_at TEXT,
+                        filled_at TEXT,
+                        closed_at TEXT,
+                        updated_at TEXT NOT NULL,
+                        metadata TEXT NOT NULL DEFAULT '{}'
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_trade_journal_status ON trade_journal(status);
+                    CREATE INDEX IF NOT EXISTS idx_trade_journal_created ON trade_journal(created_at);
+                    CREATE TABLE IF NOT EXISTS trade_proposals (
+                        proposal_id TEXT PRIMARY KEY,
+                        symbol TEXT NOT NULL,
+                        direction TEXT NOT NULL,
+                        setup_type TEXT NOT NULL DEFAULT 'setup',
+                        timeframe TEXT NOT NULL DEFAULT 'M15',
+                        status TEXT NOT NULL,
+                        payload TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS performance_snapshots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        period_start TEXT,
+                        period_end TEXT,
+                        metrics TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS trading_runtime_state (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    """
+                )
+
+    # ------------------------------------------------------------------
+    # Trade journal CRUD
+    # ------------------------------------------------------------------
+    async def write(self, record: TradeRecord) -> None:
+        now = datetime.now(timezone.utc)
+        created = _ensure_aware(record.created_at) if record.created_at else now
+        direction = record.direction.value if isinstance(record.direction, TradeDirection) else str(record.direction)
+        status = record.status.value if isinstance(record.status, TradeStatus) else str(record.status)
+        meta_json = json.dumps(record.metadata or {}, default=str)
+
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                conn.execute(
+                    """INSERT INTO trade_journal(
+                        trade_id, proposal_id, signal_id, symbol, direction,
+                        entry_price, stop_loss, take_profit, position_size_lots,
+                        risk_amount_usd, status, broker_order_id, broker_position_ticket,
+                        open_order_id, close_price, pnl_usd, pnl_pips,
+                        duration_minutes, exit_reason, rejection_reason,
+                        created_at, submitted_at, filled_at, closed_at, metadata
+                    ) VALUES (
+                        %(trade_id)s,%(proposal_id)s,%(signal_id)s,%(symbol)s,%(direction)s,
+                        %(entry_price)s,%(stop_loss)s,%(take_profit)s,%(position_size_lots)s,
+                        %(risk_amount_usd)s,%(status)s,%(broker_order_id)s,%(broker_position_ticket)s,
+                        %(open_order_id)s,%(close_price)s,%(pnl_usd)s,%(pnl_pips)s,
+                        %(duration_minutes)s,%(exit_reason)s,%(rejection_reason)s,
+                        %(created_at)s,%(submitted_at)s,%(filled_at)s,%(closed_at)s,%(metadata)s::jsonb
+                    ) ON CONFLICT(trade_id) DO UPDATE SET
+                        status=EXCLUDED.status,
+                        stop_loss=EXCLUDED.stop_loss,
+                        take_profit=EXCLUDED.take_profit,
+                        close_price=EXCLUDED.close_price,
+                        pnl_usd=EXCLUDED.pnl_usd,
+                        pnl_pips=EXCLUDED.pnl_pips,
+                        duration_minutes=EXCLUDED.duration_minutes,
+                        exit_reason=EXCLUDED.exit_reason,
+                        rejection_reason=EXCLUDED.rejection_reason,
+                        submitted_at=EXCLUDED.submitted_at,
+                        filled_at=EXCLUDED.filled_at,
+                        closed_at=EXCLUDED.closed_at,
+                        metadata=trade_journal.metadata || EXCLUDED.metadata,
+                        updated_at=NOW()""",
+                    {
+                        "trade_id": record.trade_id,
+                        "proposal_id": record.proposal_id,
+                        "signal_id": record.signal_id,
+                        "symbol": record.symbol,
+                        "direction": direction,
+                        "entry_price": record.entry_price,
+                        "stop_loss": record.stop_loss,
+                        "take_profit": record.take_profit,
+                        "position_size_lots": record.position_size_lots,
+                        "risk_amount_usd": record.risk_amount_usd,
+                        "status": status,
+                        "broker_order_id": record.broker_order_id,
+                        "broker_position_ticket": record.broker_position_ticket,
+                        "open_order_id": record.open_order_id,
+                        "close_price": record.close_price,
+                        "pnl_usd": record.pnl_usd,
+                        "pnl_pips": record.pnl_pips,
+                        "duration_minutes": record.duration_minutes,
+                        "exit_reason": record.exit_reason,
+                        "rejection_reason": record.rejection_reason,
+                        "created_at": created,
+                        "submitted_at": record.submitted_at,
+                        "filled_at": record.filled_at,
+                        "closed_at": record.closed_at,
+                        "metadata": meta_json,
+                    },
+                )
+        else:
+            with self._sqlite_connect() as conn:
+                existing = conn.execute(
+                    "SELECT metadata FROM trade_journal WHERE trade_id=?", (record.trade_id,)
+                ).fetchone()
+                merged_meta = dict(record.metadata or {})
+                if existing and existing["metadata"]:
+                    try:
+                        prev = json.loads(existing["metadata"])
+                        prev.update(merged_meta)
+                        merged_meta = prev
+                    except Exception:
+                        pass
+                conn.execute(
+                    """INSERT INTO trade_journal(
+                        trade_id, proposal_id, signal_id, symbol, direction,
+                        entry_price, stop_loss, take_profit, position_size_lots,
+                        risk_amount_usd, status, broker_order_id, broker_position_ticket,
+                        open_order_id, close_price, pnl_usd, pnl_pips,
+                        duration_minutes, exit_reason, rejection_reason,
+                        created_at, submitted_at, filled_at, closed_at, updated_at, metadata
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(trade_id) DO UPDATE SET
+                        status=excluded.status,
+                        stop_loss=excluded.stop_loss,
+                        take_profit=excluded.take_profit,
+                        close_price=excluded.close_price,
+                        pnl_usd=excluded.pnl_usd,
+                        pnl_pips=excluded.pnl_pips,
+                        duration_minutes=excluded.duration_minutes,
+                        exit_reason=excluded.exit_reason,
+                        rejection_reason=excluded.rejection_reason,
+                        submitted_at=excluded.submitted_at,
+                        filled_at=excluded.filled_at,
+                        closed_at=excluded.closed_at,
+                        updated_at=excluded.updated_at,
+                        metadata=excluded.metadata""",
+                    (
+                        record.trade_id, record.proposal_id, record.signal_id, record.symbol, direction,
+                        record.entry_price, record.stop_loss, record.take_profit, record.position_size_lots,
+                        record.risk_amount_usd, status, record.broker_order_id, record.broker_position_ticket,
+                        record.open_order_id, record.close_price, record.pnl_usd, record.pnl_pips,
+                        record.duration_minutes, record.exit_reason, record.rejection_reason,
+                        _iso(created), _iso(record.submitted_at), _iso(record.filled_at), _iso(record.closed_at),
+                        _iso(now), json.dumps(merged_meta, default=str),
+                    ),
+                )
+
+    async def update(self, record: TradeRecord) -> None:
+        await self.write(record)
+
+    async def get_by_id(self, trade_id: str) -> TradeRecord | None:
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                row = conn.execute("SELECT * FROM trade_journal WHERE trade_id=%s", (trade_id,)).fetchone()
+        else:
+            with self._sqlite_connect() as conn:
+                row = conn.execute("SELECT * FROM trade_journal WHERE trade_id=?", (trade_id,)).fetchone()
+        return self._row_to_record(dict(row)) if row else None
+
+    async def get_open_trades(self) -> list[TradeRecord]:
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM trade_journal WHERE status IN ('open','filled','submitted') ORDER BY created_at DESC"
+                ).fetchall()
+        else:
+            with self._sqlite_connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM trade_journal WHERE status IN ('open','filled','submitted') ORDER BY created_at DESC"
+                ).fetchall()
+        return [self._row_to_record(dict(r)) for r in rows]
+
+    async def find_by_position(self, position_ticket: str) -> TradeRecord | None:
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                row = conn.execute(
+                    """SELECT * FROM trade_journal
+                       WHERE broker_position_ticket=%s OR open_order_id=%s
+                       ORDER BY created_at DESC LIMIT 1""",
+                    (position_ticket, position_ticket),
+                ).fetchone()
+        else:
+            with self._sqlite_connect() as conn:
+                row = conn.execute(
+                    """SELECT * FROM trade_journal
+                       WHERE broker_position_ticket=? OR open_order_id=?
+                       ORDER BY created_at DESC LIMIT 1""",
+                    (position_ticket, position_ticket),
+                ).fetchone()
+        return self._row_to_record(dict(row)) if row else None
+
+    async def get_all(self, limit: int = 1000) -> list[TradeRecord]:
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM trade_journal ORDER BY created_at DESC LIMIT %s", (limit,)
+                ).fetchall()
+        else:
+            with self._sqlite_connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM trade_journal ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
+        return [self._row_to_record(dict(r)) for r in rows]
+
+    async def get_daily_loss_usd(self, day_utc: datetime | None = None) -> float:
+        """Return realized loss magnitude (positive USD) for the current UTC day."""
+        ref = (day_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        start = ref.replace(hour=0, minute=0, second=0, microsecond=0)
+        records = await self.get_all(limit=1000)
+        net = 0.0
+        for r in records:
+            if r.status == TradeStatus.CLOSED and r.pnl_usd is not None:
+                ts = _ensure_aware(r.closed_at or r.created_at)
+                if ts >= start:
+                    net += r.pnl_usd
+        return round(abs(net), 2) if net < 0 else 0.0
+
+    # ------------------------------------------------------------------
+    # Persistent proposal store (shared between CLI & Dashboard)
+    # ------------------------------------------------------------------
+    def save_proposal(self, proposal: TradeProposal) -> None:
+        payload = self._serialize_proposal(proposal)
+        now = datetime.now(timezone.utc)
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                conn.execute(
+                    """INSERT INTO trade_proposals(
+                        proposal_id, symbol, direction, setup_type, timeframe, status, payload, created_at, updated_at
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s)
+                    ON CONFLICT(proposal_id) DO UPDATE SET
+                        status=EXCLUDED.status,
+                        payload=EXCLUDED.payload,
+                        updated_at=NOW()""",
+                    (
+                        proposal.proposal_id,
+                        proposal.symbol,
+                        proposal.direction.value,
+                        proposal.setup_type.value,
+                        proposal.timeframe,
+                        proposal.status.value,
+                        json.dumps(payload, default=str),
+                        _ensure_aware(proposal.timestamp),
+                        now,
+                    ),
+                )
+        else:
+            with self._sqlite_connect() as conn:
+                conn.execute(
+                    """INSERT INTO trade_proposals(
+                        proposal_id, symbol, direction, setup_type, timeframe, status, payload, created_at, updated_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(proposal_id) DO UPDATE SET
+                        status=excluded.status,
+                        payload=excluded.payload,
+                        updated_at=excluded.updated_at""",
+                    (
+                        proposal.proposal_id,
+                        proposal.symbol,
+                        proposal.direction.value,
+                        proposal.setup_type.value,
+                        proposal.timeframe,
+                        proposal.status.value,
+                        json.dumps(payload, default=str),
+                        _iso(_ensure_aware(proposal.timestamp)),
+                        _iso(now),
+                    ),
+                )
+
+    def get_proposal(self, proposal_id: str) -> TradeProposal | None:
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                row = conn.execute(
+                    "SELECT payload FROM trade_proposals WHERE proposal_id=%s", (proposal_id,)
+                ).fetchone()
+        else:
+            with self._sqlite_connect() as conn:
+                row = conn.execute(
+                    "SELECT payload FROM trade_proposals WHERE proposal_id=?", (proposal_id,)
+                ).fetchone()
+        if not row:
+            return None
+        raw = row["payload"]
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        return self._deserialize_proposal(data)
+
+    def list_proposals(self, status: str | None = None, limit: int = 50) -> list[TradeProposal]:
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                if status:
+                    rows = conn.execute(
+                        "SELECT payload FROM trade_proposals WHERE status=%s ORDER BY created_at DESC LIMIT %s",
+                        (status, limit),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT payload FROM trade_proposals ORDER BY created_at DESC LIMIT %s", (limit,)
+                    ).fetchall()
+        else:
+            with self._sqlite_connect() as conn:
+                if status:
+                    rows = conn.execute(
+                        "SELECT payload FROM trade_proposals WHERE status=? ORDER BY created_at DESC LIMIT ?",
+                        (status, limit),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT payload FROM trade_proposals ORDER BY created_at DESC LIMIT ?", (limit,)
+                    ).fetchall()
+        out = []
+        for row in rows:
+            raw = row["payload"]
+            data = json.loads(raw) if isinstance(raw, str) else raw
+            out.append(self._deserialize_proposal(data))
+        return out
+
+    # ------------------------------------------------------------------
+    # Runtime key-value state (peak equity, auto_mode, kill switch)
+    # ------------------------------------------------------------------
+    def set_state(self, key: str, value: Any) -> None:
+        encoded = json.dumps(value, default=str)
+        now = datetime.now(timezone.utc)
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                conn.execute(
+                    """INSERT INTO trading_runtime_state(key, value, updated_at)
+                       VALUES (%s, %s::jsonb, %s)
+                       ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value, updated_at=NOW()""",
+                    (key, encoded, now),
+                )
+        else:
+            with self._sqlite_connect() as conn:
+                conn.execute(
+                    """INSERT INTO trading_runtime_state(key, value, updated_at)
+                       VALUES (?,?,?)
+                       ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+                    (key, encoded, _iso(now)),
+                )
+
+    def get_state(self, key: str, default: Any = None) -> Any:
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                row = conn.execute("SELECT value FROM trading_runtime_state WHERE key=%s", (key,)).fetchone()
+        else:
+            with self._sqlite_connect() as conn:
+                row = conn.execute("SELECT value FROM trading_runtime_state WHERE key=?", (key,)).fetchone()
+        if not row:
+            return default
+        raw = row["value"]
+        return json.loads(raw) if isinstance(raw, str) else raw
+
+    def update_peak_equity(self, current_equity: float) -> float:
+        prev = float(self.get_state("peak_equity", 0.0) or 0.0)
+        peak = max(prev, float(current_equity))
+        if peak > prev:
+            self.set_state("peak_equity", round(peak, 2))
+        return peak
+
+    def _serialize_proposal(self, p: TradeProposal) -> dict[str, Any]:
+        return {
+            "proposal_id": p.proposal_id,
+            "symbol": p.symbol,
+            "direction": p.direction.value,
+            "entry_price": p.entry_price,
+            "stop_loss": p.stop_loss,
+            "take_profit": p.take_profit,
+            "position_size_lots": p.position_size_lots,
+            "risk_amount_usd": p.risk_amount_usd,
+            "risk_reward_ratio": p.risk_reward_ratio,
+            "confidence": p.confidence,
+            "reasoning": p.reasoning,
+            "evidence": list(p.evidence),
+            "conflicting_evidence": list(p.conflicting_evidence),
+            "status": p.status.value,
+            "rejection_reason": p.rejection_reason,
+            "approved_by": p.approved_by,
+            "approved_at": _iso(p.approved_at),
+            "setup_type": p.setup_type.value,
+            "timeframe": p.timeframe,
+            "invalidation": p.invalidation,
+            "contract_size": p.contract_size,
+            "slippage_points": p.slippage_points,
+            "timestamp": _iso(p.timestamp),
+            "signal_id": p.technical_signal.signal_id if p.technical_signal else None,
+            "atr": p.technical_signal.atr if p.technical_signal else 0.0,
+            "market_condition": p.market_conditions.condition.value if p.market_conditions else None,
+        }
+
+    def _deserialize_proposal(self, data: dict[str, Any]) -> TradeProposal:
+        from .types import TradeSignal
+        sig = None
+        if data.get("signal_id"):
+            sig = TradeSignal(
+                signal_id=str(data["signal_id"]),
+                symbol=str(data["symbol"]),
+                direction=TradeDirection(str(data["direction"])),
+                entry_price=data.get("entry_price"),
+                stop_loss=data.get("stop_loss"),
+                take_profit=data.get("take_profit"),
+                confidence=float(data.get("confidence") or 0.0),
+                reasoning=str(data.get("reasoning") or ""),
+                setup_type=SetupType(str(data.get("setup_type") or "setup")),
+                timeframe=str(data.get("timeframe") or "M15"),
+                invalidation=str(data.get("invalidation") or ""),
+                atr=float(data.get("atr") or 0.0),
+            )
+        return TradeProposal(
+            proposal_id=str(data["proposal_id"]),
+            symbol=str(data["symbol"]),
+            direction=TradeDirection(str(data["direction"])),
+            entry_price=float(data["entry_price"]) if data.get("entry_price") is not None else None,
+            stop_loss=float(data["stop_loss"]) if data.get("stop_loss") is not None else None,
+            take_profit=float(data["take_profit"]) if data.get("take_profit") is not None else None,
+            position_size_lots=float(data.get("position_size_lots") or 0.0),
+            risk_amount_usd=float(data.get("risk_amount_usd") or 0.0),
+            risk_reward_ratio=float(data.get("risk_reward_ratio") or 0.0),
+            confidence=float(data.get("confidence") or 0.0),
+            reasoning=str(data.get("reasoning") or ""),
+            evidence=list(data.get("evidence") or []),
+            technical_signal=sig,
+            conflicting_evidence=list(data.get("conflicting_evidence") or []),
+            status=TradeStatus(str(data.get("status") or "pending_approval")),
+            rejection_reason=data.get("rejection_reason"),
+            approved_by=data.get("approved_by"),
+            approved_at=_parse_dt(data.get("approved_at")),
+            setup_type=SetupType(str(data.get("setup_type") or "setup")),
+            timeframe=str(data.get("timeframe") or "M15"),
+            invalidation=str(data.get("invalidation") or ""),
+            contract_size=float(data.get("contract_size") or 100.0),
+            slippage_points=float(data.get("slippage_points") or 0.0),
+            timestamp=_parse_dt(data.get("timestamp")),
+        )
+
+    def _row_to_record(self, row: dict[str, Any]) -> TradeRecord:
+        meta = row.get("metadata")
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except Exception:
+                meta = {}
+        return TradeRecord(
+            trade_id=str(row["trade_id"]),
+            proposal_id=str(row["proposal_id"]) if row.get("proposal_id") else None,
+            signal_id=str(row["signal_id"]) if row.get("signal_id") else None,
+            symbol=str(row["symbol"]),
+            direction=TradeDirection(str(row["direction"])),
+            entry_price=float(row["entry_price"]) if row.get("entry_price") is not None else None,
+            stop_loss=float(row["stop_loss"]) if row.get("stop_loss") is not None else None,
+            take_profit=float(row["take_profit"]) if row.get("take_profit") is not None else None,
+            position_size_lots=float(row["position_size_lots"]),
+            risk_amount_usd=float(row.get("risk_amount_usd") or 0.0),
+            status=TradeStatus(str(row["status"])),
+            broker_order_id=str(row["broker_order_id"]) if row.get("broker_order_id") else None,
+            broker_position_ticket=str(row["broker_position_ticket"]) if row.get("broker_position_ticket") else None,
+            open_order_id=str(row["open_order_id"]) if row.get("open_order_id") else None,
+            close_price=float(row["close_price"]) if row.get("close_price") is not None else None,
+            pnl_usd=float(row["pnl_usd"]) if row.get("pnl_usd") is not None else None,
+            pnl_pips=float(row["pnl_pips"]) if row.get("pnl_pips") is not None else None,
+            duration_minutes=int(row["duration_minutes"]) if row.get("duration_minutes") is not None else None,
+            exit_reason=str(row["exit_reason"]) if row.get("exit_reason") else None,
+            rejection_reason=str(row["rejection_reason"]) if row.get("rejection_reason") else None,
+            created_at=_parse_dt(row.get("created_at")),
+            submitted_at=_parse_dt(row.get("submitted_at")),
+            filled_at=_parse_dt(row.get("filled_at")),
+            closed_at=_parse_dt(row.get("closed_at")),
+            metadata=meta or {},
+        )
+
+    # ------------------------------------------------------------------
+    # Performance metrics
+    # ------------------------------------------------------------------
+    async def compute_metrics(
+        self,
+        period_start: datetime | None = None,
+        period_end: datetime | None = None,
+        initial_equity: float | None = None,
+    ) -> PerformanceMetrics:
+        settings = get_settings()
+        records = await self.get_all(limit=10000)
+        return compute_metrics_from_records(
+            records,
+            period_start=period_start,
+            period_end=period_end,
+            initial_equity=initial_equity or settings.backtest_initial_equity,
+        )
+
+    def save_snapshot(self, metrics: PerformanceMetrics) -> None:
+        encoded = json.dumps(metrics.to_dict())
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                conn.execute(
+                    "INSERT INTO performance_snapshots(period_start, period_end, metrics) VALUES (%s,%s,%s::jsonb)",
+                    (metrics.period_start, metrics.period_end, encoded),
+                )
+        else:
+            with self._sqlite_connect() as conn:
+                conn.execute(
+                    "INSERT INTO performance_snapshots(period_start, period_end, metrics, created_at) VALUES (?,?,?,?)",
+                    (_iso(metrics.period_start), _iso(metrics.period_end), encoded, _iso(datetime.now(timezone.utc))),
+                )

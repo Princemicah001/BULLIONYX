@@ -1,0 +1,577 @@
+from __future__ import annotations
+
+import json
+import math
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from gie.config import Settings
+from gie.trading.backtest import BacktestEngine
+from gie.trading.broker import (
+    BrokerError,
+    MT5Broker,
+    MockBroker,
+    create_broker,
+    normalize_volume,
+)
+from gie.trading.dashboard import dashboard_app, reset_dashboard_state
+from gie.trading.decision import DecisionEngine
+from gie.trading.execution import ExecutionEngine
+from gie.trading.journal import TradeJournal
+from gie.trading.risk import RiskEngine
+from gie.trading.runner import AutonomousTrader
+from gie.trading.strategy import (
+    StrategyConfig,
+    StrategyEngine,
+    _rsi,
+    make_scalp_config,
+    make_setup_config,
+)
+from gie.trading.types import (
+    BrokerAccount,
+    BrokerPosition,
+    BrokerPrice,
+    Candle,
+    InstrumentSpec,
+    SetupType,
+    TradeDirection,
+    TradeProposal,
+    TradeRecord,
+    TradeStatus,
+)
+
+
+def _make_settings(**overrides) -> Settings:
+    defaults = dict(
+        _env_file=None,
+        broker_type="mock",
+        mt5_symbol="XAUUSD",
+        journal_backend="sqlite",
+        max_risk_per_trade_pct=1.0,
+        max_daily_loss_pct=5.0,
+        max_drawdown_pct=10.0,
+        max_simultaneous_positions=3,
+        max_positions_per_symbol=2,
+        max_total_exposure_pct=20.0,
+        exposure_mode="margin",
+        min_risk_reward_ratio=1.5,
+        max_spread_points=50.0,
+        max_scalp_spread_points=35.0,
+        max_slippage_points=10.0,
+        mandatory_stop_loss=True,
+        require_human_approval=True,
+        emergency_shutdown=False,
+        allow_live_trading=False,
+        scalp_cooldown_seconds=0,
+        setup_cooldown_seconds=0,
+    )
+    defaults.update(overrides)
+    return Settings(**defaults)
+
+
+def _make_trend_candles(count: int = 160, direction: str = "up", tf_minutes: int = 15, base: float = 2650.0, hour_utc: int = 13) -> list[Candle]:
+    start = datetime(2026, 6, 10, hour_utc, 0, tzinfo=timezone.utc) - timedelta(minutes=tf_minutes * count)
+    candles: list[Candle] = []
+    price = base
+    step = 0.65 if direction == "up" else (-0.65 if direction == "down" else 0.0)
+    for i in range(count):
+        if direction == "chop":
+            delta = 1.2 if i % 2 == 0 else -1.2
+        else:
+            # Wave with strong directional bias + occasional pullbacks
+            wave = math.sin(i * 0.7) * 0.45
+            delta = step + wave
+        o = round(price, 2)
+        c = round(price + delta, 2)
+        h = round(max(o, c) + 0.35, 2)
+        l = round(min(o, c) - 0.35, 2)
+        candles.append(Candle(timestamp=start + timedelta(minutes=tf_minutes * i), open=o, high=h, low=l, close=c, volume=200.0))
+        price = c
+    return candles
+
+
+def _make_account(equity: float = 10000.0, leverage: int = 100, trade_allowed: bool = True) -> BrokerAccount:
+    return BrokerAccount(
+        login=123456,
+        balance=equity,
+        equity=equity,
+        margin=0.0,
+        free_margin=equity,
+        leverage=leverage,
+        trade_allowed=trade_allowed,
+    )
+
+
+def _make_proposal(
+    direction: TradeDirection = TradeDirection.BUY,
+    entry: float = 2650.0,
+    sl: float | None = 2640.0,
+    tp: float | None = 2670.0,
+    lots: float = 0.10,
+    risk_usd: float = 100.0,
+    rr: float = 2.0,
+    setup_type: SetupType = SetupType.SETUP,
+    slippage_points: float = 0.0,
+) -> TradeProposal:
+    return TradeProposal(
+        proposal_id="prop-test1234",
+        symbol="XAUUSD",
+        direction=direction,
+        entry_price=entry,
+        stop_loss=sl,
+        take_profit=tp,
+        position_size_lots=lots,
+        risk_amount_usd=risk_usd,
+        risk_reward_ratio=rr,
+        confidence=0.8,
+        reasoning="unit test",
+        setup_type=setup_type,
+        slippage_points=slippage_points,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Types & Broker tests
+# ---------------------------------------------------------------------------
+
+
+def test_broker_price_spread_units():
+    px = BrokerPrice(symbol="XAUUSD", bid=2650.00, ask=2650.25, spread=0.25, timestamp=datetime.now(timezone.utc), point=0.01)
+    assert px.spread_price == 0.25
+    assert px.spread_points == 25.0
+    assert px.mid == 2650.125
+    assert not px.is_stale(30.0)
+    old = BrokerPrice(symbol="XAUUSD", bid=2650.0, ask=2650.25, spread=0.25, timestamp=datetime.now(timezone.utc) - timedelta(seconds=60), point=0.01)
+    assert old.is_stale(30.0)
+
+
+def test_normalize_volume():
+    spec = InstrumentSpec(symbol="XAUUSD", min_lot=0.01, max_lot=10.0, lot_step=0.01)
+    assert normalize_volume(0.059, spec) == 0.05
+    assert normalize_volume(0.004, spec) == 0.0
+    assert normalize_volume(25.0, spec) == 10.0
+
+
+@pytest.mark.asyncio
+async def test_mock_broker_account_no_drift_and_sl_tp_trigger():
+    broker = MockBroker(base_price=2650.0, spread_price=0.20, initial_balance=10000.0)
+    await broker.connect()
+    p1 = await broker.get_price("XAUUSD")
+    await broker.get_account()
+    p2 = await broker.get_price("XAUUSD")
+    assert p1.bid == p2.bid and p1.ask == p2.ask
+
+    order = await broker.place_order("XAUUSD", TradeDirection.BUY, 0.10, stop_loss=2645.0, take_profit=2660.0)
+    assert order.state == "filled"
+    # Filled market orders must NOT show up as pending orders
+    assert await broker.get_orders("XAUUSD") == []
+    assert len(await broker.get_positions("XAUUSD")) == 1
+
+    # Hit TP
+    broker.set_price(2661.0)
+    assert await broker.get_positions("XAUUSD") == []
+    deals = await broker.get_history_deals(datetime.now(timezone.utc) - timedelta(hours=1))
+    out_deals = [d for d in deals if d.entry == "out"]
+    assert len(out_deals) == 1
+    assert out_deals[0].reason == "take_profit"
+    assert out_deals[0].profit > 0
+    acc = await broker.get_account()
+    assert acc.balance > 10000.0
+
+
+def test_create_broker_blocks_mt5_live_by_default(monkeypatch):
+    monkeypatch.setattr("gie.trading.broker.get_settings", lambda: _make_settings(broker_type="mt5_live", allow_live_trading=False))
+    with pytest.raises(BrokerError, match="ALLOW_LIVE_TRADING"):
+        create_broker("mt5_live")
+
+
+@pytest.mark.asyncio
+async def test_mt5_broker_refuses_real_account_in_demo_mode(monkeypatch):
+    fake_mt5 = MagicMock()
+    fake_mt5.ACCOUNT_TRADE_MODE_DEMO = 0
+    fake_mt5.initialize.return_value = True
+    fake_mt5.account_info.return_value = SimpleNamespace(
+        login=999, server="Exness-Real", trade_mode=2, balance=1000.0, equity=1000.0,
+        margin=0.0, margin_free=1000.0, currency="USD", leverage=100, trade_allowed=True,
+    )
+    broker = MT5Broker(symbol="XAUUSD", login="999", password="pw", server="Exness-Real", demo_only=True)
+    monkeypatch.setitem(__import__("sys").modules, "MetaTrader5", fake_mt5)
+    monkeypatch.setitem(__import__("sys").modules, "mt5linux", None)
+    monkeypatch.setitem(__import__("sys").modules, "metatraderx", None)
+    with pytest.raises(BrokerError, match="SAFETY BLOCK"):
+        await broker.connect()
+    fake_mt5.shutdown.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_mt5_broker_symbol_resolution_positions_and_modify(monkeypatch):
+    fake_mt5 = MagicMock()
+    fake_mt5.ACCOUNT_TRADE_MODE_DEMO = 0
+    fake_mt5.ORDER_TYPE_BUY = 0
+    fake_mt5.ORDER_FILLING_IOC = 1
+    fake_mt5.ORDER_FILLING_FOK = 0
+    fake_mt5.ORDER_FILLING_RETURN = 2
+    fake_mt5.TRADE_ACTION_SLTP = 6
+    fake_mt5.TRADE_RETCODE_DONE = 10009
+    fake_mt5.initialize.return_value = True
+    fake_mt5.account_info.return_value = SimpleNamespace(
+        login=123, server="Exness-MT5Demo7", trade_mode=0, balance=10000.0, equity=10000.0,
+        margin=0.0, margin_free=10000.0, currency="USD", leverage=100, trade_allowed=True,
+    )
+    sym_info = SimpleNamespace(
+        digits=2, point=0.01, trade_tick_size=0.01, trade_tick_value=1.0,
+        trade_contract_size=100.0, volume_min=0.01, volume_max=500.0, volume_step=0.01,
+        filling_mode=2, swap_long=0.0, swap_short=0.0, currency_margin="USD", trade_mode=4,
+    )
+    fake_mt5.symbol_info.side_effect = lambda s: sym_info if s == "XAUUSDm" else None
+    fake_mt5.symbol_select.return_value = True
+    pos_obj = SimpleNamespace(
+        ticket=777, symbol="XAUUSDm", type=0, volume=0.05, price_open=2650.0,
+        sl=2640.0, tp=2670.0, price_current=2655.0, profit=25.0, swap=0.0,
+        comment="BYX", magic=202601, time=1700000000,
+    )
+    fake_mt5.positions_get.return_value = [pos_obj]
+    fake_mt5.order_send.return_value = SimpleNamespace(retcode=10009, comment="done")
+
+    broker = MT5Broker(symbol="XAUUSD", login="123", password="pw", server="Exness-MT5Demo7", demo_only=True)
+    monkeypatch.setitem(__import__("sys").modules, "MetaTrader5", fake_mt5)
+    monkeypatch.setitem(__import__("sys").modules, "mt5linux", None)
+    monkeypatch.setitem(__import__("sys").modules, "metatraderx", None)
+    await broker.connect()
+    assert await broker.resolve_symbol("XAUUSD") == "XAUUSDm"
+
+    # positions_get(None) calls with no symbol kwarg (no "*" bug)
+    fake_mt5.positions_get.reset_mock()
+    res = await broker.get_positions(None)
+    assert len(res) == 1
+    fake_mt5.positions_get.assert_called_once_with()
+
+    # modify_position preserves existing TP when only SL is passed
+    await broker.modify_position(777, stop_loss=2650.5)
+    req = fake_mt5.order_send.call_args[0][0]
+    assert req["sl"] == 2650.5
+    assert req["tp"] == 2670.0
+    assert req["symbol"] == "XAUUSDm"
+    await broker.disconnect()
+
+
+# ---------------------------------------------------------------------------
+# Strategy tests (SETUP & SCALP)
+# ---------------------------------------------------------------------------
+
+
+def test_rsi_pure_gains_is_100():
+    vals = [float(100 + i) for i in range(30)]
+    res = _rsi(vals, 14)
+    assert res[-1] == 100.0
+
+
+def test_strategy_setup_directional_signals():
+    eng = StrategyEngine(make_setup_config(symbol="XAUUSD", entry_timeframe="M15", trend_timeframes=["H1"]))
+    up_bars = _make_trend_candles(160, "up", 15, hour_utc=13)
+    up_htf = _make_trend_candles(100, "up", 60, hour_utc=13)
+    sig_buy = eng.analyze_candles(up_bars, trend_candles={"H1": up_htf}, spread_points=20.0)
+    assert sig_buy.direction == TradeDirection.BUY
+    assert sig_buy.stop_loss < sig_buy.entry_price < sig_buy.take_profit
+    assert sig_buy.invalidation
+
+    dn_bars = _make_trend_candles(160, "down", 15, hour_utc=13)
+    dn_htf = _make_trend_candles(100, "down", 60, hour_utc=13)
+    sig_sell = eng.analyze_candles(dn_bars, trend_candles={"H1": dn_htf}, spread_points=20.0)
+    assert sig_sell.direction == TradeDirection.SELL
+    assert sig_sell.take_profit < sig_sell.entry_price < sig_sell.stop_loss
+
+    chop_bars = _make_trend_candles(160, "chop", 15, hour_utc=13)
+    sig_flat = eng.analyze_candles(chop_bars, spread_points=20.0)
+    assert sig_flat.direction == TradeDirection.NO_TRADE
+
+
+def test_strategy_scalp_spread_and_session_gates():
+    cfg = make_scalp_config(symbol="XAUUSD", entry_timeframe="M5", trend_timeframes=["M15"])
+    cfg.max_scalp_spread_points = 30.0
+    eng = StrategyEngine(cfg)
+    bars = _make_trend_candles(120, "up", 5, hour_utc=13)
+
+    wide = eng.analyze_candles(bars, spread_points=45.0)
+    assert wide.direction == TradeDirection.NO_TRADE
+    assert "spread" in wide.reasoning.lower()
+
+    rollover_bars = _make_trend_candles(120, "up", 5, hour_utc=22)
+    ro = eng.analyze_candles(rollover_bars, spread_points=15.0)
+    assert ro.direction == TradeDirection.NO_TRADE
+    assert "rollover" in ro.reasoning.lower()
+
+    ok = eng.analyze_candles(bars, spread_points=15.0)
+    assert ok.setup_type == SetupType.SCALP
+    assert ok.direction == TradeDirection.BUY
+    assert ok.stop_loss is not None and ok.take_profit is not None
+
+
+# ---------------------------------------------------------------------------
+# Risk Engine tests
+# ---------------------------------------------------------------------------
+
+
+def test_risk_engine_margin_exposure_and_hard_rejections():
+    risk = RiskEngine(_make_settings())
+    acc = _make_account(equity=10000.0, leverage=100)
+
+    # Regression: 0.05 lot XAUUSD on $10k @ 1:100 uses ~$132.50 margin (1.3%), must PASS
+    ok_prop = _make_proposal(entry=2650.0, sl=2640.0, tp=2670.0, lots=0.05, risk_usd=50.0, rr=2.0)
+    res_ok = risk.check_proposal(ok_prop, acc, spread_points=20.0)
+    assert res_ok.passed, res_ok.violations
+
+    # Inverted SL on BUY must FAIL
+    bad_sl = _make_proposal(direction=TradeDirection.BUY, entry=2650.0, sl=2655.0, tp=2670.0, lots=0.05)
+    assert not risk.check_proposal(bad_sl, acc).passed
+
+    # Caller cannot spoof risk_amount_usd or RR
+    spoof = _make_proposal(entry=2650.0, sl=2640.0, tp=2655.0, lots=0.50, risk_usd=10.0, rr=5.0)
+    res_spoof = risk.check_proposal(spoof, acc)
+    assert not res_spoof.passed
+    assert any("risk" in v.lower() or "reward" in v.lower() for v in res_spoof.violations)
+
+    # Negative daily_loss_usd normalized properly
+    assert not risk.check_proposal(ok_prop, acc, daily_loss_usd=-500.0).passed
+
+    # Drawdown limit blocks trading
+    assert not risk.check_proposal(ok_prop, acc, peak_equity=12000.0).passed
+
+    # Tighter scalp spread cap
+    scalp_prop = _make_proposal(entry=2650.0, sl=2640.0, tp=2670.0, lots=0.05, setup_type=SetupType.SCALP)
+    assert not risk.check_proposal(scalp_prop, acc, spread_points=40.0).passed
+    assert risk.check_proposal(ok_prop, acc, spread_points=40.0).passed
+
+    # Slippage gate
+    slip_prop = _make_proposal(entry=2650.0, sl=2640.0, tp=2670.0, lots=0.05, slippage_points=15.0)
+    assert not risk.check_proposal(slip_prop, acc).passed
+
+    # Emergency shutdown
+    ks = RiskEngine(_make_settings(emergency_shutdown=True))
+    assert not ks.check_proposal(ok_prop, acc).passed
+
+
+# ---------------------------------------------------------------------------
+# Journal, Decision, Execution, Runner tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_journal_sqlite_proposals_metrics_and_json_safety(tmp_path):
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "j.db")
+    prop = _make_proposal(lots=0.05, risk_usd=50.0)
+    journal.save_proposal(prop)
+    loaded = journal.get_proposal(prop.proposal_id)
+    assert loaded is not None and loaded.position_size_lots == 0.05
+
+    now = datetime.now(timezone.utc)
+    await journal.write(TradeRecord(
+        trade_id="t1", symbol="XAUUSD", direction=TradeDirection.BUY,
+        entry_price=2650.0, stop_loss=2640.0, take_profit=2670.0, close_price=2665.0,
+        position_size_lots=0.10, pnl_usd=150.0, status=TradeStatus.CLOSED,
+        created_at=now - timedelta(hours=2), closed_at=now - timedelta(hours=1),
+        metadata={"market_condition": "trending", "setup_type": "setup"},
+    ))
+    await journal.write(TradeRecord(
+        trade_id="t2", symbol="XAUUSD", direction=TradeDirection.SELL,
+        entry_price=2660.0, stop_loss=2670.0, take_profit=2640.0, close_price=2665.0,
+        position_size_lots=0.10, pnl_usd=-50.0, status=TradeStatus.CLOSED,
+        created_at=now - timedelta(minutes=30), closed_at=now - timedelta(minutes=10),
+        metadata={"market_condition": "ranging", "setup_type": "scalp"},
+    ))
+    metrics = await journal.compute_metrics(initial_equity=10000.0)
+    assert metrics.total_trades == 2
+    assert metrics.total_pnl_usd == 100.0
+    assert metrics.max_drawdown_usd == 50.0
+    assert metrics.max_drawdown_pct < 1.0  # Real % not USD!
+    assert "trending" in metrics.trades_by_condition
+    # Strict JSON check
+    encoded = json.dumps(metrics.to_dict(), allow_nan=False)
+    assert "Infinity" not in encoded
+
+
+@pytest.mark.asyncio
+async def test_decision_exact_lot_sizing_and_execution_lifecycle(tmp_path):
+    settings = _make_settings(require_human_approval=False)
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "exec.db")
+    broker = MockBroker(base_price=2650.0, spread_price=0.20, initial_balance=10000.0)
+    broker.inject_candles("M15", _make_trend_candles(150, "up", 15, hour_utc=13))
+    broker.inject_candles("H1", _make_trend_candles(100, "up", 60, hour_utc=13))
+    broker.inject_candles("H4", _make_trend_candles(100, "up", 240, hour_utc=13))
+
+    decision = DecisionEngine(broker=broker, journal=journal, settings=settings)
+    proposal = await decision.evaluate_market(setup_type=SetupType.SETUP, persist=True)
+    assert proposal.direction == TradeDirection.BUY
+    assert proposal.status == TradeStatus.PENDING_APPROVAL
+    # Risk cap is $100 (1% of $10k) -- lot sizing must NOT round to 100 lots!
+    assert 0.01 <= proposal.position_size_lots <= 2.0
+    assert proposal.risk_amount_usd <= 100.01
+
+    exec_engine = ExecutionEngine(broker=broker, journal=journal, settings=settings)
+    approved = exec_engine.approve_proposal(proposal.proposal_id, approved_by="tester")
+    assert approved is not None and approved.status == TradeStatus.APPROVED
+
+    await broker.connect()
+    rec = await exec_engine.execute_proposal(approved)
+    assert rec.status == TradeStatus.OPEN
+    assert rec.broker_position_ticket is not None
+
+    # Move price past +1R but below TP to trigger breakeven/trailing SL update
+    init_risk = abs(rec.entry_price - rec.stop_loss)
+    broker.set_price(rec.entry_price + init_risk * 1.25)
+    await exec_engine.monitor_positions()
+    pos_list = await broker.get_positions("XAUUSD")
+    assert len(pos_list) == 1
+    assert pos_list[0].sl is not None and pos_list[0].sl > rec.entry_price
+
+    # Close by hitting TP and reconcile deal history
+    broker.set_price(rec.take_profit + 5.0)
+    reconciled = await exec_engine.monitor_positions()
+    assert len(reconciled) == 1
+    assert reconciled[0].status == TradeStatus.CLOSED
+    assert reconciled[0].close_price is not None
+    assert reconciled[0].pnl_usd is not None and reconciled[0].pnl_usd > 0
+
+
+@pytest.mark.asyncio
+async def test_autonomous_runner_executes_setup_and_scalp_and_respects_kill_switch(tmp_path):
+    settings = _make_settings(require_human_approval=False, max_simultaneous_positions=3, max_positions_per_symbol=2)
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "run.db")
+    broker = MockBroker(base_price=2650.0, spread_price=0.15, initial_balance=10000.0)
+    broker.inject_candles("M5", _make_trend_candles(120, "up", 5, hour_utc=13))
+    broker.inject_candles("M15", _make_trend_candles(140, "up", 15, hour_utc=13))
+    broker.inject_candles("H1", _make_trend_candles(100, "up", 60, hour_utc=13))
+    broker.inject_candles("H4", _make_trend_candles(100, "up", 240, hour_utc=13))
+
+    runner = AutonomousTrader(broker=broker, journal=journal, mode="both", poll_seconds=0.5, auto_execute=True, settings=settings)
+    results = await runner.run_forever(max_cycles=1)
+    assert len(results) == 1
+    assert runner.status.trades_executed >= 1
+
+    # Activate kill switch -> next cycle halts
+    journal.set_state("emergency_shutdown", True)
+    halted = await runner.run_cycle()
+    assert halted["status"] == "halted"
+
+
+# ---------------------------------------------------------------------------
+# Backtester, OOS & Walk-Forward tests
+# ---------------------------------------------------------------------------
+
+
+def test_backtest_oos_and_walk_forward_setup_and_scalp():
+    bars = _make_trend_candles(320, "up", 15, hour_utc=13)
+    bt = BacktestEngine(symbol="XAUUSD", timeframe="M15", setup_type="setup", initial_equity=10000.0, spread_points=20.0)
+    metrics = bt.run(candles=bars)
+    assert metrics.total_trades >= 1
+    assert metrics.average_rr_ratio > 0
+    assert json.dumps(metrics.to_dict(), allow_nan=False)
+
+    oos = bt.run_out_of_sample(candles=bars, train_ratio=0.6)
+    assert "in_sample" in oos and "out_of_sample" in oos
+
+    wf = bt.run_walk_forward(candles=bars, windows=3)
+    assert len(wf["windows"]) >= 2
+    assert "aggregate_oos" in wf
+
+    scalp_bars = _make_trend_candles(240, "up", 5, hour_utc=13)
+    bt_scalp = BacktestEngine(symbol="XAUUSD", timeframe="M5", setup_type="scalp", initial_equity=10000.0, spread_points=15.0)
+    sc_metrics = bt_scalp.run(candles=scalp_bars)
+    assert sc_metrics.metadata["setup_type"] == "scalp"
+
+
+# ---------------------------------------------------------------------------
+# Dashboard API end-to-end tests
+# ---------------------------------------------------------------------------
+
+
+def test_dashboard_api_full_lifecycle(tmp_path):
+    broker = MockBroker(base_price=2650.0, spread_price=0.20, initial_balance=10000.0)
+    broker.inject_candles("M15", _make_trend_candles(140, "up", 15, hour_utc=13))
+    broker.inject_candles("H1", _make_trend_candles(100, "up", 60, hour_utc=13))
+    broker.inject_candles("H4", _make_trend_candles(100, "up", 240, hour_utc=13))
+    broker.inject_candles("M5", _make_trend_candles(120, "up", 5, hour_utc=13))
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "dash.db")
+    reset_dashboard_state(broker=broker, journal=journal)
+
+    client = TestClient(dashboard_app)
+    assert client.get("/health").status_code == 200
+    assert client.get("/api/v1/account").status_code == 200
+    px = client.get("/api/v1/price").json()
+    assert px["spread_points"] == 20.0
+    candles = client.get("/api/v1/candles?timeframe=M15&count=50").json()
+    assert len(candles["candles"]) == 50
+
+    prop = client.get("/api/v1/evaluate?setup_type=setup").json()
+    pid = prop["proposal_id"]
+    assert prop["direction"] == "buy"
+    assert prop["status"] == "pending_approval"
+
+    # Executing unapproved proposal must return 409
+    assert client.post("/api/v1/execute", json={"proposal_id": pid}).status_code == 409
+
+    # Approve and execute exact proposal
+    appr = client.post("/api/v1/approve", json={"proposal_id": pid, "approved_by": "qa"})
+    assert appr.status_code == 200 and appr.json()["status"] == "approved"
+
+    ex = client.post("/api/v1/execute", json={"proposal_id": pid})
+    assert ex.status_code == 200 and ex.json()["status"] == "open"
+
+    # Journal & performance reflect trade
+    assert len(client.get("/api/v1/journal").json()) >= 1
+    assert client.get("/api/v1/performance").status_code == 200
+
+    # Backtest endpoint
+    bt = client.post("/api/v1/backtest", json={"timeframe": "M15", "setup_type": "setup", "walk_forward": True})
+    assert bt.status_code == 200 and "walk_forward" in bt.json()
+
+    # Kill switch toggle
+    ks = client.post("/api/v1/kill-switch", json={"enabled": True})
+    assert ks.status_code == 200 and ks.json()["emergency_shutdown"] is True
+    assert client.get("/health").json()["emergency_shutdown"] is True
+
+    # Clear kill switch & test runner/cycle + monitor endpoints
+    client.post("/api/v1/kill-switch", json={"enabled": False})
+    cyc = client.post("/api/v1/runner/cycle")
+    assert cyc.status_code == 200 and "cycle" in cyc.json()
+    mon = client.post("/api/v1/monitor")
+    assert mon.status_code == 200 and "updated_or_closed" in mon.json()
+
+    # Reset cleanly
+    reset_dashboard_state()
+
+
+@pytest.mark.asyncio
+async def test_execution_respects_persisted_kill_switch_and_runner_prevents_duplicate_setup_type(tmp_path):
+    settings = _make_settings(require_human_approval=False, max_simultaneous_positions=4, max_positions_per_symbol=3)
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "ks_dup.db")
+    broker = MockBroker(base_price=2650.0, spread_price=0.15, initial_balance=10000.0)
+    broker.inject_candles("M5", _make_trend_candles(120, "up", 5, hour_utc=13))
+    broker.inject_candles("M15", _make_trend_candles(140, "up", 15, hour_utc=13))
+    broker.inject_candles("H1", _make_trend_candles(100, "up", 60, hour_utc=13))
+    broker.inject_candles("H4", _make_trend_candles(100, "up", 240, hour_utc=13))
+
+    # 1. Runner executes at most 1 SCALP + 1 SETUP across 2 cycles (no duplicate stacking)
+    runner = AutonomousTrader(broker=broker, journal=journal, mode="both", poll_seconds=0.5, auto_execute=True, settings=settings)
+    await runner.run_forever(max_cycles=2)
+    await broker.connect()
+    open_pos = await broker.get_positions("XAUUSD")
+    assert len(open_pos) <= 2
+    assert runner.status.consecutive_errors == 0
+
+    # 2. Persisted kill switch blocks both submit_for_approval and execute_proposal
+    journal.set_state("emergency_shutdown", True)
+    exec_engine = ExecutionEngine(broker=broker, journal=journal, settings=settings)
+    prop = _make_proposal(entry=2650.0, sl=2640.0, tp=2670.0, lots=0.05)
+    exec_engine.submit_for_approval(prop)
+    assert prop.status == TradeStatus.REJECTED_RISK
+
+    approved_prop = _make_proposal(entry=2650.0, sl=2640.0, tp=2670.0, lots=0.05)
+    approved_prop.status = TradeStatus.APPROVED
+    rec = await exec_engine.execute_proposal(approved_prop)
+    assert rec.status == TradeStatus.REJECTED_RISK
+    assert "emergency shutdown" in (rec.rejection_reason or "").lower()

@@ -1,0 +1,634 @@
+"""BULLIONYX Trading Dashboard API.
+
+Provides REST + WebSocket endpoints for live prices, broker candles, open
+positions, persistent trade proposals (setup & scalp), approve/reject/execute
+controls, autonomous runner management, emergency kill switch, trade journal,
+performance analytics, and backtesting / walk-forward evaluation.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+
+from ..config import get_settings
+from .broker import Broker, create_broker
+from .decision import DecisionEngine
+from .execution import ExecutionEngine
+from .journal import TradeJournal
+from .backtest import BacktestEngine
+from .runner import AutonomousTrader
+from .types import SetupType, TradeStatus
+
+log = logging.getLogger(__name__)
+
+@asynccontextmanager
+async def _dashboard_lifespan(_app: FastAPI):
+    yield
+    if _runner is not None:
+        _runner.stop()
+    if _broker is not None:
+        try:
+            if await _broker.is_connected():
+                await _broker.disconnect()
+        except Exception:
+            pass
+
+
+dashboard_app = FastAPI(
+    title="BULLIONYX — Trading Dashboard",
+    version="1.1.0",
+    description="Live XAUUSD trading dashboard: charts, setups, scalps, risk controls, autonomous demo trading.",
+    lifespan=_dashboard_lifespan,
+)
+
+# ---------------------------------------------------------------------------
+# Shared dashboard runtime state
+# ---------------------------------------------------------------------------
+_broker: Broker | None = None
+_journal: TradeJournal | None = None
+_execution: ExecutionEngine | None = None
+_runner: AutonomousTrader | None = None
+_state_lock = asyncio.Lock()
+
+
+async def get_broker() -> Broker:
+    global _broker
+    async with _state_lock:
+        if _broker is None:
+            settings = get_settings()
+            _broker = create_broker(settings.broker_type, symbol=settings.mt5_symbol)
+        if not await _broker.is_connected():
+            try:
+                await _broker.connect()
+            except Exception as exc:
+                log.warning("Dashboard broker connect failed: %s", exc)
+        return _broker
+
+
+def get_journal() -> TradeJournal:
+    global _journal
+    if _journal is None:
+        _journal = TradeJournal()
+    return _journal
+
+
+async def get_execution() -> ExecutionEngine:
+    global _execution
+    broker = await get_broker()
+    journal = get_journal()
+    if _execution is None:
+        _execution = ExecutionEngine(broker=broker, journal=journal)
+    else:
+        _execution.broker = broker
+    return _execution
+
+
+async def get_runner() -> AutonomousTrader:
+    global _runner
+    broker = await get_broker()
+    journal = get_journal()
+    if _runner is None:
+        _runner = AutonomousTrader(broker=broker, journal=journal)
+    else:
+        _runner.broker = broker
+    return _runner
+
+
+def reset_dashboard_state(broker: Broker | None = None, journal: TradeJournal | None = None) -> None:
+    """Helper used by tests to inject isolated broker/journal instances."""
+    global _broker, _journal, _execution, _runner
+    _broker = broker
+    _journal = journal
+    _execution = ExecutionEngine(broker=broker, journal=journal) if (broker is not None or journal is not None) else None
+    _runner = AutonomousTrader(broker=broker, journal=journal) if (broker is not None or journal is not None) else None
+
+
+class ConnectionManager:
+    def __init__(self):
+        self.active: list[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        if websocket in self.active:
+            self.active.remove(websocket)
+
+
+manager = ConnectionManager()
+
+
+# ---------------------------------------------------------------------------
+# Request models
+# ---------------------------------------------------------------------------
+class ApproveRequest(BaseModel):
+    proposal_id: str
+    approved_by: str = "human"
+
+
+class RejectRequest(BaseModel):
+    proposal_id: str
+    reason: str = "Rejected via dashboard"
+    rejected_by: str = "human"
+
+
+class ExecuteRequest(BaseModel):
+    proposal_id: str
+
+
+class CloseRequest(BaseModel):
+    trade_id: str
+    reason: str = "dashboard_close"
+
+
+class RunnerStartRequest(BaseModel):
+    mode: str = "both"  # setup | scalp | both
+    symbols: list[str] | None = None
+    poll_seconds: float | None = None
+    auto_execute: bool = True
+
+
+class KillSwitchRequest(BaseModel):
+    enabled: bool
+
+
+class BacktestRequest(BaseModel):
+    symbol: str | None = None
+    timeframe: str = "M15"
+    setup_type: str = "setup"  # setup | scalp
+    start: str | None = None
+    end: str | None = None
+    equity: float = 10000.0
+    walk_forward: bool = False
+    oos_split: float | None = None
+
+
+def _serialize_proposal(proposal) -> dict[str, Any]:
+    return {
+        "proposal_id": proposal.proposal_id,
+        "symbol": proposal.symbol,
+        "setup_type": proposal.setup_type.value,
+        "timeframe": proposal.timeframe,
+        "direction": proposal.direction.value,
+        "entry_price": proposal.entry_price,
+        "stop_loss": proposal.stop_loss,
+        "take_profit": proposal.take_profit,
+        "position_size_lots": proposal.position_size_lots,
+        "risk_amount_usd": proposal.risk_amount_usd,
+        "risk_reward_ratio": proposal.risk_reward_ratio,
+        "confidence": proposal.confidence,
+        "status": proposal.status.value,
+        "invalidation": proposal.invalidation,
+        "rejection_reason": proposal.rejection_reason,
+        "reasoning": proposal.reasoning,
+        "evidence": proposal.evidence,
+        "conflicting_evidence": proposal.conflicting_evidence,
+        "fundamental": {
+            "net_bias": proposal.fundamental_assessment.net_bias,
+            "confidence": proposal.fundamental_assessment.confidence,
+            "supporting": proposal.fundamental_assessment.supporting_factors,
+            "opposing": proposal.fundamental_assessment.opposing_factors,
+        } if proposal.fundamental_assessment else None,
+        "market_conditions": {
+            "condition": proposal.market_conditions.condition.value,
+            "trend_direction": proposal.market_conditions.trend_direction,
+            "trend_strength": proposal.market_conditions.trend_strength,
+            "session": proposal.market_conditions.session,
+            "support": proposal.market_conditions.support_levels,
+            "resistance": proposal.market_conditions.resistance_levels,
+        } if proposal.market_conditions else None,
+        "timestamp": proposal.timestamp.isoformat() if proposal.timestamp else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+@dashboard_app.get("/")
+async def dashboard_root():
+    html_path = Path(__file__).parent / "dashboard.html"
+    return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+
+@dashboard_app.get("/health")
+async def health():
+    settings = get_settings()
+    broker = await get_broker()
+    journal = get_journal()
+    connected = await broker.is_connected()
+    return {
+        "status": "ok",
+        "broker_connected": connected,
+        "broker_type": settings.broker_type,
+        "symbol": settings.mt5_symbol,
+        "journal_backend": journal.backend,
+        "emergency_shutdown": bool(settings.emergency_shutdown or journal.get_state("emergency_shutdown", False)),
+    }
+
+
+@dashboard_app.get("/api/v1/account")
+async def get_account():
+    broker = await get_broker()
+    if not await broker.is_connected():
+        raise HTTPException(status_code=503, detail="Broker not connected")
+    acc = await broker.get_account()
+    journal = get_journal()
+    daily_loss = await journal.get_daily_loss_usd()
+    peak = journal.update_peak_equity(acc.equity)
+    return {
+        "login": acc.login,
+        "balance": acc.balance,
+        "equity": acc.equity,
+        "margin": acc.margin,
+        "free_margin": acc.free_margin,
+        "margin_level": acc.margin_level,
+        "currency": acc.currency,
+        "leverage": acc.leverage,
+        "server": acc.server,
+        "trade_allowed": acc.trade_allowed,
+        "daily_loss_usd": daily_loss,
+        "peak_equity": peak,
+        "updated_at": acc.updated_at.isoformat() if acc.updated_at else None,
+    }
+
+
+@dashboard_app.get("/api/v1/price")
+async def get_price(symbol: str | None = None):
+    settings = get_settings()
+    sym = symbol or settings.mt5_symbol
+    broker = await get_broker()
+    if not await broker.is_connected():
+        raise HTTPException(status_code=503, detail="Broker not connected")
+    px = await broker.get_price(sym)
+    spec = await broker.get_instrument_spec(sym)
+    return {
+        "symbol": px.symbol,
+        "bid": px.bid,
+        "ask": px.ask,
+        "mid": px.mid,
+        "spread": px.spread_price,
+        "spread_price": px.spread_price,
+        "spread_points": px.spread_points,
+        "point": px.point,
+        "timestamp": px.timestamp.isoformat(),
+        "spec": {
+            "digits": spec.digits,
+            "point": spec.point,
+            "min_lot": spec.min_lot,
+            "max_lot": spec.max_lot,
+            "lot_step": spec.lot_step,
+            "contract_size": spec.contract_size,
+        },
+    }
+
+
+@dashboard_app.get("/api/v1/candles")
+async def get_candles(symbol: str | None = None, timeframe: str = "M15", count: int = 120):
+    settings = get_settings()
+    sym = symbol or settings.mt5_symbol
+    broker = await get_broker()
+    if not await broker.is_connected():
+        raise HTTPException(status_code=503, detail="Broker not connected")
+    bounded = max(20, min(int(count), 500))
+    candles = await broker.get_candles(sym, timeframe=timeframe, count=bounded)
+    return {
+        "symbol": sym,
+        "timeframe": timeframe,
+        "candles": [
+            {
+                "t": c.timestamp.isoformat(),
+                "o": c.open,
+                "h": c.high,
+                "l": c.low,
+                "c": c.close,
+                "v": c.volume,
+            }
+            for c in candles
+        ],
+    }
+
+
+@dashboard_app.get("/api/v1/positions")
+async def get_positions(symbol: str | None = None):
+    broker = await get_broker()
+    if not await broker.is_connected():
+        raise HTTPException(status_code=503, detail="Broker not connected")
+    positions = await broker.get_positions(symbol)
+    return [
+        {
+            "ticket": p.ticket,
+            "symbol": p.symbol,
+            "type": p.type,
+            "volume": p.volume,
+            "price_open": p.price_open,
+            "price_current": p.price_current,
+            "sl": p.sl,
+            "tp": p.tp,
+            "profit": p.profit,
+            "swap": p.swap,
+            "comment": p.comment,
+            "time": p.time.isoformat() if p.time else None,
+        }
+        for p in positions
+    ]
+
+
+@dashboard_app.get("/api/v1/proposals")
+async def list_proposals(status: str | None = None, limit: int = 50):
+    journal = get_journal()
+    proposals = journal.list_proposals(status=status, limit=limit)
+    return [_serialize_proposal(p) for p in proposals]
+
+
+@dashboard_app.get("/api/v1/evaluate")
+async def evaluate_market(
+    symbol: str | None = None,
+    timeframe: str | None = None,
+    setup_type: str = "setup",
+):
+    settings = get_settings()
+    sym = symbol or settings.mt5_symbol
+    broker = await get_broker()
+    if not await broker.is_connected():
+        raise HTTPException(status_code=503, detail="Broker not connected")
+    journal = get_journal()
+    engine = DecisionEngine(broker=broker, journal=journal)
+    if setup_type.lower() == "both":
+        proposals = await engine.evaluate_all(mode="both", symbol=sym, persist=True)
+        return {"proposals": [_serialize_proposal(p) for p in proposals]}
+    st = SetupType.SCALP if setup_type.lower() == "scalp" else SetupType.SETUP
+    proposal = await engine.evaluate_market(setup_type=st, timeframe=timeframe, symbol=sym, persist=True)
+    return _serialize_proposal(proposal)
+
+
+@dashboard_app.post("/api/v1/approve")
+async def approve(req: ApproveRequest):
+    exec_engine = await get_execution()
+    proposal = exec_engine.approve_proposal(req.proposal_id, approved_by=req.approved_by)
+    if not proposal:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return _serialize_proposal(proposal)
+
+
+@dashboard_app.post("/api/v1/reject")
+async def reject(req: RejectRequest):
+    exec_engine = await get_execution()
+    proposal = exec_engine.reject_proposal(req.proposal_id, reason=req.reason, rejected_by=req.rejected_by)
+    if not proposal:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return _serialize_proposal(proposal)
+
+
+@dashboard_app.post("/api/v1/execute")
+async def execute(req: ExecuteRequest):
+    exec_engine = await get_execution()
+    proposal = exec_engine.get_proposal(req.proposal_id)
+    if not proposal:
+        raise HTTPException(status_code=404, detail=f"Proposal {req.proposal_id} not found")
+    if proposal.status != TradeStatus.APPROVED:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Proposal {req.proposal_id} must be approved before execution (status={proposal.status.value})",
+        )
+    record = await exec_engine.execute_proposal(proposal=proposal)
+    return {
+        "trade_id": record.trade_id,
+        "proposal_id": record.proposal_id,
+        "symbol": record.symbol,
+        "direction": record.direction.value,
+        "status": record.status.value,
+        "entry_price": record.entry_price,
+        "stop_loss": record.stop_loss,
+        "take_profit": record.take_profit,
+        "position_size_lots": record.position_size_lots,
+        "broker_order_id": record.broker_order_id,
+        "rejection_reason": record.rejection_reason,
+    }
+
+
+@dashboard_app.post("/api/v1/close")
+async def close_position(req: CloseRequest):
+    exec_engine = await get_execution()
+    record = await exec_engine.close_position(req.trade_id, reason=req.reason)
+    if not record:
+        raise HTTPException(status_code=404, detail="Trade not found or not open")
+    return {
+        "trade_id": record.trade_id,
+        "status": record.status.value,
+        "close_price": record.close_price,
+        "pnl_usd": record.pnl_usd,
+        "exit_reason": record.exit_reason,
+    }
+
+
+@dashboard_app.get("/api/v1/runner/status")
+async def runner_status():
+    runner = await get_runner()
+    return runner.status.to_dict()
+
+
+@dashboard_app.post("/api/v1/runner/start")
+async def runner_start(req: RunnerStartRequest):
+    settings = get_settings()
+    if settings.broker_type == "mt5_live" and not settings.allow_live_trading:
+        raise HTTPException(status_code=403, detail="Autonomous live trading is disabled by safety gate")
+    runner = await get_runner()
+    runner.mode = req.mode.lower()
+    runner.auto_execute = bool(req.auto_execute)
+    if req.symbols:
+        runner.symbols = [s.strip() for s in req.symbols if s and s.strip()]
+        runner.symbol = runner.symbols[0]
+        runner.status.symbols = list(runner.symbols)
+        runner.status.symbol = runner.symbol
+    if req.poll_seconds is not None:
+        runner.poll_seconds = max(1.0, float(req.poll_seconds))
+    runner.start_background()
+    return runner.status.to_dict()
+
+
+@dashboard_app.post("/api/v1/runner/stop")
+async def runner_stop():
+    runner = await get_runner()
+    runner.stop()
+    return runner.status.to_dict()
+
+
+@dashboard_app.post("/api/v1/runner/cycle")
+async def runner_cycle():
+    runner = await get_runner()
+    result = await runner.run_cycle()
+    return {"cycle": result, "runner": runner.status.to_dict()}
+
+
+@dashboard_app.post("/api/v1/monitor")
+async def monitor_positions():
+    exec_engine = await get_execution()
+    closed = await exec_engine.monitor_positions()
+    return {
+        "updated_or_closed": [
+            {
+                "trade_id": r.trade_id,
+                "symbol": r.symbol,
+                "status": r.status.value,
+                "pnl_usd": r.pnl_usd,
+                "close_price": r.close_price,
+                "exit_reason": r.exit_reason,
+            }
+            for r in closed
+        ]
+    }
+
+
+@dashboard_app.post("/api/v1/kill-switch")
+async def toggle_kill_switch(req: KillSwitchRequest):
+    journal = get_journal()
+    journal.set_state("emergency_shutdown", bool(req.enabled))
+    if req.enabled and _runner is not None:
+        _runner.stop()
+    return {"emergency_shutdown": bool(req.enabled)}
+
+
+@dashboard_app.get("/api/v1/journal")
+async def get_journal_entries(limit: int = 100, status: str | None = None):
+    journal = get_journal()
+    records = await journal.get_all(limit=limit)
+    if status:
+        records = [r for r in records if r.status.value == status]
+    return [
+        {
+            "trade_id": r.trade_id,
+            "proposal_id": r.proposal_id,
+            "symbol": r.symbol,
+            "direction": r.direction.value,
+            "status": r.status.value,
+            "entry_price": r.entry_price,
+            "stop_loss": r.stop_loss,
+            "take_profit": r.take_profit,
+            "close_price": r.close_price,
+            "pnl_usd": r.pnl_usd,
+            "pnl_pips": r.pnl_pips,
+            "position_size_lots": r.position_size_lots,
+            "risk_amount_usd": r.risk_amount_usd,
+            "setup_type": (r.metadata or {}).get("setup_type", "setup"),
+            "timeframe": (r.metadata or {}).get("timeframe"),
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "closed_at": r.closed_at.isoformat() if r.closed_at else None,
+            "exit_reason": r.exit_reason,
+            "rejection_reason": r.rejection_reason,
+        }
+        for r in records
+    ]
+
+
+@dashboard_app.get("/api/v1/performance")
+async def get_performance(start: str | None = None, end: str | None = None):
+    journal = get_journal()
+    sd = datetime.fromisoformat(start) if start else None
+    ed = datetime.fromisoformat(end) if end else None
+    metrics = await journal.compute_metrics(period_start=sd, period_end=ed)
+    return metrics.to_dict()
+
+
+@dashboard_app.post("/api/v1/backtest")
+async def run_backtest(req: BacktestRequest):
+    settings = get_settings()
+    sym = req.symbol or settings.mt5_symbol
+    bt = BacktestEngine(
+        symbol=sym,
+        timeframe=req.timeframe,
+        setup_type=req.setup_type,
+        initial_equity=req.equity,
+        commission_per_lot=settings.backtest_commission_per_lot,
+        slippage_points=settings.backtest_slippage_points,
+        spread_points=settings.backtest_spread_points,
+    )
+    candles = None
+    broker = await get_broker()
+    if await broker.is_connected():
+        broker_bars = await broker.get_candles(sym, req.timeframe, count=400)
+        if len(broker_bars) >= 130:
+            candles = broker_bars
+
+    if req.walk_forward:
+        return {
+            "symbol": sym,
+            "timeframe": req.timeframe,
+            "setup_type": req.setup_type,
+            "walk_forward": bt.run_walk_forward(candles=candles),
+        }
+    if req.oos_split is not None:
+        res = bt.run_out_of_sample(candles=candles, train_ratio=float(req.oos_split))
+        return {
+            "symbol": sym,
+            "timeframe": req.timeframe,
+            "setup_type": req.setup_type,
+            "in_sample": res["in_sample"].to_dict(),
+            "out_of_sample": res["out_of_sample"].to_dict(),
+        }
+
+    metrics = bt.run(start_date=req.start, end_date=req.end, candles=candles)
+    return {"symbol": sym, "timeframe": req.timeframe, "setup_type": req.setup_type, **metrics.to_dict()}
+
+
+@dashboard_app.websocket("/api/v1/stream")
+async def stream(websocket: WebSocket):
+    settings = get_settings()
+    await manager.connect(websocket)
+    try:
+        while True:
+            broker = await get_broker()
+            if await broker.is_connected():
+                try:
+                    sym = settings.mt5_symbol
+                    px = await broker.get_price(sym)
+                    positions = await broker.get_positions()
+                    acc = await broker.get_account()
+                    runner = await get_runner()
+                    await websocket.send_json({
+                        "type": "tick",
+                        "price": {
+                            "symbol": px.symbol,
+                            "bid": px.bid,
+                            "ask": px.ask,
+                            "mid": px.mid,
+                            "spread_price": px.spread_price,
+                            "spread_points": px.spread_points,
+                            "timestamp": px.timestamp.isoformat(),
+                        },
+                        "account": {
+                            "balance": acc.balance,
+                            "equity": acc.equity,
+                            "free_margin": acc.free_margin,
+                            "margin": acc.margin,
+                        },
+                        "positions": [
+                            {
+                                "ticket": p.ticket,
+                                "symbol": p.symbol,
+                                "type": p.type,
+                                "volume": p.volume,
+                                "price_open": p.price_open,
+                                "price_current": p.price_current,
+                                "sl": p.sl,
+                                "tp": p.tp,
+                                "profit": p.profit,
+                            }
+                            for p in positions
+                        ],
+                        "runner": runner.status.to_dict(),
+                    })
+                except Exception as exc:
+                    await websocket.send_json({"type": "error", "message": str(exc)})
+            await asyncio.sleep(2.0)
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)

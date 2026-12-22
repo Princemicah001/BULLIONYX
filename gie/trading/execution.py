@@ -1,0 +1,571 @@
+"""Stage 6: Trade execution engine.
+
+Handles durable proposal approvals, non-overrideable risk validation, broker
+order execution, broker-side deal reconciliation, breakeven / trailing stop
+management, scalp max-hold exits, and manual closures.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from ..config import get_settings
+from .broker import Broker, BrokerError
+from .journal import TradeJournal
+from .risk import RiskEngine
+from .types import (
+    BrokerAccount,
+    SetupType,
+    TradeDirection,
+    TradeProposal,
+    TradeRecord,
+    TradeStatus,
+)
+
+log = logging.getLogger(__name__)
+
+
+def _aware(dt: datetime | None) -> datetime:
+    if dt is None:
+        return datetime.now(timezone.utc)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+class ExecutionEngine:
+    """Executes risk-approved trade proposals through the connected broker."""
+
+    def __init__(
+        self,
+        broker: Broker | None = None,
+        journal: TradeJournal | None = None,
+        settings=None,
+    ):
+        self.settings = settings or get_settings()
+        self.broker = broker
+        self.journal = journal or TradeJournal()
+        self.risk = RiskEngine(self.settings)
+        self._pending_approvals: dict[str, TradeProposal] = {}
+        self._auto_mode = bool(self.journal.get_state("auto_mode", False))
+
+    def _is_kill_switch_active(self) -> bool:
+        return bool(
+            self.settings.emergency_shutdown
+            or self.journal.get_state("emergency_shutdown", False)
+        )
+
+    # ------------------------------------------------------------------
+    # Proposal approval workflow (persisted in journal)
+    # ------------------------------------------------------------------
+    def submit_for_approval(self, proposal: TradeProposal) -> str:
+        if self._is_kill_switch_active():
+            proposal.status = TradeStatus.REJECTED_RISK
+            proposal.rejection_reason = "Emergency shutdown is active -- proposal blocked"
+            log.warning("Proposal %s blocked by emergency shutdown", proposal.proposal_id)
+            self._pending_approvals[proposal.proposal_id] = proposal
+            self.journal.save_proposal(proposal)
+            return proposal.proposal_id
+
+        if (
+            not self.settings.require_human_approval
+            and self.is_auto_mode()
+            and self.settings.broker_type != "mt5_live"
+        ):
+            proposal.status = TradeStatus.APPROVED
+            proposal.approved_by = "system_auto"
+            proposal.approved_at = datetime.now(timezone.utc)
+            log.info("Auto-approved proposal %s (autonomous mode)", proposal.proposal_id)
+        else:
+            proposal.status = TradeStatus.PENDING_APPROVAL
+            log.info(
+                "Proposal %s queued for human approval: %s %s @ %s",
+                proposal.proposal_id, proposal.direction.value, proposal.symbol, proposal.entry_price,
+            )
+        self._pending_approvals[proposal.proposal_id] = proposal
+        self.journal.save_proposal(proposal)
+        return proposal.proposal_id
+
+    def get_proposal(self, proposal_id: str) -> TradeProposal | None:
+        prop = self._pending_approvals.get(proposal_id)
+        if prop is not None:
+            return prop
+        prop = self.journal.get_proposal(proposal_id)
+        if prop is not None:
+            self._pending_approvals[proposal_id] = prop
+        return prop
+
+    def approve_proposal(self, proposal_id: str, approved_by: str = "human") -> TradeProposal | None:
+        proposal = self.get_proposal(proposal_id)
+        if not proposal:
+            log.warning("Proposal %s not found", proposal_id)
+            return None
+        if proposal.status != TradeStatus.PENDING_APPROVAL:
+            log.warning("Proposal %s is not pending (status=%s)", proposal_id, proposal.status.value)
+            return proposal
+        proposal.status = TradeStatus.APPROVED
+        proposal.approved_by = approved_by
+        proposal.approved_at = datetime.now(timezone.utc)
+        self._pending_approvals[proposal_id] = proposal
+        self.journal.save_proposal(proposal)
+        log.info("Proposal %s approved by %s", proposal_id, approved_by)
+        return proposal
+
+    def reject_proposal(self, proposal_id: str, reason: str, rejected_by: str = "human") -> TradeProposal | None:
+        proposal = self.get_proposal(proposal_id)
+        if not proposal:
+            return None
+        proposal.status = TradeStatus.REJECTED_HUMAN
+        proposal.rejection_reason = f"{reason} (by {rejected_by})"
+        self._pending_approvals[proposal_id] = proposal
+        self.journal.save_proposal(proposal)
+        log.info("Proposal %s rejected by %s: %s", proposal_id, rejected_by, reason)
+        return proposal
+
+    def list_pending(self) -> list[TradeProposal]:
+        persisted = self.journal.list_proposals(status=TradeStatus.PENDING_APPROVAL.value)
+        seen = {p.proposal_id for p in persisted}
+        for pid, prop in self._pending_approvals.items():
+            if prop.status == TradeStatus.PENDING_APPROVAL and pid not in seen:
+                persisted.append(prop)
+        return persisted
+
+    # ------------------------------------------------------------------
+    # Risk-checked execution
+    # ------------------------------------------------------------------
+    async def execute_proposal(
+        self,
+        proposal: TradeProposal,
+        account: BrokerAccount | None = None,
+        spread_points: float | None = None,
+        daily_loss_usd: float | None = None,
+        news_blackout_active: bool = False,
+    ) -> TradeRecord:
+        if self._is_kill_switch_active():
+            proposal.status = TradeStatus.REJECTED_RISK
+            proposal.rejection_reason = "Emergency shutdown is active -- all trading blocked"
+            self.journal.save_proposal(proposal)
+            record = self._make_record(
+                proposal,
+                status=TradeStatus.REJECTED_RISK,
+                rejection_reason=proposal.rejection_reason,
+            )
+            await self.journal.write(record)
+            log.warning("Execution blocked for proposal %s: emergency shutdown active", proposal.proposal_id)
+            return record
+
+        if proposal.status != TradeStatus.APPROVED:
+            record = self._make_record(
+                proposal,
+                status=TradeStatus.REJECTED_HUMAN if proposal.status == TradeStatus.PENDING_APPROVAL else proposal.status,
+                rejection_reason="Proposal not approved for execution",
+            )
+            await self.journal.write(record)
+            return record
+
+        if not self.broker:
+            record = self._make_record(proposal, status=TradeStatus.FAILED, rejection_reason="No broker connected")
+            await self.journal.write(record)
+            return record
+
+        already_connected = await self.broker.is_connected()
+        if not already_connected:
+            await self.broker.connect()
+
+        try:
+            live_account = account or await self.broker.get_account()
+            spec = await self.broker.get_instrument_spec(proposal.symbol)
+            live_price = await self.broker.get_price(proposal.symbol)
+            if live_price.is_stale(self.settings.max_tick_age_seconds):
+                proposal.status = TradeStatus.REJECTED_RISK
+                proposal.rejection_reason = f"Stale broker quote (> {self.settings.max_tick_age_seconds:.0f}s)"
+                self.journal.save_proposal(proposal)
+                record = self._make_record(proposal, status=TradeStatus.REJECTED_RISK, rejection_reason=proposal.rejection_reason)
+                await self.journal.write(record)
+                return record
+
+            eff_spread = spread_points if spread_points is not None else live_price.spread_points
+            all_positions = await self.broker.get_positions()
+            pending_orders = await self.broker.get_orders(proposal.symbol)
+            eff_daily_loss = daily_loss_usd if daily_loss_usd is not None else await self.journal.get_daily_loss_usd()
+            peak_eq = self.journal.update_peak_equity(live_account.equity)
+
+            # Calculate slippage drift between proposal entry and current executable price
+            live_exec_price = live_price.ask if proposal.direction == TradeDirection.BUY else live_price.bid
+            if proposal.entry_price is not None and spec.point > 0:
+                proposal.slippage_points = round(abs(live_exec_price - proposal.entry_price) / spec.point, 2)
+
+            # Deterministic, non-overrideable risk check
+            risk_result = self.risk.check_proposal(
+                proposal=proposal,
+                account=live_account,
+                positions=all_positions,
+                orders=pending_orders,
+                spread_points=eff_spread,
+                daily_loss_usd=eff_daily_loss,
+                news_blackout_active=news_blackout_active,
+                existing_proposal_for_symbol=False,
+                spec=spec,
+                peak_equity=peak_eq,
+            )
+
+            if not risk_result.passed:
+                proposal.status = TradeStatus.REJECTED_RISK
+                proposal.rejection_reason = "; ".join(risk_result.violations)
+                self.journal.save_proposal(proposal)
+                record = self._make_record(
+                    proposal,
+                    status=TradeStatus.REJECTED_RISK,
+                    rejection_reason=proposal.rejection_reason,
+                    extra_meta={"risk_violations": risk_result.violations, "spread_points": eff_spread},
+                )
+                await self.journal.write(record)
+                log.warning("Proposal %s rejected by risk engine: %s", proposal.proposal_id, proposal.rejection_reason)
+                return record
+
+            # Adjust lot size & recompute risk if trimmed by 1 lot step
+            if 0 < risk_result.adjusted_position_size_lots < proposal.position_size_lots:
+                proposal.position_size_lots = risk_result.adjusted_position_size_lots
+                proposal.risk_amount_usd = risk_result.risk_amount_usd
+
+            # Re-anchor SL/TP safely to exact fill reference if quote moved slightly within slippage tolerance
+            stop_loss = proposal.stop_loss
+            take_profit = proposal.take_profit
+            if proposal.entry_price is not None and stop_loss is not None:
+                sl_dist = abs(proposal.entry_price - stop_loss)
+                tp_dist = abs((take_profit or proposal.entry_price) - proposal.entry_price)
+                if proposal.direction == TradeDirection.BUY:
+                    stop_loss = round(live_exec_price - sl_dist, spec.digits)
+                    if take_profit is not None:
+                        take_profit = round(live_exec_price + tp_dist, spec.digits)
+                else:
+                    stop_loss = round(live_exec_price + sl_dist, spec.digits)
+                    if take_profit is not None:
+                        take_profit = round(live_exec_price - tp_dist, spec.digits)
+
+            tag = "SC" if proposal.setup_type == SetupType.SCALP else "ST"
+            order = await self.broker.place_order(
+                symbol=proposal.symbol,
+                direction=proposal.direction,
+                volume=proposal.position_size_lots,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                comment=f"BYX-{tag}-{proposal.proposal_id[-6:]}",
+                magic=202602 if proposal.setup_type == SetupType.SCALP else 202601,
+            )
+
+            now = datetime.now(timezone.utc)
+            proposal.status = TradeStatus.FILLED
+            self.journal.save_proposal(proposal)
+
+            record = self._make_record(
+                proposal,
+                status=TradeStatus.OPEN,
+                entry_price=order.price_open,
+                stop_loss=order.sl if order.sl is not None else stop_loss,
+                take_profit=order.tp if order.tp is not None else take_profit,
+                broker_order_id=str(order.ticket),
+                broker_position_ticket=str(order.ticket),
+                open_order_id=str(order.ticket),
+                submitted_at=now,
+                filled_at=now,
+                extra_meta={
+                    "spread_points": eff_spread,
+                    "slippage_points": proposal.slippage_points,
+                    "initial_stop_loss": order.sl if order.sl is not None else stop_loss,
+                    "initial_risk_distance": round(abs(order.price_open - (order.sl or stop_loss or order.price_open)), max(4, spec.digits)),
+                    "contract_size": spec.contract_size,
+                    "usd_per_unit": (spec.tick_value / spec.tick_size) if (spec.tick_value > 0 and spec.tick_size > 0) else spec.contract_size,
+                    "point": spec.point,
+                    "digits": spec.digits,
+                    "broker_order": {
+                        "ticket": order.ticket,
+                        "symbol": order.symbol,
+                        "type": order.type,
+                        "volume": order.volume,
+                        "price_open": order.price_open,
+                        "state": order.state,
+                        "comment": order.comment,
+                    },
+                },
+            )
+            await self.journal.write(record)
+            log.info(
+                "Order executed [%s/%s]: ticket=%s %s %.2f lots @ %.2f SL=%s TP=%s",
+                proposal.setup_type.value, proposal.timeframe,
+                order.ticket, proposal.direction.value, proposal.position_size_lots,
+                order.price_open, record.stop_loss, record.take_profit,
+            )
+            return record
+        except Exception as exc:
+            log.exception("Order execution failed for proposal %s", proposal.proposal_id)
+            proposal.status = TradeStatus.FAILED
+            proposal.rejection_reason = str(exc)
+            self.journal.save_proposal(proposal)
+            record = self._make_record(proposal, status=TradeStatus.FAILED, rejection_reason=str(exc))
+            await self.journal.write(record)
+            return record
+        finally:
+            if not already_connected:
+                await self.broker.disconnect()
+
+    def _make_record(
+        self,
+        proposal: TradeProposal,
+        *,
+        status: TradeStatus,
+        entry_price: float | None = None,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        broker_order_id: str | None = None,
+        broker_position_ticket: str | None = None,
+        open_order_id: str | None = None,
+        submitted_at: datetime | None = None,
+        filled_at: datetime | None = None,
+        rejection_reason: str | None = None,
+        extra_meta: dict | None = None,
+    ) -> TradeRecord:
+        meta = {
+            "setup_type": proposal.setup_type.value,
+            "timeframe": proposal.timeframe,
+            "invalidation": proposal.invalidation,
+            "confidence": proposal.confidence,
+            "atr": proposal.technical_signal.atr if proposal.technical_signal else 0.0,
+            "market_condition": proposal.market_conditions.condition.value if proposal.market_conditions else "unknown",
+        }
+        if extra_meta:
+            meta.update(extra_meta)
+        return TradeRecord(
+            trade_id=f"tr-{uuid.uuid4().hex[:12]}",
+            proposal_id=proposal.proposal_id,
+            signal_id=proposal.technical_signal.signal_id if proposal.technical_signal else None,
+            symbol=proposal.symbol,
+            direction=proposal.direction,
+            entry_price=entry_price if entry_price is not None else proposal.entry_price,
+            stop_loss=stop_loss if stop_loss is not None else proposal.stop_loss,
+            take_profit=take_profit if take_profit is not None else proposal.take_profit,
+            position_size_lots=proposal.position_size_lots,
+            risk_amount_usd=proposal.risk_amount_usd,
+            status=status,
+            broker_order_id=broker_order_id,
+            broker_position_ticket=broker_position_ticket,
+            open_order_id=open_order_id,
+            rejection_reason=rejection_reason,
+            created_at=datetime.now(timezone.utc),
+            submitted_at=submitted_at,
+            filled_at=filled_at,
+            metadata=meta,
+        )
+
+    # ------------------------------------------------------------------
+    # Active position monitoring, reconciliation, BE, trailing, max-hold
+    # ------------------------------------------------------------------
+    async def monitor_positions(self) -> list[TradeRecord]:
+        if not self.broker:
+            return []
+        already_connected = await self.broker.is_connected()
+        if not already_connected:
+            await self.broker.connect()
+        try:
+            positions = await self.broker.get_positions()
+            open_trades = await self.journal.get_open_trades()
+            now = datetime.now(timezone.utc)
+            updated_or_closed: list[TradeRecord] = []
+
+            broker_map = {str(p.ticket): p for p in positions}
+
+            # Manage active open positions
+            for pos in positions:
+                record = await self.journal.find_by_position(str(pos.ticket))
+                if not record:
+                    continue
+                record.metadata = record.metadata or {}
+                record.metadata["unrealized_pnl_usd"] = round(pos.profit, 2)
+                record.metadata["price_current"] = pos.price_current
+                record.metadata["swap"] = pos.swap
+
+                # Max hold time exit for SCALP positions
+                setup_type = str(record.metadata.get("setup_type") or "setup")
+                opened_at = _aware(record.filled_at or record.created_at)
+                age_minutes = (now - opened_at).total_seconds() / 60.0
+                if setup_type == SetupType.SCALP.value and age_minutes >= self.settings.scalp_max_hold_minutes:
+                    try:
+                        closed = await self.close_position(record.trade_id, reason="scalp_max_hold_timeout")
+                        if closed:
+                            updated_or_closed.append(closed)
+                    except Exception as exc:
+                        log.warning("Failed scalp max-hold close for %s: %s", record.trade_id, exc)
+                    continue
+
+                # Breakeven & ATR trailing stop protection
+                await self._manage_trailing_stop(pos, record)
+                await self.journal.update(record)
+
+            # Reconcile trades closed on the broker side (SL/TP/manual terminal close)
+            still_missing = [
+                r for r in open_trades
+                if r.broker_position_ticket and r.broker_position_ticket not in broker_map
+            ]
+            if still_missing:
+                earliest = min(_aware(r.filled_at or r.created_at) for r in still_missing) - timedelta(hours=1)
+                deals = await self.broker.get_history_deals(start_time=earliest, end_time=now + timedelta(minutes=5))
+                out_deals: dict[str, list] = {}
+                for d in deals:
+                    if d.entry == "out":
+                        out_deals.setdefault(str(d.position_id), []).append(d)
+
+                for record in still_missing:
+                    ticket = str(record.broker_position_ticket)
+                    matched = out_deals.get(ticket, [])
+                    if matched:
+                        last_deal = sorted(matched, key=lambda d: _aware(d.time))[-1]
+                        digits = int((record.metadata or {}).get("digits") or 2)
+                        record.close_price = round(last_deal.price, digits)
+                        gross_pnl = sum(d.profit for d in matched)
+                        swap = sum(d.swap for d in matched)
+                        comm = sum(d.commission for d in matched)
+                        record.pnl_usd = round(gross_pnl + swap + comm, 2)
+                        record.closed_at = _aware(last_deal.time)
+                        record.exit_reason = last_deal.reason or last_deal.comment or "broker_closed"
+                        point = float((record.metadata or {}).get("point") or 0.01)
+                        if record.entry_price and record.close_price and point > 0:
+                            diff = (record.close_price - record.entry_price) if record.direction == TradeDirection.BUY else (record.entry_price - record.close_price)
+                            record.pnl_pips = round(diff / point, 1)
+                        record.metadata["swap"] = round(swap, 2)
+                        record.metadata["commission"] = round(comm, 2)
+                    else:
+                        record.closed_at = now
+                        record.exit_reason = "position_closed_by_broker_or_tp_sl"
+                    record.status = TradeStatus.CLOSED
+                    opened_at = _aware(record.filled_at or record.created_at)
+                    record.duration_minutes = max(0, int((record.closed_at - opened_at).total_seconds() // 60))
+                    await self.journal.update(record)
+                    updated_or_closed.append(record)
+
+            return updated_or_closed
+        finally:
+            if not already_connected:
+                await self.broker.disconnect()
+
+    async def _manage_trailing_stop(self, pos, record: TradeRecord) -> None:
+        if not self.settings.enable_trailing_stop:
+            return
+        meta = record.metadata or {}
+        init_risk = float(meta.get("initial_risk_distance") or 0.0)
+        if init_risk <= 0:
+            return
+        atr = float(meta.get("atr") or init_risk * 0.6)
+        point = float(meta.get("point") or 0.01)
+        digits = int(meta.get("digits") or 2)
+        min_step = max(point * 5.0, init_risk * 0.05)
+        be_trigger = init_risk * float(self.settings.breakeven_trigger_r)
+        trail_dist = max(atr * float(self.settings.trailing_stop_atr_multiplier), init_risk * 0.5)
+        entry = float(pos.price_open)
+        current = float(pos.price_current)
+        cur_sl = pos.sl
+
+        new_sl: float | None = None
+        if pos.type == "buy":
+            profit_dist = current - entry
+            if profit_dist >= be_trigger:
+                be_sl = round(entry + min_step, digits)
+                trail_sl = round(current - trail_dist, digits)
+                candidate = max(be_sl, trail_sl)
+                if cur_sl is None or candidate > cur_sl + min_step:
+                    new_sl = candidate
+        else:
+            profit_dist = entry - current
+            if profit_dist >= be_trigger:
+                be_sl = round(entry - min_step, digits)
+                trail_sl = round(current + trail_dist, digits)
+                candidate = min(be_sl, trail_sl)
+                if cur_sl is None or candidate < cur_sl - min_step:
+                    new_sl = candidate
+
+        if new_sl is not None:
+            try:
+                await self.broker.modify_position(pos.ticket, stop_loss=new_sl, take_profit=pos.tp)
+                record.stop_loss = new_sl
+                meta["trailing_sl_updated_at"] = datetime.now(timezone.utc).isoformat()
+                log.info("Trailing/BE SL updated for ticket=%s: %s -> %.2f", pos.ticket, cur_sl, new_sl)
+            except BrokerError as exc:
+                log.debug("Could not update trailing SL for ticket=%s: %s", pos.ticket, exc)
+
+    async def close_position(self, trade_id: str, reason: str = "manual_close") -> TradeRecord | None:
+        record = await self.journal.get_by_id(trade_id)
+        if not record or record.status != TradeStatus.OPEN:
+            return None
+        if not self.broker or not record.broker_position_ticket:
+            return None
+        already_connected = await self.broker.is_connected()
+        if not already_connected:
+            await self.broker.connect()
+        try:
+            order = await self.broker.close_position(
+                position_ticket=record.broker_position_ticket,
+                comment=f"BYX close {reason}",
+            )
+            now = datetime.now(timezone.utc)
+            meta = record.metadata or {}
+            digits = int(meta.get("digits") or 2)
+            record.status = TradeStatus.CLOSED
+            record.close_price = round(order.price_open, digits)
+            record.closed_at = now
+            record.exit_reason = reason
+            opened_at = _aware(record.filled_at or record.created_at)
+            record.duration_minutes = max(0, int((now - opened_at).total_seconds() // 60))
+            contract_size = float(meta.get("usd_per_unit") or meta.get("contract_size") or 100.0)
+            point = float(meta.get("point") or 0.01)
+            if record.entry_price is not None:
+                diff = (
+                    (record.close_price - record.entry_price)
+                    if record.direction == TradeDirection.BUY
+                    else (record.entry_price - record.close_price)
+                )
+                record.pnl_usd = round(diff * record.position_size_lots * contract_size, 2)
+                record.pnl_pips = round(diff / point, 1) if point > 0 else 0.0
+            try:
+                deals = await self.broker.get_history_deals(
+                    start_time=opened_at - timedelta(minutes=5),
+                    end_time=now + timedelta(minutes=1),
+                )
+                out_deals = [
+                    d for d in deals
+                    if d.entry == "out" and str(d.position_id) == str(record.broker_position_ticket)
+                ]
+                if out_deals:
+                    gross = sum(d.profit for d in out_deals)
+                    swap = sum(d.swap for d in out_deals)
+                    comm = sum(d.commission for d in out_deals)
+                    record.pnl_usd = round(gross + swap + comm, 2)
+                    meta["swap"] = round(swap, 2)
+                    meta["commission"] = round(comm, 2)
+            except Exception:
+                pass
+            await self.journal.update(record)
+            log.info("Position closed: trade_id=%s pnl=%.2f USD (%s)", trade_id, record.pnl_usd or 0.0, reason)
+            return record
+        finally:
+            if not already_connected:
+                await self.broker.disconnect()
+
+    # ------------------------------------------------------------------
+    # Autonomous mode (persisted in journal)
+    # ------------------------------------------------------------------
+    def is_auto_mode(self) -> bool:
+        persisted = self.journal.get_state("auto_mode", None)
+        if persisted is not None:
+            self._auto_mode = bool(persisted)
+        return self._auto_mode
+
+    def enable_auto_mode(self) -> None:
+        if self.settings.broker_type == "mt5_live" and not self.settings.allow_live_trading:
+            raise BrokerError("Autonomous mode refused on mt5_live while ALLOW_LIVE_TRADING=false")
+        self._auto_mode = True
+        self.journal.set_state("auto_mode", True)
+        log.warning("AUTONOMOUS MODE ENABLED (demo/mock risk limits remain strictly enforced)")
+
+    def disable_auto_mode(self) -> None:
+        self._auto_mode = False
+        self.journal.set_state("auto_mode", False)
+        log.info("Autonomous mode disabled -- human approval required")

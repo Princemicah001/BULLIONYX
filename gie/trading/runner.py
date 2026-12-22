@@ -1,0 +1,358 @@
+"""Autonomous trading runner supporting concurrent SETUP and SCALP modes.
+
+Strictly enforces the deterministic RiskEngine on every cycle.  Never
+bypasses stop-loss, daily loss, drawdown, spread, slippage, or kill-switch
+protections.  Demo/Mock only unless explicitly configured otherwise.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from ..config import get_settings
+from .broker import Broker, BrokerError, create_broker
+from .decision import DecisionEngine
+from .execution import ExecutionEngine
+from .journal import TradeJournal
+from .types import SetupType, TradeDirection, TradeStatus
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class RunnerStatus:
+    running: bool = False
+    broker_connected: bool = False
+    mode: str = "both"
+    symbol: str = "XAUUSD"
+    symbols: list[str] = field(default_factory=lambda: ["XAUUSD"])
+    active_symbol: str | None = None
+    auto_execute: bool = False
+    cycles_completed: int = 0
+    trades_executed: int = 0
+    trades_rejected: int = 0
+    consecutive_errors: int = 0
+    started_at: str | None = None
+    last_cycle_at: str | None = None
+    last_error: str | None = None
+    last_signals: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "running": self.running,
+            "broker_connected": self.broker_connected,
+            "mode": self.mode,
+            "symbol": self.symbol,
+            "symbols": self.symbols,
+            "active_symbol": self.active_symbol,
+            "auto_execute": self.auto_execute,
+            "cycles_completed": self.cycles_completed,
+            "trades_executed": self.trades_executed,
+            "trades_rejected": self.trades_rejected,
+            "consecutive_errors": self.consecutive_errors,
+            "started_at": self.started_at,
+            "last_cycle_at": self.last_cycle_at,
+            "last_error": self.last_error,
+            "last_signals": self.last_signals,
+        }
+
+
+class AutonomousTrader:
+    """Runs continuous multi-pair SETUP and/or SCALP analysis and risk-checked execution."""
+
+    def __init__(
+        self,
+        broker: Broker | None = None,
+        journal: TradeJournal | None = None,
+        mode: str | None = None,
+        symbol: str | None = None,
+        symbols: list[str] | None = None,
+        poll_seconds: float | None = None,
+        auto_execute: bool = True,
+        settings=None,
+    ):
+        self.settings = settings or get_settings()
+        if symbols:
+            self.symbols = [s.strip() for s in symbols if s and s.strip()]
+        elif symbol:
+            self.symbols = [symbol.strip()]
+        else:
+            configured = getattr(self.settings, "mt5_symbols", None) or [self.settings.mt5_symbol]
+            self.symbols = [s.strip() for s in configured if s and s.strip()]
+        if not self.symbols:
+            self.symbols = [self.settings.mt5_symbol]
+        self.symbol = self.symbols[0]
+        self.mode = (mode or self.settings.trade_mode or "both").lower()
+        self.poll_seconds = float(poll_seconds if poll_seconds is not None else self.settings.autonomous_poll_seconds)
+        self.broker = broker or create_broker(symbol=self.symbol)
+        self.journal = journal or TradeJournal()
+        self.decision = DecisionEngine(broker=self.broker, journal=self.journal, settings=self.settings)
+        self.execution = ExecutionEngine(broker=self.broker, journal=self.journal, settings=self.settings)
+        self.auto_execute = bool(auto_execute)
+        self._stop_event = asyncio.Event()
+        self._task: asyncio.Task | None = None
+        self._last_eval: dict[tuple[str, SetupType], datetime] = {}
+        self._pair_cursor: int = 0
+        self.status = RunnerStatus(
+            mode=self.mode,
+            symbol=self.symbol,
+            symbols=list(self.symbols),
+            auto_execute=self.auto_execute,
+        )
+
+    def _active_types(self) -> list[SetupType]:
+        if self.mode == "setup":
+            return [SetupType.SETUP]
+        if self.mode == "scalp":
+            return [SetupType.SCALP]
+        return [SetupType.SCALP, SetupType.SETUP]
+
+    def _cooldown_ready(self, symbol: str, setup_type: SetupType, now: datetime) -> bool:
+        last = self._last_eval.get((symbol, setup_type))
+        if last is None:
+            return True
+        cooldown = (
+            self.settings.scalp_cooldown_seconds
+            if setup_type == SetupType.SCALP
+            else self.settings.setup_cooldown_seconds
+        )
+        return (now - last).total_seconds() >= cooldown
+
+    async def run_cycle(self) -> dict[str, Any]:
+        """Run one monitoring + evaluation + optional execution cycle."""
+        if self.settings.broker_type == "mt5_live" and not self.settings.allow_live_trading:
+            raise BrokerError("Autonomous runner blocked on mt5_live while ALLOW_LIVE_TRADING=false")
+
+        if self.settings.emergency_shutdown or self.journal.get_state("emergency_shutdown", False):
+            self.status.last_error = "Emergency shutdown active"
+            return {"status": "halted", "reason": "emergency_shutdown"}
+
+        if not await self.broker.is_connected():
+            await self.broker.connect()
+        self.status.broker_connected = await self.broker.is_connected()
+
+        now = datetime.now(timezone.utc)
+        cycle_summary: dict[str, Any] = {
+            "timestamp": now.isoformat(),
+            "symbol": self.symbol,
+            "symbols": list(self.symbols),
+            "mode": self.mode,
+            "closed_or_updated": [],
+            "proposals": [],
+            "executions": [],
+        }
+
+        try:
+            # 1. Monitor all open positions across all pairs (reconcile closes, BE, trailing, scalp max hold)
+            closed = await self.execution.monitor_positions()
+            cycle_summary["closed_or_updated"] = [r.trade_id for r in closed]
+
+            # 2. Check daily loss & drawdown gates before generating new entries
+            account = await self.broker.get_account()
+            daily_loss = await self.journal.get_daily_loss_usd()
+            peak_eq = self.journal.update_peak_equity(account.equity)
+            can_trade, halt_reason = self.execution.risk.can_trade_today(
+                account=account,
+                daily_loss_usd=daily_loss,
+                peak_equity=peak_eq,
+            )
+            if not can_trade:
+                self.status.last_error = halt_reason
+                cycle_summary["halted"] = halt_reason
+                return cycle_summary
+
+            # 3. Rotate pair scan order so all pairs get fair evaluation
+            n_syms = len(self.symbols)
+            ordered_symbols = [
+                self.symbols[(self._pair_cursor + i) % n_syms]
+                for i in range(n_syms)
+            ]
+            self._pair_cursor = (self._pair_cursor + 1) % n_syms
+
+            open_positions = await self.broker.get_positions()
+            active_by_symbol: dict[str, set[str]] = {}
+            for pos in open_positions:
+                sym_key = pos.symbol
+                st_set = active_by_symbol.setdefault(sym_key, set())
+                if pos.magic == 202602:
+                    st_set.add(SetupType.SCALP.value)
+                elif pos.magic == 202601:
+                    st_set.add(SetupType.SETUP.value)
+                else:
+                    rec = await self.journal.find_by_position(str(pos.ticket))
+                    if rec and rec.metadata:
+                        st_set.add(str(rec.metadata.get("setup_type") or "setup"))
+
+            max_pos = int(self.settings.max_simultaneous_positions)
+            for sym in ordered_symbols:
+                if len(open_positions) >= max_pos:
+                    break
+                self.status.active_symbol = sym
+                try:
+                    resolved_sym = await self.broker.resolve_symbol(sym)
+                except Exception:
+                    resolved_sym = sym
+                active_setup_types = active_by_symbol.get(resolved_sym, set()) | active_by_symbol.get(sym, set())
+
+                for st in self._active_types():
+                    if len(open_positions) >= max_pos:
+                        break
+                    if not self._cooldown_ready(sym, st, now):
+                        continue
+                    if st.value in active_setup_types:
+                        continue
+                    self._last_eval[(sym, st)] = now
+                    try:
+                        proposal = await self.decision._evaluate(
+                            setup_type=st,
+                            symbol=sym,
+                            persist=True,
+                        )
+                    except Exception as sym_exc:
+                        log.warning("Evaluation skipped for %s [%s]: %s", sym, st.value, sym_exc)
+                        continue
+
+                    sig_summary = {
+                        "proposal_id": proposal.proposal_id,
+                        "symbol": proposal.symbol,
+                        "setup_type": st.value,
+                        "direction": proposal.direction.value,
+                        "timeframe": proposal.timeframe,
+                        "entry_price": proposal.entry_price,
+                        "stop_loss": proposal.stop_loss,
+                        "take_profit": proposal.take_profit,
+                        "lots": proposal.position_size_lots,
+                        "confidence": proposal.confidence,
+                        "rr": proposal.risk_reward_ratio,
+                        "status": proposal.status.value,
+                        "reasoning": proposal.reasoning,
+                        "timestamp": now.isoformat(),
+                    }
+                    self.status.last_signals[f"{sym}:{st.value}"] = sig_summary
+                    cycle_summary["proposals"].append(sig_summary)
+
+                    if proposal.status == TradeStatus.REJECTED_RISK:
+                        self.status.trades_rejected += 1
+                        continue
+
+                    if proposal.status == TradeStatus.PENDING_APPROVAL and proposal.direction in (
+                        TradeDirection.BUY,
+                        TradeDirection.SELL,
+                    ):
+                        if self.auto_execute:
+                            proposal.status = TradeStatus.APPROVED
+                            proposal.approved_by = f"autonomous_{st.value}"
+                            proposal.approved_at = now
+                            self.journal.save_proposal(proposal)
+                            news_blackout = (
+                                proposal.fundamental_assessment is not None
+                                and proposal.fundamental_assessment.news_risk == "high"
+                                and st == SetupType.SCALP
+                            )
+                            rec = await self.execution.execute_proposal(
+                                proposal=proposal,
+                                account=account,
+                                daily_loss_usd=daily_loss,
+                                news_blackout_active=news_blackout,
+                            )
+                            exec_info = {
+                                "trade_id": rec.trade_id,
+                                "symbol": rec.symbol,
+                                "setup_type": st.value,
+                                "direction": rec.direction.value,
+                                "status": rec.status.value,
+                                "entry_price": rec.entry_price,
+                                "lots": rec.position_size_lots,
+                                "broker_order_id": rec.broker_order_id,
+                                "rejection_reason": rec.rejection_reason,
+                            }
+                            cycle_summary["executions"].append(exec_info)
+                            if rec.status == TradeStatus.OPEN:
+                                self.status.trades_executed += 1
+                                active_setup_types.add(st.value)
+                                open_positions = await self.broker.get_positions()
+                                account = await self.broker.get_account()
+                            elif rec.status in (TradeStatus.REJECTED_RISK, TradeStatus.FAILED):
+                                self.status.trades_rejected += 1
+
+            self.status.cycles_completed += 1
+            self.status.consecutive_errors = 0
+            self.status.last_cycle_at = now.isoformat()
+            self.status.last_error = None
+            return cycle_summary
+        except Exception as exc:
+            log.exception("Autonomous cycle error: %s", exc)
+            self.status.consecutive_errors += 1
+            self.status.last_error = str(exc)
+            cycle_summary["error"] = str(exc)
+            return cycle_summary
+
+    async def run_forever(self, max_cycles: int | None = None) -> list[dict[str, Any]]:
+        """Run autonomous cycles until stopped or max_cycles reached."""
+        self._stop_event.clear()
+        self.status.running = True
+        self.status.auto_execute = self.auto_execute
+        self.status.mode = self.mode
+        self.status.started_at = datetime.now(timezone.utc).isoformat()
+        results: list[dict[str, Any]] = []
+        try:
+            cycles = 0
+            while not self._stop_event.is_set():
+                try:
+                    if not await self.broker.is_connected():
+                        await self.broker.connect()
+                    self.status.broker_connected = await self.broker.is_connected()
+                    res = await self.run_cycle()
+                except Exception as exc:
+                    log.exception("Autonomous loop connection/cycle error: %s", exc)
+                    self.status.consecutive_errors += 1
+                    self.status.broker_connected = False
+                    self.status.last_error = str(exc)
+                    res = {"status": "error", "error": str(exc)}
+
+                results.append(res)
+                cycles += 1
+                if max_cycles is not None and cycles >= max_cycles:
+                    break
+
+                base_wait = max(0.5, self.poll_seconds)
+                if self.status.consecutive_errors > 0 and max_cycles is None:
+                    wait_s = min(60.0, base_wait * (2 ** min(self.status.consecutive_errors, 4)))
+                else:
+                    wait_s = base_wait
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=wait_s)
+                except asyncio.TimeoutError:
+                    continue
+        finally:
+            self.status.running = False
+            self.status.broker_connected = False
+            try:
+                if await self.broker.is_connected():
+                    await self.broker.disconnect()
+            except Exception:
+                pass
+        return results
+
+    def start_background(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        self._stop_event.clear()
+        self._task = asyncio.create_task(self.run_forever())
+        self._task.add_done_callback(self._on_task_done)
+
+    def _on_task_done(self, task: asyncio.Task) -> None:
+        self.status.running = False
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                log.error("Autonomous background task exited with error: %s", exc)
+                self.status.last_error = str(exc)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self.status.running = False

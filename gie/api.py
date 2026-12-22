@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import date
 from typing import Any
 
@@ -10,11 +11,19 @@ from .config import get_settings
 from .db import init_db, stats, list_documents
 from .embeddings import embeddings_configured
 from .rag import answer, retrieve
+from .trading import dashboard as trading_dashboard
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+
 
 app = FastAPI(
     title="Gold Intelligence Engine — Research RAG",
     version="0.2.0",
     description="Rights-aware research acquisition, PostgreSQL GIN and DOI-scoped passage retrieval, structured extraction and Groq-grounded XAU/USD research Q&A.",
+    lifespan=lifespan,
 )
 
 
@@ -45,11 +54,6 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=2000)
     top_k: int = Field(default=8, ge=1, le=30)
     filters: RetrievalFilters = Field(default_factory=RetrievalFilters)
-
-
-@app.on_event("startup")
-def startup() -> None:
-    init_db()
 
 
 @app.get("/health")
@@ -135,3 +139,6 @@ def ask(request: AskRequest):
         return answer(request.question, request.top_k, request.filters.to_query_filters(), request.history[-8:])
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"RAG answer failed: {exc}") from exc
+
+
+app.mount("/dashboard", trading_dashboard.dashboard_app)

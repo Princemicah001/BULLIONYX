@@ -1,0 +1,1333 @@
+"""Stage 3: Broker connectivity layer.
+
+Provides a broker abstraction with two implementations:
+
+* ``MockBroker`` -- in-memory simulated broker for development, testing and
+  forward-testing without a live terminal.  Always safe to use.
+* ``MT5Broker`` -- real MetaTrader 5 demo/live connection via ``mt5linux``
+  (Linux Wine + RPyC), ``metatraderx`` (Linux), or ``MetaTrader5`` (Windows).
+
+All order routing, price queries, candle retrieval, account reads, deal
+history reconciliation and position management go through this layer so the
+strategy, risk and execution engines remain broker-agnostic.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import random
+import uuid
+from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from ..config import get_settings
+from .types import (
+    BrokerAccount,
+    BrokerDeal,
+    BrokerOrder,
+    BrokerPosition,
+    BrokerPrice,
+    BrokerType,
+    Candle,
+    InstrumentSpec,
+    TradeDirection,
+)
+
+log = logging.getLogger(__name__)
+
+
+class BrokerError(RuntimeError):
+    """Raised when a broker operation fails."""
+
+
+class BrokerNotConnected(BrokerError):
+    """Raised when an operation requires an active broker connection."""
+
+
+# Canonical timeframe normalization (supports MT5 and Twelve Data styles)
+TIMEFRAME_MINUTES: dict[str, int] = {
+    "M1": 1, "1M": 1, "1MIN": 1,
+    "M5": 5, "5M": 5, "5MIN": 5,
+    "M15": 15, "15M": 15, "15MIN": 15,
+    "M30": 30, "30M": 30, "30MIN": 30,
+    "H1": 60, "1H": 60, "60MIN": 60,
+    "H4": 240, "4H": 240,
+    "D1": 1440, "1D": 1440, "1DAY": 1440,
+}
+
+# Common broker suffix variants for gold (e.g. Exness Standard/Raw/Zero/Cent)
+SYMBOL_VARIANTS: dict[str, tuple[str, ...]] = {
+    "XAUUSD": ("XAUUSD", "XAUUSDm", "XAUUSDc", "XAUUSD.a", "XAUUSD.r", "XAUUSDpro", "GOLD"),
+    "XAU/USD": ("XAUUSD", "XAUUSDm", "XAUUSDc", "XAUUSD.a", "XAUUSD.r", "XAUUSDpro", "GOLD"),
+}
+
+
+def normalize_volume(volume: float, spec: InstrumentSpec) -> float:
+    """Round volume down to the broker's lot_step and clamp to [min_lot, max_lot]."""
+    step = spec.lot_step if spec.lot_step > 0 else 0.01
+    if volume < spec.min_lot:
+        return 0.0
+    steps = math.floor((volume + 1e-12) / step)
+    rounded = steps * step
+    rounded = min(rounded, spec.max_lot)
+    decimals = max(0, len(f"{step:.8f}".rstrip("0").split(".")[-1])) if "." in f"{step:.8f}" else 0
+    return round(rounded, decimals)
+
+
+def normalize_price(price: float | None, digits: int) -> float | None:
+    if price is None:
+        return None
+    return round(float(price), max(0, int(digits)))
+
+
+def timeframe_to_minutes(timeframe: str) -> int:
+    key = (timeframe or "M15").strip().upper()
+    if key not in TIMEFRAME_MINUTES:
+        raise ValueError(f"Unsupported timeframe: {timeframe}")
+    return TIMEFRAME_MINUTES[key]
+
+
+class Broker(ABC):
+    """Abstract broker interface."""
+
+    @abstractmethod
+    async def connect(self) -> None:
+        """Establish a connection to the broker terminal / API."""
+
+    @abstractmethod
+    async def disconnect(self) -> None:
+        """Close the broker connection."""
+
+    @abstractmethod
+    async def is_connected(self) -> bool:
+        """Return True if the broker connection is live."""
+
+    @abstractmethod
+    async def get_account(self) -> BrokerAccount:
+        """Return live account balance, equity, margin and related fields."""
+
+    @abstractmethod
+    async def get_price(self, symbol: str) -> BrokerPrice:
+        """Return the current executable bid/ask quote for a symbol."""
+
+    @abstractmethod
+    async def get_instrument_spec(self, symbol: str) -> InstrumentSpec:
+        """Return instrument specification (lot sizes, tick size, etc.)."""
+
+    @abstractmethod
+    async def get_positions(self, symbol: str | None = None) -> list[BrokerPosition]:
+        """Return open positions, optionally filtered by symbol."""
+
+    @abstractmethod
+    async def get_orders(self, symbol: str | None = None) -> list[BrokerOrder]:
+        """Return pending orders (NOT filled market orders), optionally filtered by symbol."""
+
+    @abstractmethod
+    async def place_order(
+        self,
+        symbol: str,
+        direction: TradeDirection,
+        volume: float,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        comment: str = "",
+        magic: int | None = None,
+    ) -> BrokerOrder:
+        """Submit a market order and return the confirmed broker order."""
+
+    @abstractmethod
+    async def close_position(
+        self,
+        position_ticket: int | str,
+        volume: float | None = None,
+        comment: str = "",
+    ) -> BrokerOrder:
+        """Close (fully or partially) an open position."""
+
+    @abstractmethod
+    async def modify_position(
+        self,
+        position_ticket: int | str,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+    ) -> BrokerPosition:
+        """Update SL/TP on an open position (preserving unspecified field)."""
+
+    @abstractmethod
+    async def cancel_order(self, order_ticket: int | str) -> bool:
+        """Cancel a pending order. Returns True on success."""
+
+    async def get_candles(self, symbol: str, timeframe: str = "M15", count: int = 200) -> list[Candle]:
+        """Return recent completed + current OHLCV candles from the broker."""
+        return []
+
+    async def get_history_deals(
+        self,
+        start_time: datetime,
+        end_time: datetime | None = None,
+        symbol: str | None = None,
+    ) -> list[BrokerDeal]:
+        """Return historical executed deals for reconciliation."""
+        return []
+
+    async def resolve_symbol(self, symbol: str) -> str:
+        """Resolve canonical symbol to broker-specific symbol name."""
+        return symbol.replace("/", "")
+
+
+# ---------------------------------------------------------------------------
+# Mock broker -- deterministic simulation / testing mode
+# ---------------------------------------------------------------------------
+
+
+class MockBroker(Broker):
+    """In-memory simulated broker with realistic pricing, spread, SL/TP and deals.
+
+    Safe for development, unit tests, and dry-run forward testing.
+    """
+
+    def __init__(
+        self,
+        symbol: str = "XAUUSD",
+        base_price: float = 2650.0,
+        spread_price: float = 0.20,
+        initial_balance: float = 10000.0,
+        leverage: int = 100,
+        seed: int = 42,
+        commission_per_lot: float = 7.0,
+    ):
+        self.symbol = symbol
+        self.base_price = float(base_price)
+        self._spread_price = float(spread_price)
+        self._connected = False
+        self._price = float(base_price)
+        self._rng = random.Random(seed)
+        self._commission_per_lot = float(commission_per_lot)
+        self._balance = float(initial_balance)
+        self._leverage = int(leverage) if leverage > 0 else 100
+        self._account_login = 12345678
+        self._account_server = "Mock-Demo"
+        self._connected_at: datetime | None = None
+        self._positions: dict[str, BrokerPosition] = {}
+        self._pending_orders: dict[str, BrokerOrder] = {}
+        self._deals: list[BrokerDeal] = []
+        self._next_ticket = 1000000
+        self._candles_override: dict[str, list[Candle]] = {}
+        self._spec = InstrumentSpec(
+            symbol=symbol,
+            digits=2,
+            point=0.01,
+            tick_size=0.01,
+            tick_value=1.0,
+            contract_size=100.0,
+            min_lot=0.01,
+            max_lot=500.0,
+            lot_step=0.01,
+            spread=round(spread_price / 0.01, 2),
+            trade_allowed=True,
+            source="mock",
+            updated_at=datetime.now(timezone.utc),
+        )
+        self._last_order_id: str | None = None
+        self._last_tick_time: datetime = datetime.now(timezone.utc)
+
+    def inject_candles(self, timeframe: str, candles: list[Candle]) -> None:
+        """Inject deterministic candles for testing."""
+        self._candles_override[timeframe.upper()] = list(candles)
+        if candles:
+            self._price = candles[-1].close
+            self._last_tick_time = candles[-1].timestamp
+
+    def set_price(self, price: float, timestamp: datetime | None = None) -> None:
+        """Explicitly move the mock price and evaluate SL/TP triggers."""
+        self._price = round(float(price), self._spec.digits)
+        self._last_tick_time = timestamp or datetime.now(timezone.utc)
+        self._check_sl_tp_triggers()
+
+    def advance_price(self, delta: float | None = None) -> float:
+        """Advance mock price by delta (or deterministic small step) and trigger SL/TP."""
+        if delta is None:
+            delta = self._rng.uniform(-0.8, 0.8)
+        self.set_price(self._price + delta)
+        return self._price
+
+    def _current_quote(self, symbol: str | None = None) -> BrokerPrice:
+        half = self._spread_price / 2.0
+        bid = round(self._price - half, self._spec.digits)
+        ask = round(self._price + half, self._spec.digits)
+        return BrokerPrice(
+            symbol=symbol or self.symbol,
+            bid=bid,
+            ask=ask,
+            spread=self._spread_price,
+            timestamp=datetime.now(timezone.utc),
+            source="mock",
+            point=self._spec.point,
+        )
+
+    def _check_sl_tp_triggers(self) -> None:
+        """Auto-close positions whose SL or TP is hit by the current quote."""
+        quote = self._current_quote()
+        to_close: list[tuple[str, float, str]] = []
+        for key, pos in self._positions.items():
+            if pos.type == "buy":
+                pos.price_current = quote.bid
+                pos.profit = round((quote.bid - pos.price_open) * pos.volume * self._spec.contract_size, 2)
+                if pos.sl is not None and quote.bid <= pos.sl:
+                    to_close.append((key, pos.sl, "stop_loss"))
+                elif pos.tp is not None and quote.bid >= pos.tp:
+                    to_close.append((key, pos.tp, "take_profit"))
+            else:
+                pos.price_current = quote.ask
+                pos.profit = round((pos.price_open - quote.ask) * pos.volume * self._spec.contract_size, 2)
+                if pos.sl is not None and quote.ask >= pos.sl:
+                    to_close.append((key, pos.sl, "stop_loss"))
+                elif pos.tp is not None and quote.ask <= pos.tp:
+                    to_close.append((key, pos.tp, "take_profit"))
+        for key, exit_price, reason in to_close:
+            self._finalize_close(key, exit_price, self._positions[key].volume, reason)
+
+    def _finalize_close(self, key: str, close_price: float, close_volume: float, reason: str) -> BrokerOrder:
+        pos = self._positions[key]
+        pnl = (close_price - pos.price_open) * close_volume * self._spec.contract_size
+        if pos.type == "sell":
+            pnl = -pnl
+        commission = round(close_volume * self._commission_per_lot, 2)
+        net_pnl = round(pnl - commission, 2)
+        self._balance = round(self._balance + net_pnl, 2)
+        now = datetime.now(timezone.utc)
+        close_ticket = self._next_ticket
+        self._next_ticket += 1
+        deal = BrokerDeal(
+            ticket=close_ticket,
+            order=close_ticket,
+            position_id=pos.ticket,
+            symbol=pos.symbol,
+            type="sell" if pos.type == "buy" else "buy",
+            entry="out",
+            volume=close_volume,
+            price=round(close_price, self._spec.digits),
+            profit=round(pnl, 2),
+            swap=pos.swap,
+            commission=-commission,
+            time=now,
+            comment=reason,
+            reason=reason,
+        )
+        self._deals.append(deal)
+        if close_volume >= pos.volume - 1e-9:
+            del self._positions[key]
+        else:
+            pos.volume = round(pos.volume - close_volume, 2)
+            pos.updated_at = now
+        return BrokerOrder(
+            ticket=close_ticket,
+            symbol=pos.symbol,
+            type="market_close",
+            volume=close_volume,
+            price_open=round(close_price, self._spec.digits),
+            sl=None,
+            tp=None,
+            state="filled",
+            time_setup=now,
+            comment=reason,
+        )
+
+    async def connect(self) -> None:
+        self._connected = True
+        self._connected_at = datetime.now(timezone.utc)
+        log.info("MockBroker connected (simulated %s account)", self._account_login)
+
+    async def disconnect(self) -> None:
+        self._connected = False
+
+    async def is_connected(self) -> bool:
+        return self._connected
+
+    async def get_account(self) -> BrokerAccount:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        unrealized = 0.0
+        margin_used = 0.0
+        for pos in self._positions.values():
+            quote = self._current_quote(pos.symbol)
+            if pos.type == "buy":
+                cur_price = quote.bid
+                pos_pnl = (cur_price - pos.price_open) * pos.volume * self._spec.contract_size
+            else:
+                cur_price = quote.ask
+                pos_pnl = (pos.price_open - cur_price) * pos.volume * self._spec.contract_size
+            pos.price_current = cur_price
+            pos.profit = round(pos_pnl, 2)
+            unrealized += pos_pnl
+            margin_used += (pos.volume * self._spec.contract_size * pos.price_open) / float(self._leverage)
+
+        equity = round(self._balance + unrealized, 2)
+        margin_used = round(margin_used, 2)
+        free_margin = round(equity - margin_used, 2)
+        margin_level = round((equity / margin_used) * 100.0, 2) if margin_used > 0 else None
+        return BrokerAccount(
+            login=self._account_login,
+            balance=round(self._balance, 2),
+            equity=equity,
+            margin=margin_used,
+            free_margin=free_margin,
+            margin_level=margin_level,
+            currency="USD",
+            leverage=self._leverage,
+            server=self._account_server,
+            trade_allowed=True,
+            connected_at=self._connected_at,
+            updated_at=datetime.now(timezone.utc),
+        )
+
+    async def get_price(self, symbol: str) -> BrokerPrice:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        return self._current_quote(symbol)
+
+    async def get_instrument_spec(self, symbol: str) -> InstrumentSpec:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        return InstrumentSpec(
+            symbol=symbol,
+            digits=self._spec.digits,
+            point=self._spec.point,
+            tick_size=self._spec.tick_size,
+            tick_value=self._spec.tick_value,
+            contract_size=self._spec.contract_size,
+            min_lot=self._spec.min_lot,
+            max_lot=self._spec.max_lot,
+            lot_step=self._spec.lot_step,
+            spread=round(self._spread_price / self._spec.point, 2),
+            swap_long=self._spec.swap_long,
+            swap_short=self._spec.swap_short,
+            trade_allowed=self._spec.trade_allowed,
+            source="mock",
+            updated_at=datetime.now(timezone.utc),
+        )
+
+    async def get_positions(self, symbol: str | None = None) -> list[BrokerPosition]:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        quote = self._current_quote()
+        positions: list[BrokerPosition] = []
+        for pos in self._positions.values():
+            if symbol and pos.symbol != symbol:
+                continue
+            if pos.type == "buy":
+                pos.price_current = quote.bid
+                pos.profit = round((quote.bid - pos.price_open) * pos.volume * self._spec.contract_size, 2)
+            else:
+                pos.price_current = quote.ask
+                pos.profit = round((pos.price_open - quote.ask) * pos.volume * self._spec.contract_size, 2)
+            positions.append(pos)
+        return positions
+
+    async def get_orders(self, symbol: str | None = None) -> list[BrokerOrder]:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        orders = list(self._pending_orders.values())
+        if symbol:
+            orders = [o for o in orders if o.symbol == symbol]
+        return orders
+
+    async def place_order(
+        self,
+        symbol: str,
+        direction: TradeDirection,
+        volume: float,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        comment: str = "",
+        magic: int | None = None,
+    ) -> BrokerOrder:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        if direction not in (TradeDirection.BUY, TradeDirection.SELL):
+            raise BrokerError(f"Invalid order direction: {direction}")
+        norm_vol = normalize_volume(volume, self._spec)
+        if norm_vol <= 0:
+            raise BrokerError(f"Volume {volume} below minimum lot {self._spec.min_lot}")
+        price = self._current_quote(symbol)
+        fill_price = price.ask if direction == TradeDirection.BUY else price.bid
+        sl = normalize_price(stop_loss, self._spec.digits)
+        tp = normalize_price(take_profit, self._spec.digits)
+
+        # Validate SL/TP orientation
+        if direction == TradeDirection.BUY:
+            if sl is not None and sl >= fill_price:
+                raise BrokerError(f"BUY SL ({sl}) must be below entry ({fill_price})")
+            if tp is not None and tp <= fill_price:
+                raise BrokerError(f"BUY TP ({tp}) must be above entry ({fill_price})")
+        else:
+            if sl is not None and sl <= fill_price:
+                raise BrokerError(f"SELL SL ({sl}) must be above entry ({fill_price})")
+            if tp is not None and tp >= fill_price:
+                raise BrokerError(f"SELL TP ({tp}) must be below entry ({fill_price})")
+
+        ticket = self._next_ticket
+        self._next_ticket += 1
+        now = datetime.now(timezone.utc)
+        self._last_order_id = str(ticket)
+        position = BrokerPosition(
+            ticket=ticket,
+            symbol=symbol,
+            type=direction.value,
+            volume=norm_vol,
+            price_open=fill_price,
+            sl=sl,
+            tp=tp,
+            price_current=price.bid if direction == TradeDirection.BUY else price.ask,
+            profit=0.0,
+            swap=0.0,
+            comment=comment or f"BULLIONYX {direction.value}",
+            magic=magic,
+            time=now,
+            updated_at=now,
+        )
+        self._positions[str(ticket)] = position
+        self._deals.append(BrokerDeal(
+            ticket=ticket,
+            order=ticket,
+            position_id=ticket,
+            symbol=symbol,
+            type=direction.value,
+            entry="in",
+            volume=norm_vol,
+            price=fill_price,
+            profit=0.0,
+            commission=0.0,
+            time=now,
+            comment=position.comment,
+        ))
+        order = BrokerOrder(
+            ticket=ticket,
+            symbol=symbol,
+            type=f"market_{direction.value}",
+            volume=norm_vol,
+            price_open=fill_price,
+            sl=sl,
+            tp=tp,
+            state="filled",
+            time_setup=now,
+            magic=magic,
+            comment=position.comment,
+        )
+        log.info(
+            "MockBroker filled %s %.2f @ %.2f (ticket=%s)",
+            direction.value, norm_vol, fill_price, ticket,
+        )
+        return order
+
+    async def close_position(
+        self,
+        position_ticket: int | str,
+        volume: float | None = None,
+        comment: str = "",
+    ) -> BrokerOrder:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        key = str(position_ticket)
+        if key not in self._positions:
+            raise BrokerError(f"Position {position_ticket} not found")
+        pos = self._positions[key]
+        close_volume = float(volume) if volume is not None else pos.volume
+        quote = self._current_quote(pos.symbol)
+        close_price = quote.bid if pos.type == "buy" else quote.ask
+        order = self._finalize_close(key, close_price, close_volume, comment or "BULLIONYX close")
+        log.info("MockBroker closed position %s @ %.2f (ticket=%s)", position_ticket, close_price, order.ticket)
+        return order
+
+    async def modify_position(
+        self,
+        position_ticket: int | str,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+    ) -> BrokerPosition:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        key = str(position_ticket)
+        if key not in self._positions:
+            raise BrokerError(f"Position {position_ticket} not found")
+        pos = self._positions[key]
+        if stop_loss is not None:
+            pos.sl = normalize_price(stop_loss, self._spec.digits)
+        if take_profit is not None:
+            pos.tp = normalize_price(take_profit, self._spec.digits)
+        pos.updated_at = datetime.now(timezone.utc)
+        return pos
+
+    async def cancel_order(self, order_ticket: int | str) -> bool:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        key = str(order_ticket)
+        if key in self._pending_orders:
+            del self._pending_orders[key]
+            return True
+        return False
+
+    async def get_candles(self, symbol: str, timeframe: str = "M15", count: int = 200) -> list[Candle]:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        tf_key = timeframe.strip().upper()
+        if tf_key in self._candles_override:
+            return self._candles_override[tf_key][-count:]
+
+        minutes = timeframe_to_minutes(tf_key)
+        # Deterministic synthetic OHLCV series ending near self._price
+        rng = random.Random(hash((self.symbol, tf_key, round(self.base_price, 1))) & 0xFFFFFFFF)
+        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        vol_scale = max(0.35, math.sqrt(minutes / 15.0) * 1.4)
+        # Build backwards from a clean walk then shift to match current price
+        raw_closes: list[float] = [0.0]
+        drift = 0.04 * math.sqrt(minutes / 15.0)
+        for _ in range(count - 1):
+            raw_closes.append(raw_closes[-1] + drift + rng.gauss(0.0, vol_scale))
+        offset = self._price - raw_closes[-1]
+        candles: list[Candle] = []
+        for idx, val in enumerate(raw_closes):
+            close = round(val + offset, self._spec.digits)
+            if idx == 0:
+                open_p = round(close - rng.uniform(-vol_scale, vol_scale), self._spec.digits)
+            else:
+                open_p = candles[-1].close
+            wick_up = abs(rng.gauss(0.0, vol_scale * 0.6))
+            wick_dn = abs(rng.gauss(0.0, vol_scale * 0.6))
+            high = round(max(open_p, close) + wick_up, self._spec.digits)
+            low = round(min(open_p, close) - wick_dn, self._spec.digits)
+            ts = now - timedelta(minutes=minutes * (count - 1 - idx))
+            candles.append(Candle(
+                timestamp=ts,
+                open=open_p,
+                high=high,
+                low=low,
+                close=close,
+                volume=round(rng.uniform(80.0, 600.0), 1),
+            ))
+        return candles
+
+    async def get_history_deals(
+        self,
+        start_time: datetime,
+        end_time: datetime | None = None,
+        symbol: str | None = None,
+    ) -> list[BrokerDeal]:
+        if not self._connected:
+            raise BrokerNotConnected("MockBroker is not connected")
+        end = end_time or datetime.now(timezone.utc)
+        out = []
+        for deal in self._deals:
+            if deal.time and (deal.time < start_time or deal.time > end):
+                continue
+            if symbol and deal.symbol != symbol:
+                continue
+            out.append(deal)
+        return out
+
+
+# ---------------------------------------------------------------------------
+# MT5 broker -- real MetaTrader 5 terminal
+# ---------------------------------------------------------------------------
+
+
+class MT5Broker(Broker):
+    """Real MetaTrader 5 connection supporting Linux and Windows backends.
+
+    Backends tried in order:
+      1. ``mt5linux`` (Linux Wine + RPyC server)
+      2. ``metatraderx`` (Linux Wine wrapper)
+      3. ``MetaTrader5`` (official Windows package)
+
+    All blocking MT5/RPyC calls execute on a dedicated single-thread executor
+    so the asyncio event loop stays responsive and MT5 calls remain serialized.
+    """
+
+    def __init__(
+        self,
+        symbol: str = "XAUUSD",
+        login: int | str | None = None,
+        password: str | None = None,
+        server: str | None = None,
+        path: str | None = None,
+        mt5linux_host: str = "localhost",
+        mt5linux_port: int = 18812,
+        demo_only: bool = True,
+        deviation_points: int = 10,
+    ):
+        self.symbol = symbol
+        self.login = int(login) if login is not None and str(login).strip().isdigit() else login
+        self.password = password
+        self.server = server
+        self.path = path
+        self.mt5linux_host = mt5linux_host
+        self.mt5linux_port = int(mt5linux_port)
+        self.demo_only = bool(demo_only)
+        self.deviation_points = max(1, int(deviation_points))
+        self._mt5: Any = None
+        self._connected = False
+        self._spec_cache: dict[str, InstrumentSpec] = {}
+        self._symbol_map: dict[str, str] = {}
+        self._backend: str | None = None
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mt5-bridge")
+        self._lock = asyncio.Lock()
+
+    async def _run(self, fn, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._executor, lambda: fn(*args, **kwargs))
+
+    def _select_filling_mode(self, mt5: Any, symbol_info: Any) -> int:
+        """Choose a filling mode supported by the broker for this symbol."""
+        mode_mask = int(getattr(symbol_info, "filling_mode", 0) or 0)
+        fok = getattr(mt5, "ORDER_FILLING_FOK", 0)
+        ioc = getattr(mt5, "ORDER_FILLING_IOC", 1)
+        ret = getattr(mt5, "ORDER_FILLING_RETURN", 2)
+        # Bit flags per MT5 docs: 1 = SYMBOL_FILLING_FOK, 2 = SYMBOL_FILLING_IOC
+        if mode_mask & 2:
+            return ioc
+        if mode_mask & 1:
+            return fok
+        return ret
+
+    def _resolve_symbol_sync(self, symbol: str) -> str:
+        mt5 = self._mt5
+        clean = symbol.replace("/", "")
+        if clean in self._symbol_map:
+            return self._symbol_map[clean]
+
+        candidates = list(SYMBOL_VARIANTS.get(symbol, ())) + list(SYMBOL_VARIANTS.get(clean, ()))
+        if clean not in candidates:
+            candidates.insert(0, clean)
+        for suffix in ("m", "c", ".a", ".r", "pro", "_"):
+            suffixed = f"{clean}{suffix}"
+            if suffixed not in candidates:
+                candidates.append(suffixed)
+
+        for cand in dict.fromkeys(candidates):
+            info = mt5.symbol_info(cand)
+            if info is not None:
+                mt5.symbol_select(cand, True)
+                self._symbol_map[clean] = cand
+                return cand
+
+        # Fallback: search broker symbols matching base symbol
+        all_syms = mt5.symbols_get() or []
+        clean_upper = clean.upper()
+        for sym in all_syms:
+            name = getattr(sym, "name", "")
+            upper = name.upper()
+            if upper.startswith(clean_upper) or ("XAU" in upper and "USD" in upper and "XAU" in clean_upper):
+                mt5.symbol_select(name, True)
+                self._symbol_map[clean] = name
+                return name
+
+        # Default to clean symbol and try selecting it
+        mt5.symbol_select(clean, True)
+        self._symbol_map[clean] = clean
+        return clean
+
+    def _timeframe_constant(self, mt5: Any, timeframe: str) -> int:
+        key = timeframe.strip().upper()
+        mapping = {
+            "M1": "TIMEFRAME_M1", "1M": "TIMEFRAME_M1", "1MIN": "TIMEFRAME_M1",
+            "M5": "TIMEFRAME_M5", "5M": "TIMEFRAME_M5", "5MIN": "TIMEFRAME_M5",
+            "M15": "TIMEFRAME_M15", "15M": "TIMEFRAME_M15", "15MIN": "TIMEFRAME_M15",
+            "M30": "TIMEFRAME_M30", "30M": "TIMEFRAME_M30", "30MIN": "TIMEFRAME_M30",
+            "H1": "TIMEFRAME_H1", "1H": "TIMEFRAME_H1", "60MIN": "TIMEFRAME_H1",
+            "H4": "TIMEFRAME_H4", "4H": "TIMEFRAME_H4",
+            "D1": "TIMEFRAME_D1", "1D": "TIMEFRAME_D1", "1DAY": "TIMEFRAME_D1",
+        }
+        attr = mapping.get(key)
+        if not attr or not hasattr(mt5, attr):
+            raise BrokerError(f"Unsupported MT5 timeframe: {timeframe}")
+        return int(getattr(mt5, attr))
+
+    def _connect_sync(self) -> tuple[Any, str]:
+        mt5 = None
+        backend = ""
+        errors: list[str] = []
+
+        # 1. mt5linux (Wine + RPyC bridge on Linux)
+        try:
+            from mt5linux import MetaTrader5 as MT5Linux  # type: ignore
+            mt5 = MT5Linux(host=self.mt5linux_host, port=self.mt5linux_port, autostart=False)
+            backend = "mt5linux"
+        except Exception as exc:
+            errors.append(f"mt5linux: {exc}")
+
+        # 2. metatraderx
+        if mt5 is None:
+            try:
+                import metatraderx as MT5X  # type: ignore
+                mt5 = MT5X
+                backend = "metatraderx"
+            except Exception as exc:
+                errors.append(f"metatraderx: {exc}")
+
+        # 3. Official MetaTrader5 (Windows)
+        if mt5 is None:
+            try:
+                import MetaTrader5 as MT5Official  # type: ignore
+                mt5 = MT5Official
+                backend = "official"
+            except Exception as exc:
+                errors.append(f"MetaTrader5: {exc}")
+
+        if mt5 is None:
+            raise BrokerError(
+                "No MT5 Python backend available (" + "; ".join(errors) + "). "
+                "Install mt5linux (Linux + Wine/RPyC bridge), metatraderx, or MetaTrader5 (Windows)."
+            )
+
+        init_kwargs: dict[str, Any] = {}
+        if backend == "official" and self.path:
+            init_kwargs["path"] = self.path
+        if self.login is not None:
+            init_kwargs["login"] = int(self.login) if isinstance(self.login, (int, str)) and str(self.login).isdigit() else self.login
+        if self.password is not None:
+            init_kwargs["password"] = str(self.password)
+        if self.server is not None:
+            init_kwargs["server"] = str(self.server)
+
+        ok = mt5.initialize(**init_kwargs)
+        if not ok:
+            last_err = mt5.last_error() if hasattr(mt5, "last_error") else "unknown"
+            raise BrokerError(f"MT5 ({backend}) initialize failed: {last_err}")
+
+        # Safety check: refuse real accounts when configured for demo only
+        info = mt5.account_info()
+        if info is None:
+            mt5.shutdown()
+            raise BrokerError(f"MT5 ({backend}) connected but account_info() returned None")
+
+        demo_mode = getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", 0)
+        trade_mode = getattr(info, "trade_mode", None)
+        if self.demo_only and trade_mode is not None and int(trade_mode) != int(demo_mode):
+            mt5.shutdown()
+            raise BrokerError(
+                f"SAFETY BLOCK: Connected MT5 account (login={info.login}, server={info.server}) "
+                f"is NOT a demo account (trade_mode={trade_mode}). Refusing to trade."
+            )
+
+        return mt5, backend
+
+    async def connect(self) -> None:
+        async with self._lock:
+            if self._connected and self._mt5 is not None:
+                return
+            mt5, backend = await self._run(self._connect_sync)
+            self._mt5 = mt5
+            self._backend = backend
+            self._connected = True
+            # Ensure default trading symbol is selected in Market Watch
+            try:
+                resolved = await self._run(self._resolve_symbol_sync, self.symbol)
+                log.info(
+                    "MT5 broker connected: login=%s server=%s backend=%s symbol=%s",
+                    self.login, self.server, self._backend, resolved,
+                )
+            except Exception as exc:
+                log.warning("Connected to MT5 but failed selecting symbol %s: %s", self.symbol, exc)
+
+    async def disconnect(self) -> None:
+        async with self._lock:
+            if self._mt5 is not None and self._connected:
+                try:
+                    await self._run(self._mt5.shutdown)
+                except Exception as exc:
+                    log.debug("MT5 shutdown warning: %s", exc)
+            self._connected = False
+            self._mt5 = None
+
+    async def is_connected(self) -> bool:
+        return self._connected and self._mt5 is not None
+
+    async def resolve_symbol(self, symbol: str) -> str:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+        return await self._run(self._resolve_symbol_sync, symbol)
+
+    async def get_account(self) -> BrokerAccount:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+        info = await self._run(self._mt5.account_info)
+        if info is None:
+            raise BrokerError("MT5 account_info() returned None")
+        return BrokerAccount(
+            login=info.login,
+            balance=float(info.balance),
+            equity=float(info.equity),
+            margin=float(info.margin),
+            free_margin=float(info.margin_free),
+            margin_level=float(info.margin_level) if getattr(info, "margin_level", 0) else None,
+            currency=str(info.currency),
+            leverage=int(info.leverage) if getattr(info, "leverage", 0) else None,
+            server=str(info.server),
+            trade_allowed=bool(getattr(info, "trade_allowed", True)),
+            connected_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+        )
+
+    async def get_instrument_spec(self, symbol: str) -> InstrumentSpec:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+
+        def _fetch():
+            resolved = self._resolve_symbol_sync(symbol)
+            info = self._mt5.symbol_info(resolved)
+            if info is None:
+                raise BrokerError(f"MT5 symbol_info({resolved}) returned None")
+            point = float(getattr(info, "point", 0.01) or 0.01)
+            tick = self._mt5.symbol_info_tick(resolved)
+            spread_pts = ((float(tick.ask) - float(tick.bid)) / point) if tick and point > 0 else float(getattr(info, "spread", 0))
+            full_mode = getattr(self._mt5, "SYMBOL_TRADE_MODE_FULL", 4)
+            spec = InstrumentSpec(
+                symbol=resolved,
+                digits=int(getattr(info, "digits", 2)),
+                point=point,
+                tick_size=float(getattr(info, "trade_tick_size", point) or point),
+                tick_value=float(getattr(info, "trade_tick_value", 1.0) or 1.0),
+                contract_size=float(getattr(info, "trade_contract_size", 100.0) or 100.0),
+                min_lot=float(getattr(info, "volume_min", 0.01) or 0.01),
+                max_lot=float(getattr(info, "volume_max", 500.0) or 500.0),
+                lot_step=float(getattr(info, "volume_step", 0.01) or 0.01),
+                spread=round(spread_pts, 2),
+                swap_long=float(getattr(info, "swap_long", 0.0) or 0.0),
+                swap_short=float(getattr(info, "swap_short", 0.0) or 0.0),
+                margin_currency=str(getattr(info, "currency_margin", "USD") or "USD"),
+                trade_allowed=bool(getattr(info, "trade_mode", full_mode) == full_mode),
+                source="mt5",
+                updated_at=datetime.now(timezone.utc),
+            )
+            self._spec_cache[resolved] = spec
+            return spec
+
+        return await self._run(_fetch)
+
+    async def get_price(self, symbol: str) -> BrokerPrice:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+
+        def _fetch():
+            resolved = self._resolve_symbol_sync(symbol)
+            info = self._mt5.symbol_info(resolved)
+            point = float(getattr(info, "point", 0.01) or 0.01) if info else 0.01
+            tick = self._mt5.symbol_info_tick(resolved)
+            if tick is None:
+                raise BrokerError(f"MT5 symbol_info_tick({resolved}) returned None")
+            bid = float(tick.bid)
+            ask = float(tick.ask)
+            spread_price = max(0.0, ask - bid)
+            raw_time = getattr(tick, "time", None)
+            ts = datetime.fromtimestamp(int(raw_time), tz=timezone.utc) if raw_time else datetime.now(timezone.utc)
+            return BrokerPrice(
+                symbol=resolved,
+                bid=bid,
+                ask=ask,
+                spread=round(spread_price, 6),
+                timestamp=ts,
+                source="mt5",
+                point=point,
+            )
+
+        return await self._run(_fetch)
+
+    async def get_positions(self, symbol: str | None = None) -> list[BrokerPosition]:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+
+        def _fetch():
+            if symbol:
+                resolved = self._resolve_symbol_sync(symbol)
+                positions = self._mt5.positions_get(symbol=resolved)
+            else:
+                positions = self._mt5.positions_get()
+            if not positions:
+                return []
+            out: list[BrokerPosition] = []
+            for pos in positions:
+                out.append(BrokerPosition(
+                    ticket=pos.ticket,
+                    symbol=str(pos.symbol),
+                    type="buy" if pos.type == self._mt5.ORDER_TYPE_BUY else "sell",
+                    volume=float(pos.volume),
+                    price_open=float(pos.price_open),
+                    sl=float(pos.sl) if pos.sl else None,
+                    tp=float(pos.tp) if pos.tp else None,
+                    price_current=float(pos.price_current),
+                    profit=float(pos.profit),
+                    swap=float(pos.swap),
+                    comment=str(pos.comment),
+                    magic=int(pos.magic) if pos.magic else None,
+                    time=datetime.fromtimestamp(int(pos.time), tz=timezone.utc) if getattr(pos, "time", None) else None,
+                    updated_at=datetime.now(timezone.utc),
+                ))
+            return out
+
+        return await self._run(_fetch)
+
+    async def get_orders(self, symbol: str | None = None) -> list[BrokerOrder]:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+
+        def _fetch():
+            if symbol:
+                resolved = self._resolve_symbol_sync(symbol)
+                orders = self._mt5.orders_get(symbol=resolved)
+            else:
+                orders = self._mt5.orders_get()
+            if not orders:
+                return []
+            out: list[BrokerOrder] = []
+            for order in orders:
+                out.append(BrokerOrder(
+                    ticket=order.ticket,
+                    symbol=str(order.symbol),
+                    type=str(order.type),
+                    volume=float(order.volume_initial),
+                    price_open=float(order.price_open),
+                    sl=float(order.sl) if order.sl else None,
+                    tp=float(order.tp) if order.tp else None,
+                    state=str(order.state),
+                    time_setup=datetime.fromtimestamp(int(order.time_setup), tz=timezone.utc) if getattr(order, "time_setup", None) else None,
+                    magic=int(order.magic) if order.magic else None,
+                    comment=str(order.comment),
+                ))
+            return out
+
+        return await self._run(_fetch)
+
+    async def place_order(
+        self,
+        symbol: str,
+        direction: TradeDirection,
+        volume: float,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+        comment: str = "",
+        magic: int | None = None,
+    ) -> BrokerOrder:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+        if direction not in (TradeDirection.BUY, TradeDirection.SELL):
+            raise BrokerError(f"Invalid order direction: {direction}")
+
+        def _send():
+            mt5 = self._mt5
+            resolved = self._resolve_symbol_sync(symbol)
+            info = mt5.symbol_info(resolved)
+            if info is None:
+                raise BrokerError(f"MT5 symbol_info({resolved}) returned None")
+            digits = int(getattr(info, "digits", 2))
+            point = float(getattr(info, "point", 0.01) or 0.01)
+            spec = InstrumentSpec(
+                symbol=resolved,
+                digits=digits,
+                point=point,
+                lot_step=float(getattr(info, "volume_step", 0.01) or 0.01),
+                min_lot=float(getattr(info, "volume_min", 0.01) or 0.01),
+                max_lot=float(getattr(info, "volume_max", 500.0) or 500.0),
+            )
+            norm_vol = normalize_volume(volume, spec)
+            if norm_vol <= 0:
+                raise BrokerError(f"Volume {volume} below minimum lot {spec.min_lot}")
+
+            order_type = mt5.ORDER_TYPE_BUY if direction == TradeDirection.BUY else mt5.ORDER_TYPE_SELL
+            filling_mode = self._select_filling_mode(mt5, info)
+            retcode_done = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
+            retcode_requote = getattr(mt5, "TRADE_RETCODE_REQUOTE", 10004)
+            retcode_price_changed = getattr(mt5, "TRADE_RETCODE_PRICE_CHANGED", 10020)
+
+            last_result = None
+            for attempt in range(2):
+                tick = mt5.symbol_info_tick(resolved)
+                if tick is None:
+                    raise BrokerError(f"MT5 symbol_info_tick({resolved}) returned None")
+                price = normalize_price(tick.ask if direction == TradeDirection.BUY else tick.bid, digits)
+                request = {
+                    "action": mt5.TRADE_ACTION_DEAL,
+                    "symbol": resolved,
+                    "volume": float(norm_vol),
+                    "type": order_type,
+                    "price": float(price),
+                    "sl": float(normalize_price(stop_loss, digits)) if stop_loss is not None else 0.0,
+                    "tp": float(normalize_price(take_profit, digits)) if take_profit is not None else 0.0,
+                    "deviation": self.deviation_points,
+                    "magic": int(magic) if magic is not None else 202601,
+                    "comment": (comment or "BULLIONYX")[:31],
+                    "type_time": mt5.ORDER_TIME_GTC,
+                    "type_filling": filling_mode,
+                }
+                result = mt5.order_send(request)
+                last_result = result
+                if result is None:
+                    raise BrokerError(f"MT5 order_send() returned None (last_error={mt5.last_error()})")
+                if result.retcode == retcode_done:
+                    pos_ticket = getattr(result, "order", 0) or getattr(result, "deal", 0)
+                    return BrokerOrder(
+                        ticket=pos_ticket,
+                        symbol=resolved,
+                        type=f"market_{direction.value}",
+                        volume=float(getattr(result, "volume", norm_vol) or norm_vol),
+                        price_open=float(getattr(result, "price", price) or price),
+                        sl=normalize_price(stop_loss, digits),
+                        tp=normalize_price(take_profit, digits),
+                        state="filled",
+                        time_setup=datetime.now(timezone.utc),
+                        magic=magic,
+                        comment=request["comment"],
+                    )
+                if result.retcode not in (retcode_requote, retcode_price_changed) or attempt == 1:
+                    break
+            raise BrokerError(
+                f"MT5 order_send failed: retcode={getattr(last_result, 'retcode', None)}, "
+                f"comment={getattr(last_result, 'comment', '')}"
+            )
+
+        order = await self._run(_send)
+        log.info(
+            "MT5 order filled: ticket=%s symbol=%s price=%.2f volume=%.2f",
+            order.ticket, order.symbol, order.price_open, order.volume,
+        )
+        return order
+
+    async def close_position(
+        self,
+        position_ticket: int | str,
+        volume: float | None = None,
+        comment: str = "",
+    ) -> BrokerOrder:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+
+        def _close():
+            mt5 = self._mt5
+            positions = mt5.positions_get(ticket=int(position_ticket))
+            if not positions:
+                raise BrokerError(f"MT5 position {position_ticket} not found")
+            pos = positions[0]
+            symbol = str(pos.symbol)
+            info = mt5.symbol_info(symbol)
+            digits = int(getattr(info, "digits", 2)) if info else 2
+            filling_mode = self._select_filling_mode(mt5, info) if info else getattr(mt5, "ORDER_FILLING_IOC", 1)
+            close_volume = float(volume) if volume is not None else float(pos.volume)
+            tick = mt5.symbol_info_tick(symbol)
+            if tick is None:
+                raise BrokerError(f"MT5 symbol_info_tick({symbol}) returned None")
+            close_type = mt5.ORDER_TYPE_SELL if pos.type == mt5.ORDER_TYPE_BUY else mt5.ORDER_TYPE_BUY
+            close_price = normalize_price(tick.bid if pos.type == mt5.ORDER_TYPE_BUY else tick.ask, digits)
+            request = {
+                "action": mt5.TRADE_ACTION_DEAL,
+                "symbol": symbol,
+                "volume": close_volume,
+                "type": close_type,
+                "position": int(position_ticket),
+                "price": float(close_price),
+                "deviation": self.deviation_points,
+                "magic": int(pos.magic) if pos.magic else 202601,
+                "comment": (comment or "BULLIONYX close")[:31],
+                "type_time": mt5.ORDER_TIME_GTC,
+                "type_filling": filling_mode,
+            }
+            result = mt5.order_send(request)
+            if result is None:
+                raise BrokerError("MT5 order_send(close) returned None")
+            if result.retcode != getattr(mt5, "TRADE_RETCODE_DONE", 10009):
+                raise BrokerError(f"MT5 close_position failed: retcode={result.retcode}, comment={result.comment}")
+            return BrokerOrder(
+                ticket=result.order,
+                symbol=symbol,
+                type="market_close",
+                volume=close_volume,
+                price_open=float(result.price),
+                sl=None,
+                tp=None,
+                state="filled",
+                time_setup=datetime.now(timezone.utc),
+                comment=request["comment"],
+            )
+
+        return await self._run(_close)
+
+    async def modify_position(
+        self,
+        position_ticket: int | str,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+    ) -> BrokerPosition:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+
+        def _modify():
+            mt5 = self._mt5
+            positions = mt5.positions_get(ticket=int(position_ticket))
+            if not positions:
+                raise BrokerError(f"MT5 position {position_ticket} not found")
+            pos = positions[0]
+            symbol = str(pos.symbol)
+            info = mt5.symbol_info(symbol)
+            digits = int(getattr(info, "digits", 2)) if info else 2
+            new_sl = float(normalize_price(stop_loss, digits)) if stop_loss is not None else float(pos.sl or 0.0)
+            new_tp = float(normalize_price(take_profit, digits)) if take_profit is not None else float(pos.tp or 0.0)
+            request = {
+                "action": mt5.TRADE_ACTION_SLTP,
+                "symbol": symbol,
+                "position": int(position_ticket),
+                "sl": new_sl,
+                "tp": new_tp,
+            }
+            result = mt5.order_send(request)
+            if result is None:
+                raise BrokerError("MT5 order_send(SLTP) returned None")
+            if result.retcode != getattr(mt5, "TRADE_RETCODE_DONE", 10009):
+                raise BrokerError(f"MT5 modify_position failed: retcode={result.retcode}, comment={result.comment}")
+            updated = mt5.positions_get(ticket=int(position_ticket))
+            if not updated:
+                raise BrokerError(f"MT5 position {position_ticket} not found after modification")
+            up = updated[0]
+            return BrokerPosition(
+                ticket=up.ticket,
+                symbol=str(up.symbol),
+                type="buy" if up.type == mt5.ORDER_TYPE_BUY else "sell",
+                volume=float(up.volume),
+                price_open=float(up.price_open),
+                sl=float(up.sl) if up.sl else None,
+                tp=float(up.tp) if up.tp else None,
+                price_current=float(up.price_current),
+                profit=float(up.profit),
+                swap=float(up.swap),
+                comment=str(up.comment),
+                magic=int(up.magic) if up.magic else None,
+                time=datetime.fromtimestamp(int(up.time), tz=timezone.utc) if getattr(up, "time", None) else None,
+                updated_at=datetime.now(timezone.utc),
+            )
+
+        return await self._run(_modify)
+
+    async def cancel_order(self, order_ticket: int | str) -> bool:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+
+        def _cancel():
+            mt5 = self._mt5
+            result = mt5.order_send({
+                "action": mt5.TRADE_ACTION_REMOVE,
+                "order": int(order_ticket),
+            })
+            if result is None:
+                return False
+            return result.retcode == getattr(mt5, "TRADE_RETCODE_DONE", 10009)
+
+        return await self._run(_cancel)
+
+    async def get_candles(self, symbol: str, timeframe: str = "M15", count: int = 200) -> list[Candle]:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+
+        def _fetch():
+            mt5 = self._mt5
+            resolved = self._resolve_symbol_sync(symbol)
+            tf_const = self._timeframe_constant(mt5, timeframe)
+            rates = mt5.copy_rates_from_pos(resolved, tf_const, 0, int(count))
+            if rates is None or len(rates) == 0:
+                return []
+            candles: list[Candle] = []
+            for r in rates:
+                ts = datetime.fromtimestamp(int(r["time"]), tz=timezone.utc)
+                candles.append(Candle(
+                    timestamp=ts,
+                    open=float(r["open"]),
+                    high=float(r["high"]),
+                    low=float(r["low"]),
+                    close=float(r["close"]),
+                    volume=float(r["tick_volume"]) if "tick_volume" in r.dtype.names else None,
+                ))
+            return candles
+
+        return await self._run(_fetch)
+
+    async def get_history_deals(
+        self,
+        start_time: datetime,
+        end_time: datetime | None = None,
+        symbol: str | None = None,
+    ) -> list[BrokerDeal]:
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+
+        def _fetch():
+            mt5 = self._mt5
+            end = end_time or datetime.now(timezone.utc)
+            deals = mt5.history_deals_get(start_time, end)
+            if not deals:
+                return []
+            resolved_filter = self._resolve_symbol_sync(symbol) if symbol else None
+            out: list[BrokerDeal] = []
+            entry_in = getattr(mt5, "DEAL_ENTRY_IN", 0)
+            entry_out = getattr(mt5, "DEAL_ENTRY_OUT", 1)
+            for d in deals:
+                if resolved_filter and str(d.symbol) != resolved_filter:
+                    continue
+                entry_code = getattr(d, "entry", entry_out)
+                entry_str = "in" if entry_code == entry_in else ("out" if entry_code == entry_out else "inout")
+                out.append(BrokerDeal(
+                    ticket=d.ticket,
+                    order=getattr(d, "order", d.ticket),
+                    position_id=getattr(d, "position_id", d.ticket),
+                    symbol=str(d.symbol),
+                    type="buy" if getattr(d, "type", 0) == 0 else "sell",
+                    entry=entry_str,
+                    volume=float(d.volume),
+                    price=float(d.price),
+                    profit=float(d.profit),
+                    swap=float(getattr(d, "swap", 0.0) or 0.0),
+                    commission=float(getattr(d, "commission", 0.0) or 0.0),
+                    time=datetime.fromtimestamp(int(d.time), tz=timezone.utc) if getattr(d, "time", None) else None,
+                    comment=str(getattr(d, "comment", "")),
+                    reason=str(getattr(d, "reason", "")),
+                ))
+            return out
+
+        return await self._run(_fetch)
+
+
+# ---------------------------------------------------------------------------
+# Broker factory
+# ---------------------------------------------------------------------------
+
+
+def create_broker(
+    broker_type: BrokerType | str | None = None,
+    symbol: str | None = None,
+) -> Broker:
+    """Create a broker instance from settings or an explicit type."""
+    settings = get_settings()
+    bt = broker_type or settings.broker_type
+    if isinstance(bt, str):
+        bt = BrokerType(bt)
+    sym = symbol or settings.mt5_symbol
+
+    if bt == BrokerType.MOCK:
+        return MockBroker(symbol=sym)
+    if bt == BrokerType.MT5_LIVE and not settings.allow_live_trading:
+        raise BrokerError(
+            "MT5_LIVE is blocked by safety gate (ALLOW_LIVE_TRADING=false). "
+            "Use broker_type=mt5_demo for demo trading."
+        )
+    if bt in (BrokerType.MT5_DEMO, BrokerType.MT5_LIVE):
+        return MT5Broker(
+            symbol=sym,
+            login=settings.mt5_login,
+            password=settings.mt5_password,
+            server=settings.mt5_server,
+            path=settings.mt5_path,
+            mt5linux_host=settings.mt5linux_host,
+            mt5linux_port=settings.mt5linux_port,
+            demo_only=(bt == BrokerType.MT5_DEMO),
+            deviation_points=int(settings.max_slippage_points),
+        )
+    raise ValueError(f"Unsupported broker type: {bt}")

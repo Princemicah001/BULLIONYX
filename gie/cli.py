@@ -17,6 +17,12 @@ from .rag import answer
 from .evaluation import evaluate_retrieval
 from .local_ingest import ingest_local_folder
 from .utils import setup_logging, json_dump
+from .trading import (
+    create_broker, DecisionEngine, ExecutionEngine, TradeJournal,
+    BacktestEngine, RiskEngine, StrategyEngine, BrokerType,
+    AutonomousTrader,
+)
+from .trading.types import SetupType, TradeStatus, TradeDirection
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE_CONFIG = PROJECT_ROOT / "sources" / "sources.yaml"
@@ -160,6 +166,83 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("serve", help="Start the FastAPI RAG API")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
+
+    # -------- BULLIONYX trading commands (Stages 3-8) --------
+    p = sub.add_parser("trade-evaluate", help="Evaluate current market and produce trade proposal(s)")
+    p.add_argument("--symbol", default=None, help="Trading symbol (defaults to MT5_SYMBOL)")
+    p.add_argument("--timeframe", default=None, help="Entry timeframe override")
+    p.add_argument("--mode", default="setup", choices=["setup", "scalp", "both"], help="Strategy mode")
+    p.add_argument("--auto-approve", action="store_true", help="Auto-approve valid proposals")
+
+    p = sub.add_parser("trade-approve", help="Approve a pending trade proposal")
+    p.add_argument("proposal_id", help="Proposal ID to approve")
+    p.add_argument("--by", default="human", help="Who is approving")
+
+    p = sub.add_parser("trade-reject", help="Reject a pending trade proposal")
+    p.add_argument("proposal_id", help="Proposal ID to reject")
+    p.add_argument("--reason", default="Rejected by human", help="Rejection reason")
+    p.add_argument("--by", default="human", help="Who is rejecting")
+
+    p = sub.add_parser("trade-list", help="List pending trade proposals awaiting approval")
+
+    p = sub.add_parser("trade-execute", help="Execute an approved proposal through the broker")
+    p.add_argument("proposal_id", help="Proposal ID to execute")
+
+    p = sub.add_parser("trade-run", help="Run autonomous trading loop (multi-pair setups + scalping)")
+    p.add_argument("--symbol", default=None, help="Single trading symbol override")
+    p.add_argument("--symbols", default=None, help="Comma-separated pairs to scan & trade (e.g. XAUUSD,EURUSD,GBPUSD,USDJPY)")
+    p.add_argument("--mode", default="both", choices=["setup", "scalp", "both"], help="Trading mode")
+    p.add_argument("--interval", type=float, default=10.0, help="Seconds between cycles")
+    p.add_argument("--max-cycles", type=int, default=None, help="Optional max cycles before exit")
+    p.add_argument("--dry-run", action="store_true", help="Evaluate and log without placing orders")
+
+    p = sub.add_parser("trade-kill-switch", help="Activate or clear the persisted emergency kill switch")
+    p.add_argument("--on", action="store_true", help="Activate kill switch")
+    p.add_argument("--off", action="store_true", help="Clear kill switch")
+
+    p = sub.add_parser("trade-monitor", help="Monitor open positions and update journal")
+
+    p = sub.add_parser("trade-close", help="Close an open position by trade ID")
+    p.add_argument("trade_id", help="Trade journal ID")
+    p.add_argument("--reason", default="manual_close", help="Close reason")
+
+    p = sub.add_parser("trade-journal", help="Show trade journal entries")
+    p.add_argument("--limit", type=int, default=50, help="Maximum entries to show")
+    p.add_argument("--status", help="Filter by status (open, closed, rejected_risk, ...)")
+
+    p = sub.add_parser("trade-performance", help="Show performance metrics")
+    p.add_argument("--start", help="Period start date (YYYY-MM-DD)")
+    p.add_argument("--end", help="Period end date (YYYY-MM-DD)")
+    p.add_argument("--save", action="store_true", help="Save snapshot to database")
+
+    p = sub.add_parser("trade-backtest", help="Run backtest / OOS / walk-forward on historical data")
+    p.add_argument("--symbol", default=None, help="Symbol (defaults to MT5_SYMBOL)")
+    p.add_argument("--timeframe", default="M15", help="Timeframe")
+    p.add_argument("--mode", default="setup", choices=["setup", "scalp"], help="Strategy mode")
+    p.add_argument("--start", help="Start date (YYYY-MM-DD)")
+    p.add_argument("--end", help="End date (YYYY-MM-DD)")
+    p.add_argument("--equity", type=float, default=10000.0, help="Initial equity")
+    p.add_argument("--oos-split", type=float, default=None, help="In-sample fraction for OOS test (e.g. 0.7)")
+    p.add_argument("--walk-forward", action="store_true", help="Run rolling walk-forward evaluation")
+    p.add_argument("--save", action="store_true", help="Save snapshot to database")
+
+    p = sub.add_parser("trade-broker-connect", help="Connect to the broker")
+    p.add_argument("--broker-type", default=None, choices=[b.value for b in BrokerType], help="Broker type")
+    p = sub.add_parser("trade-broker-account", help="Show broker account info")
+
+    p = sub.add_parser("trade-broker-price", help="Show live broker price")
+    p.add_argument("--symbol", default=None, help="Symbol")
+
+    p = sub.add_parser("trade-broker-positions", help="Show open positions")
+    p.add_argument("--symbol", default=None, help="Filter by symbol")
+
+    p = sub.add_parser("trade-auto-mode", help="Enable/disable autonomous trading mode")
+    p.add_argument("--enable", action="store_true", help="Enable autonomous mode")
+    p.add_argument("--disable", action="store_true", help="Disable autonomous mode")
+
+    p = sub.add_parser("trade-dashboard", help="Start the BULLIONYX trading dashboard web server")
+    p.add_argument("--host", default="127.0.0.1", help="Host to bind")
+    p.add_argument("--port", type=int, default=8001, help="Port to bind")
     return parser
 
 
@@ -417,6 +500,336 @@ def main() -> None:
         import uvicorn
         uvicorn.run("gie.api:app", host=args.host, port=args.port, reload=False)
 
+    # -------- BULLIONYX trading command handlers --------
+    elif args.command == "trade-evaluate":
+        sym = args.symbol or settings.mt5_symbol
+        journal = TradeJournal()
+        async def _eval():
+            broker = create_broker(settings.broker_type, symbol=sym)
+            engine = DecisionEngine(broker=broker, journal=journal)
+            if args.mode == "both":
+                props = await engine.evaluate_all(mode="both", symbol=sym, persist=True)
+            else:
+                st = SetupType.SCALP if args.mode == "scalp" else SetupType.SETUP
+                props = [await engine.evaluate_market(setup_type=st, timeframe=args.timeframe, symbol=sym, persist=True)]
+            if args.auto_approve:
+                exec_engine = ExecutionEngine(broker=broker, journal=journal)
+                for p in props:
+                    if p.status == TradeStatus.PENDING_APPROVAL:
+                        exec_engine.approve_proposal(p.proposal_id, approved_by="cli_auto")
+            return props
+        proposals = asyncio.run(_eval())
+        def _fmt(p):
+            return {
+                "proposal_id": p.proposal_id,
+                "symbol": p.symbol,
+                "setup_type": p.setup_type.value,
+                "timeframe": p.timeframe,
+                "direction": p.direction.value,
+                "entry_price": p.entry_price,
+                "stop_loss": p.stop_loss,
+                "take_profit": p.take_profit,
+                "position_size_lots": p.position_size_lots,
+                "risk_amount_usd": p.risk_amount_usd,
+                "risk_reward_ratio": p.risk_reward_ratio,
+                "confidence": p.confidence,
+                "status": p.status.value,
+                "invalidation": p.invalidation,
+                "rejection_reason": p.rejection_reason,
+                "reasoning": p.reasoning,
+            }
+        print(json.dumps([_fmt(p) for p in proposals] if len(proposals) > 1 else _fmt(proposals[0]), indent=2, default=str))
 
-if __name__ == "__main__":
-    main()
+    elif args.command == "trade-approve":
+        journal = TradeJournal()
+        exec_engine = ExecutionEngine(journal=journal)
+        proposal = exec_engine.approve_proposal(args.proposal_id, approved_by=args.by)
+        if proposal:
+            print(json.dumps({"proposal_id": proposal.proposal_id, "status": proposal.status.value, "approved_by": proposal.approved_by}, indent=2))
+        else:
+            print(f"Proposal {args.proposal_id} not found")
+
+    elif args.command == "trade-reject":
+        journal = TradeJournal()
+        exec_engine = ExecutionEngine(journal=journal)
+        proposal = exec_engine.reject_proposal(args.proposal_id, reason=args.reason, rejected_by=args.by)
+        if proposal:
+            print(json.dumps({"proposal_id": proposal.proposal_id, "status": proposal.status.value, "rejection_reason": proposal.rejection_reason}, indent=2))
+        else:
+            print(f"Proposal {args.proposal_id} not found")
+
+    elif args.command == "trade-list":
+        journal = TradeJournal()
+        exec_engine = ExecutionEngine(journal=journal)
+        pending = exec_engine.list_pending()
+        print(json.dumps([{
+            "proposal_id": p.proposal_id,
+            "symbol": p.symbol,
+            "setup_type": p.setup_type.value,
+            "timeframe": p.timeframe,
+            "direction": p.direction.value,
+            "entry_price": p.entry_price,
+            "stop_loss": p.stop_loss,
+            "take_profit": p.take_profit,
+            "position_size_lots": p.position_size_lots,
+            "risk_reward_ratio": p.risk_reward_ratio,
+            "confidence": p.confidence,
+            "status": p.status.value,
+            "reasoning": p.reasoning,
+        } for p in pending], indent=2, default=str))
+
+    elif args.command == "trade-execute":
+        journal = TradeJournal()
+        broker = create_broker(settings.broker_type)
+        exec_engine = ExecutionEngine(broker=broker, journal=journal)
+        proposal = exec_engine.get_proposal(args.proposal_id)
+        if proposal is None:
+            raise SystemExit(f"Proposal {args.proposal_id} not found")
+        if proposal.status != TradeStatus.APPROVED:
+            raise SystemExit(f"Proposal {args.proposal_id} is not approved (status={proposal.status.value})")
+        record = asyncio.run(exec_engine.execute_proposal(proposal=proposal))
+        print(json.dumps({
+            "trade_id": record.trade_id,
+            "proposal_id": record.proposal_id,
+            "symbol": record.symbol,
+            "direction": record.direction.value,
+            "status": record.status.value,
+            "entry_price": record.entry_price,
+            "stop_loss": record.stop_loss,
+            "take_profit": record.take_profit,
+            "position_size_lots": record.position_size_lots,
+            "broker_order_id": record.broker_order_id,
+            "rejection_reason": record.rejection_reason,
+        }, indent=2, default=str))
+
+    elif args.command == "trade-run":
+        journal = TradeJournal()
+        symbols_list = (
+            [s.strip() for s in args.symbols.split(",") if s.strip()]
+            if getattr(args, "symbols", None)
+            else ([args.symbol] if args.symbol else list(settings.mt5_symbols))
+        )
+        sym = symbols_list[0] if symbols_list else settings.mt5_symbol
+        broker = create_broker(settings.broker_type, symbol=sym)
+        runner = AutonomousTrader(
+            broker=broker,
+            journal=journal,
+            mode=args.mode,
+            symbols=symbols_list,
+            poll_seconds=args.interval,
+            auto_execute=not args.dry_run,
+        )
+        try:
+            results = asyncio.run(runner.run_forever(max_cycles=args.max_cycles))
+        except KeyboardInterrupt:
+            runner.stop()
+            results = []
+        print(json.dumps({"runner": runner.status.to_dict(), "cycles": results[-5:]}, indent=2, default=str))
+
+    elif args.command == "trade-kill-switch":
+        journal = TradeJournal()
+        if args.on:
+            journal.set_state("emergency_shutdown", True)
+        elif args.off:
+            journal.set_state("emergency_shutdown", False)
+        print(json.dumps({"emergency_shutdown": bool(journal.get_state("emergency_shutdown", False))}, indent=2))
+
+    elif args.command == "trade-monitor":
+        journal = TradeJournal()
+        broker = create_broker(settings.broker_type)
+        exec_engine = ExecutionEngine(broker=broker, journal=journal)
+        records = asyncio.run(exec_engine.monitor_positions())
+        print(json.dumps([{
+            "trade_id": r.trade_id,
+            "symbol": r.symbol,
+            "status": r.status.value,
+            "pnl_usd": r.pnl_usd,
+            "close_price": r.close_price,
+            "exit_reason": r.exit_reason,
+        } for r in records], indent=2, default=str))
+
+    elif args.command == "trade-close":
+        journal = TradeJournal()
+        broker = create_broker(settings.broker_type)
+        exec_engine = ExecutionEngine(broker=broker, journal=journal)
+        record = asyncio.run(exec_engine.close_position(args.trade_id, reason=args.reason))
+        if record:
+            print(json.dumps({
+                "trade_id": record.trade_id,
+                "status": record.status.value,
+                "close_price": record.close_price,
+                "pnl_usd": record.pnl_usd,
+                "exit_reason": record.exit_reason,
+            }, indent=2, default=str))
+        else:
+            print(f"Trade {args.trade_id} not found or not open")
+
+    elif args.command == "trade-journal":
+        journal = TradeJournal()
+        records = asyncio.run(journal.get_all(limit=args.limit))
+        if args.status:
+            records = [r for r in records if r.status.value == args.status]
+        print(json.dumps([{
+            "trade_id": r.trade_id,
+            "proposal_id": r.proposal_id,
+            "symbol": r.symbol,
+            "setup_type": (r.metadata or {}).get("setup_type", "setup"),
+            "direction": r.direction.value,
+            "status": r.status.value,
+            "entry_price": r.entry_price,
+            "close_price": r.close_price,
+            "pnl_usd": r.pnl_usd,
+            "position_size_lots": r.position_size_lots,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "closed_at": r.closed_at.isoformat() if r.closed_at else None,
+            "exit_reason": r.exit_reason,
+            "rejection_reason": r.rejection_reason,
+        } for r in records], indent=2, default=str))
+
+    elif args.command == "trade-performance":
+        journal = TradeJournal()
+        start = datetime.fromisoformat(args.start) if args.start else None
+        end = datetime.fromisoformat(args.end) if args.end else None
+        metrics = asyncio.run(journal.compute_metrics(period_start=start, period_end=end))
+        if args.save:
+            journal.save_snapshot(metrics)
+        print(json.dumps(metrics.to_dict(), indent=2))
+
+    elif args.command == "trade-backtest":
+        sym = args.symbol or settings.mt5_symbol
+        bt = BacktestEngine(
+            symbol=sym,
+            timeframe=args.timeframe,
+            setup_type=args.mode,
+            initial_equity=args.equity,
+            commission_per_lot=settings.backtest_commission_per_lot,
+            slippage_points=settings.backtest_slippage_points,
+            spread_points=settings.backtest_spread_points,
+        )
+        candles = None
+        async def _get_bars():
+            broker = create_broker(settings.broker_type, symbol=sym)
+            try:
+                await broker.connect()
+                return await broker.get_candles(sym, args.timeframe, count=500)
+            except Exception:
+                return []
+            finally:
+                await broker.disconnect()
+        bars = asyncio.run(_get_bars())
+        if len(bars) >= 130:
+            candles = bars
+        if args.walk_forward:
+            print(json.dumps(bt.run_walk_forward(candles=candles), indent=2, default=str))
+        elif args.oos_split is not None:
+            res = bt.run_out_of_sample(candles=candles, train_ratio=args.oos_split)
+            print(json.dumps({
+                "in_sample": res["in_sample"].to_dict(),
+                "out_of_sample": res["out_of_sample"].to_dict(),
+            }, indent=2))
+        else:
+            metrics = bt.run(start_date=args.start, end_date=args.end, candles=candles)
+            if args.save:
+                TradeJournal().save_snapshot(metrics)
+            print(json.dumps(metrics.to_dict(), indent=2))
+
+    elif args.command == "trade-broker-connect":
+        async def _conn():
+            bt = BrokerType(args.broker_type or settings.broker_type)
+            broker = create_broker(bt)
+            await broker.connect()
+            ok = await broker.is_connected()
+            await broker.disconnect()
+            return {"broker_type": bt.value, "connected": ok}
+        print(json.dumps(asyncio.run(_conn()), indent=2))
+
+    elif args.command == "trade-broker-account":
+        async def _acct():
+            broker = create_broker(settings.broker_type)
+            await broker.connect()
+            try:
+                acc = await broker.get_account()
+                return {
+                    "login": acc.login,
+                    "balance": acc.balance,
+                    "equity": acc.equity,
+                    "margin": acc.margin,
+                    "free_margin": acc.free_margin,
+                    "margin_level": acc.margin_level,
+                    "currency": acc.currency,
+                    "leverage": acc.leverage,
+                    "server": acc.server,
+                    "trade_allowed": acc.trade_allowed,
+                }
+            finally:
+                await broker.disconnect()
+        print(json.dumps(asyncio.run(_acct()), indent=2))
+
+    elif args.command == "trade-broker-price":
+        sym = args.symbol or settings.mt5_symbol
+        async def _px():
+            broker = create_broker(settings.broker_type, symbol=sym)
+            await broker.connect()
+            try:
+                px = await broker.get_price(sym)
+                spec = await broker.get_instrument_spec(sym)
+                return {
+                    "symbol": px.symbol,
+                    "bid": px.bid,
+                    "ask": px.ask,
+                    "spread_price": px.spread_price,
+                    "spread_points": px.spread_points,
+                    "mid": px.mid,
+                    "timestamp": px.timestamp.isoformat(),
+                    "spec": {
+                        "digits": spec.digits,
+                        "point": spec.point,
+                        "min_lot": spec.min_lot,
+                        "max_lot": spec.max_lot,
+                        "lot_step": spec.lot_step,
+                        "contract_size": spec.contract_size,
+                    },
+                }
+            finally:
+                await broker.disconnect()
+        print(json.dumps(asyncio.run(_px()), indent=2))
+
+    elif args.command == "trade-broker-positions":
+        async def _pos():
+            broker = create_broker(settings.broker_type)
+            await broker.connect()
+            try:
+                positions = await broker.get_positions(symbol=args.symbol)
+                return [{
+                    "ticket": p.ticket,
+                    "symbol": p.symbol,
+                    "type": p.type,
+                    "volume": p.volume,
+                    "price_open": p.price_open,
+                    "price_current": p.price_current,
+                    "profit": p.profit,
+                    "sl": p.sl,
+                    "tp": p.tp,
+                } for p in positions]
+            finally:
+                await broker.disconnect()
+        print(json.dumps(asyncio.run(_pos()), indent=2, default=str))
+
+    elif args.command == "trade-auto-mode":
+        journal = TradeJournal()
+        exec_engine = ExecutionEngine(journal=journal)
+        if args.enable:
+            exec_engine.enable_auto_mode()
+            print("Autonomous mode ENABLED")
+        elif args.disable:
+            exec_engine.disable_auto_mode()
+            print("Autonomous mode DISABLED")
+        else:
+            print(f"Autonomous mode: {'ENABLED' if exec_engine.is_auto_mode() else 'DISABLED'}")
+
+    elif args.command == "trade-dashboard":
+        import uvicorn
+        from .trading.dashboard import dashboard_app
+        print(f"Starting BULLIONYX dashboard at http://{args.host}:{args.port}/")
+        uvicorn.run(dashboard_app, host=args.host, port=args.port, reload=False)
+

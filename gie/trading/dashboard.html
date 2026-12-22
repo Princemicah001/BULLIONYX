@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BULLIONYX — XAUUSD Autonomous Trading Terminal</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: #090c12; color: #e8eaf2; }
+  .container { max-width: 1480px; margin: 0 auto; padding: 20px; }
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid #222938; flex-wrap: wrap; gap: 12px; }
+  h1 { font-size: 1.4rem; font-weight: 800; background: linear-gradient(90deg, #fbbf24, #f59e0b, #7ee8fa); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  .header-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+  .dot.off { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
+  .grid-main { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; margin-bottom: 16px; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px; }
+  @media (max-width: 1000px) { .grid-4, .grid-main, .grid-2 { grid-template-columns: 1fr; } }
+  .card { background: #111622; border: 1px solid #222938; border-radius: 12px; padding: 16px; }
+  .card h3 { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+  .value { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .sub { font-size: 0.8rem; color: #94a3b8; margin-top: 4px; }
+  .pos { color: #22c55e; } .neg { color: #ef4444; } .warn { color: #fbbf24; }
+  .price-big { font-size: 2.2rem; font-weight: 800; font-family: 'SF Mono', Menlo, monospace; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 700; background: #1e293b; border: 1px solid #334155; }
+  .badge.buy, .badge.open, .badge.filled { background: rgba(34,197,94,0.16); color: #4ade80; border-color: rgba(34,197,94,0.4); }
+  .badge.sell, .badge.rejected_risk, .badge.rejected_human, .badge.failed { background: rgba(239,68,68,0.16); color: #fca5a5; border-color: rgba(239,68,68,0.4); }
+  .badge.pending_approval { background: rgba(245,158,11,0.16); color: #fbbf24; border-color: rgba(245,158,11,0.4); }
+  .badge.closed { background: rgba(96,165,250,0.16); color: #93c5fd; border-color: rgba(96,165,250,0.4); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
+  button { padding: 8px 14px; border: none; border-radius: 8px; font-weight: 600; font-size: 0.82rem; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary { background: #2563eb; color: #fff; }
+  .btn-success { background: #16a34a; color: #fff; }
+  .btn-danger { background: #dc2626; color: #fff; }
+  .btn-amber { background: #d97706; color: #fff; }
+  .btn-outline { background: transparent; border: 1px solid #3b465e; color: #e2e8f0; }
+  select, input { background: #0c111b; border: 1px solid #334155; border-radius: 8px; color: #e2e8f0; padding: 7px 10px; font-size: 0.82rem; }
+  canvas { width: 100%; height: 280px; display: block; background: #0a0f18; border-radius: 8px; border: 1px solid #1e293b; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+  th { text-align: left; color: #94a3b8; padding: 8px; border-bottom: 1px solid #222938; font-weight: 600; }
+  td { padding: 8px; border-bottom: 1px solid #182030; font-variant-numeric: tabular-nums; }
+  .toast { position: fixed; bottom: 20px; right: 20px; background: #111622; border: 1px solid #334155; border-left: 4px solid #2563eb; padding: 10px 14px; border-radius: 8px; display: none; z-index: 100; font-size: 0.84rem; max-width: 420px; }
+  .toast.error { border-left-color: #ef4444; } .toast.success { border-left-color: #22c55e; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div>
+      <h1>BULLIONYX — Autonomous XAUUSD Engine</h1>
+      <div class="sub" id="envInfo">Setups + Scalping • Deterministic Risk Controls • Demo Environment</div>
+    </div>
+    <div class="header-right">
+      <div class="status"><div class="dot off" id="connDot"></div><span id="connText">Connecting...</span></div>
+      <div class="status"><span class="badge" id="runnerBadge">RUNNER STOPPED</span></div>
+      <button class="btn-danger" id="killBtn" onclick="toggleKillSwitch()">Kill Switch: OFF</button>
+    </div>
+  </header>
+
+  <div class="grid-4">
+    <div class="card"><h3>Balance</h3><div class="value" id="balance">—</div><div class="sub" id="acctMeta">USD</div></div>
+    <div class="card"><h3>Equity</h3><div class="value" id="equity">—</div><div class="sub" id="equityDelta">—</div></div>
+    <div class="card"><h3>Free Margin</h3><div class="value" id="freeMargin">—</div><div class="sub" id="marginLvl">—</div></div>
+    <div class="card"><h3>Daily Loss / Peak</h3><div class="value" id="dailyLoss">—</div><div class="sub" id="peakEq">—</div></div>
+  </div>
+
+  <div class="grid-main">
+    <div class="card">
+      <h3>
+        <span id="chartTitle">XAUUSD Live Chart</span>
+        <span style="display:flex;gap:6px;align-items:center;">
+          <select id="tfSelect" onchange="loadCandles()">
+            <option value="M1">M1 (Scalp)</option>
+            <option value="M5">M5 (Scalp)</option>
+            <option value="M15" selected>M15 (Setup)</option>
+            <option value="H1">H1 (Trend)</option>
+          </select>
+          <span class="badge" id="spreadBadge">Spread: —</span>
+        </span>
+      </h3>
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;">
+        <div class="price-big" id="priceDisplay">—</div>
+        <div class="sub" id="bidAsk">Bid — / Ask —</div>
+      </div>
+      <canvas id="candleChart" width="900" height="280"></canvas>
+    </div>
+
+    <div class="card">
+      <h3>Autonomous Control (Setups + Scalp)</h3>
+      <div class="sub">Runs continuous analysis, risk checks, BE/trailing stops, and demo execution.</div>
+      <div class="actions" style="margin-top:12px;">
+        <select id="modeSelect">
+          <option value="both" selected>Both (Setup + Scalp)</option>
+          <option value="setup">Setups Only (M15/H1)</option>
+          <option value="scalp">Scalping Only (M5/M15)</option>
+        </select>
+        <input type="number" id="pollSec" value="10" min="2" style="width:70px;" title="Poll seconds">
+      </div>
+      <div class="actions">
+        <button class="btn-success" onclick="startRunner()">Start Autonomous</button>
+        <button class="btn-outline" onclick="stopRunner()">Stop</button>
+      </div>
+      <div class="sub" id="runnerStats" style="margin-top:10px;">Cycles: 0 | Executed: 0 | Rejected: 0</div>
+      <hr style="border:none;border-top:1px solid #222938;margin:14px 0;">
+      <h3>Manual Evaluation</h3>
+      <div class="actions">
+        <button class="btn-primary" onclick="evaluateMode('setup')">Scan Setup</button>
+        <button class="btn-amber" onclick="evaluateMode('scalp')">Scan Scalp</button>
+        <button class="btn-outline" onclick="refreshAll()">Refresh</button>
+      </div>
+      <div class="sub" id="lastEvalBox" style="margin-top:10px;line-height:1.4;">No recent scan.</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:16px;">
+    <h3>Trade Proposals (Persistent Queue)</h3>
+    <table>
+      <thead><tr><th>ID</th><th>Mode/TF</th><th>Dir</th><th>Entry</th><th>SL</th><th>TP</th><th>Lots</th><th>R:R</th><th>Conf</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody id="proposalsBody"><tr><td colspan="11" style="text-align:center;color:#64748b;">No proposals yet</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card" style="margin-bottom:16px;">
+    <h3>Open Positions</h3>
+    <table>
+      <thead><tr><th>Ticket</th><th>Symbol</th><th>Type</th><th>Lots</th><th>Open</th><th>Current</th><th>SL / TP</th><th>Profit</th></tr></thead>
+      <tbody id="positionsBody"><tr><td colspan="8" style="text-align:center;color:#64748b;">No open positions</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <h3>Performance Analytics</h3>
+      <div class="value" id="perfPnl">—</div>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px;">
+        <div><div class="sub">Win Rate</div><div id="perfWin" style="font-weight:700;">—</div></div>
+        <div><div class="sub">Profit Factor</div><div id="perfPF" style="font-weight:700;">—</div></div>
+        <div><div class="sub">Max DD %</div><div id="perfDD" style="font-weight:700;">—</div></div>
+        <div><div class="sub">Sharpe</div><div id="perfSharpe" style="font-weight:700;">—</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Backtest / Walk-Forward</h3>
+      <div class="actions">
+        <select id="btMode"><option value="setup">Setup</option><option value="scalp">Scalp</option></select>
+        <select id="btTf"><option value="M5">M5</option><option value="M15" selected>M15</option><option value="H1">H1</option></select>
+        <input type="number" id="btEquity" value="10000" style="width:95px;">
+        <button class="btn-primary" onclick="runBacktest(false)">Run</button>
+        <button class="btn-outline" onclick="runBacktest(true)">Walk-Forward</button>
+      </div>
+      <div class="sub" id="btResult" style="margin-top:12px;line-height:1.5;">—</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Trade Journal</h3>
+    <table>
+      <thead><tr><th>Time</th><th>Mode</th><th>Symbol</th><th>Dir</th><th>Lots</th><th>Entry</th><th>Close</th><th>P&amp;L</th><th>Status</th><th>Reason</th></tr></thead>
+      <tbody id="journalBody"><tr><td colspan="10" style="text-align:center;color:#64748b;">No trades yet</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// Works both standalone (/) and mounted (/dashboard/)
+const BASE = window.location.pathname.replace(/\/+$/, '');
+const API = `${BASE}/api/v1`;
+let killActive = false;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function toast(msg, type='') {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast ' + type;
+  el.style.display = 'block';
+  setTimeout(() => el.style.display = 'none', 4000);
+}
+async function api(path, opts={}) {
+  const res = await fetch(API + path, { headers: opts.body ? {'Content-Type':'application/json'} : {}, ...opts });
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || `HTTP ${res.status}`);
+  return text ? JSON.parse(text) : {};
+}
+function setConnected(ok) {
+  document.getElementById('connDot').className = 'dot ' + (ok ? '' : 'off');
+  document.getElementById('connText').textContent = ok ? 'Connected' : 'Disconnected';
+}
+function drawChart(candles) {
+  const canvas = document.getElementById('candleChart');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!candles || candles.length < 2) return;
+  const padL = 12, padR = 64, padT = 14, padB = 22;
+  const highs = candles.map(c => c.h), lows = candles.map(c => c.l);
+  const maxP = Math.max(...highs), minP = Math.min(...lows);
+  const range = Math.max(0.01, maxP - minP);
+  const y = p => padT + ((maxP - p) / range) * (H - padT - padB);
+  const step = (W - padL - padR) / candles.length;
+  // Grid
+  ctx.strokeStyle = '#1b2333'; ctx.lineWidth = 1; ctx.fillStyle = '#64748b'; ctx.font = '11px monospace';
+  for (let i = 0; i <= 4; i++) {
+    const p = minP + (range * i) / 4;
+    const yy = y(p);
+    ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
+    ctx.fillText(p.toFixed(2), W - padR + 6, yy + 4);
+  }
+  // Candles
+  candles.forEach((c, idx) => {
+    const x = padL + idx * step + step * 0.5;
+    const bull = c.c >= c.o;
+    ctx.strokeStyle = bull ? '#22c55e' : '#ef4444';
+    ctx.fillStyle = bull ? '#22c55e' : '#ef4444';
+    ctx.beginPath(); ctx.moveTo(x, y(c.h)); ctx.lineTo(x, y(c.l)); ctx.stroke();
+    const bw = Math.max(2, step * 0.65);
+    const top = Math.min(y(c.o), y(c.c));
+    const h = Math.max(1.5, Math.abs(y(c.c) - y(c.o)));
+    ctx.fillRect(x - bw / 2, top, bw, h);
+  });
+}
+async function loadCandles() {
+  const tf = document.getElementById('tfSelect').value;
+  try {
+    const data = await api(`/candles?timeframe=${encodeURIComponent(tf)}&count=100`);
+    document.getElementById('chartTitle').textContent = `${data.symbol} — ${data.timeframe} Live Chart`;
+    drawChart(data.candles);
+  } catch (e) { console.debug(e); }
+}
+function renderRunner(r) {
+  const b = document.getElementById('runnerBadge');
+  b.textContent = r.running ? `AUTO ${r.mode.toUpperCase()} ON` : 'RUNNER STOPPED';
+  b.className = 'badge ' + (r.running ? 'open' : '');
+  document.getElementById('runnerStats').textContent = `Cycles: ${r.cycles_completed} | Executed: ${r.trades_executed} | Rejected: ${r.trades_rejected}` + (r.last_error ? ` | Note: ${r.last_error}` : '');
+}
+async function refreshAll() {
+  try {
+    const [h, acc, px, pos, props, journal, perf, run] = await Promise.all([
+      fetch(`${BASE}/health`).then(r => r.json()),
+      api('/account'), api('/price'), api('/positions'),
+      api('/proposals?limit=20'), api('/journal?limit=30'),
+      api('/performance'), api('/runner/status'),
+    ]);
+    killActive = !!h.emergency_shutdown;
+    document.getElementById('killBtn').textContent = `Kill Switch: ${killActive ? 'ACTIVE' : 'OFF'}`;
+    document.getElementById('envInfo').textContent = `${h.broker_type} • ${h.symbol} • Journal: ${h.journal_backend}`;
+    document.getElementById('balance').textContent = acc.balance.toFixed(2);
+    document.getElementById('acctMeta').textContent = `${acc.currency} • ${acc.server || '—'} • 1:${acc.leverage || '?'}`;
+    document.getElementById('equity').textContent = acc.equity.toFixed(2);
+    const d = acc.equity - acc.balance;
+    document.getElementById('equityDelta').textContent = `${d >= 0 ? '+' : ''}${d.toFixed(2)} USD floating`;
+    document.getElementById('freeMargin').textContent = acc.free_margin.toFixed(2);
+    document.getElementById('marginLvl').textContent = `Level: ${acc.margin_level ? acc.margin_level.toFixed(1) + '%' : '—'}`;
+    document.getElementById('dailyLoss').textContent = `$${(acc.daily_loss_usd || 0).toFixed(2)}`;
+    document.getElementById('peakEq').textContent = `Peak: $${(acc.peak_equity || acc.equity).toFixed(2)}`;
+    document.getElementById('priceDisplay').textContent = px.mid.toFixed(2);
+    document.getElementById('bidAsk').textContent = `Bid ${px.bid.toFixed(2)} / Ask ${px.ask.toFixed(2)}`;
+    document.getElementById('spreadBadge').textContent = `Spread: ${px.spread_points.toFixed(1)} pts ($${px.spread_price.toFixed(2)})`;
+    renderRunner(run);
+
+    document.getElementById('proposalsBody').innerHTML = props.length === 0
+      ? '<tr><td colspan="11" style="text-align:center;color:#64748b;">No proposals yet</td></tr>'
+      : props.map(p => `<tr>
+          <td>${esc(p.proposal_id.slice(-8))}</td>
+          <td>${esc(p.setup_type)}/${esc(p.timeframe)}</td>
+          <td><span class="badge ${esc(p.direction)}">${esc(p.direction.toUpperCase())}</span></td>
+          <td>${p.entry_price ?? '—'}</td><td>${p.stop_loss ?? '—'}</td><td>${p.take_profit ?? '—'}</td>
+          <td>${p.position_size_lots}</td><td>${p.risk_reward_ratio}</td><td>${(p.confidence*100).toFixed(0)}%</td>
+          <td><span class="badge ${esc(p.status)}">${esc(p.status)}</span></td>
+          <td>${p.status === 'pending_approval' ? `<button class="btn-success" onclick="approveProp('${esc(p.proposal_id)}')">Approve</button> <button class="btn-danger" onclick="rejectProp('${esc(p.proposal_id)}')">Reject</button>` : (p.status === 'approved' ? `<button class="btn-primary" onclick="executeProp('${esc(p.proposal_id)}')">Execute</button>` : '—')}</td>
+        </tr>`).join('');
+
+    document.getElementById('positionsBody').innerHTML = pos.length === 0
+      ? '<tr><td colspan="8" style="text-align:center;color:#64748b;">No open positions</td></tr>'
+      : pos.map(p => `<tr>
+          <td>#${esc(p.ticket)}</td><td>${esc(p.symbol)}</td>
+          <td><span class="badge ${esc(p.type)}">${esc(p.type.toUpperCase())}</span></td>
+          <td>${p.volume}</td><td>${p.price_open.toFixed(2)}</td><td>${p.price_current.toFixed(2)}</td>
+          <td>${p.sl ? p.sl.toFixed(2) : '—'} / ${p.tp ? p.tp.toFixed(2) : '—'}</td>
+          <td class="${p.profit >= 0 ? 'pos' : 'neg'}">${p.profit >= 0 ? '+' : ''}${p.profit.toFixed(2)}</td>
+        </tr>`).join('');
+
+    document.getElementById('perfPnl').textContent = `${perf.total_pnl_usd >= 0 ? '+' : ''}$${perf.total_pnl_usd.toFixed(2)}`;
+    document.getElementById('perfWin').textContent = `${(perf.win_rate * 100).toFixed(1)}%`;
+    document.getElementById('perfPF').textContent = perf.profit_factor == null ? '∞' : Number(perf.profit_factor).toFixed(2);
+    document.getElementById('perfDD').textContent = `${perf.max_drawdown_pct.toFixed(2)}%`;
+    document.getElementById('perfSharpe').textContent = perf.sharpe_ratio == null ? '—' : Number(perf.sharpe_ratio).toFixed(2);
+
+    document.getElementById('journalBody').innerHTML = journal.length === 0
+      ? '<tr><td colspan="10" style="text-align:center;color:#64748b;">No trades yet</td></tr>'
+      : journal.map(r => `<tr>
+          <td>${r.created_at ? new Date(r.created_at).toLocaleTimeString() : '—'}</td>
+          <td>${esc(r.setup_type || 'setup')}</td><td>${esc(r.symbol)}</td>
+          <td><span class="badge ${esc(r.direction)}">${esc(r.direction)}</span></td>
+          <td>${r.position_size_lots}</td><td>${r.entry_price ?? '—'}</td><td>${r.close_price ?? '—'}</td>
+          <td class="${(r.pnl_usd ?? 0) >= 0 ? 'pos' : 'neg'}">${r.pnl_usd == null ? '—' : (r.pnl_usd >= 0 ? '+' : '') + r.pnl_usd.toFixed(2)}</td>
+          <td><span class="badge ${esc(r.status)}">${esc(r.status)}</span></td>
+          <td class="sub">${esc((r.exit_reason || r.rejection_reason || '').slice(0, 48))}</td>
+        </tr>`).join('');
+    setConnected(true);
+  } catch (e) { setConnected(false); }
+}
+async function evaluateMode(mode) {
+  try {
+    const p = await api(`/evaluate?setup_type=${encodeURIComponent(mode)}`);
+    document.getElementById('lastEvalBox').textContent = `${mode.toUpperCase()} (${p.timeframe}): ${p.direction.toUpperCase()} conf=${(p.confidence*100).toFixed(0)}% status=${p.status} — ${p.reasoning}`;
+    toast(`Scanned ${mode.toUpperCase()}: ${p.direction.toUpperCase()}`, 'success');
+    refreshAll();
+  } catch (e) { toast('Scan failed: ' + e.message, 'error'); }
+}
+async function approveProp(id) {
+  try { await api('/approve', {method:'POST', body: JSON.stringify({proposal_id:id})}); toast('Approved ' + id, 'success'); refreshAll(); }
+  catch (e) { toast(e.message, 'error'); }
+}
+async function rejectProp(id) {
+  try { await api('/reject', {method:'POST', body: JSON.stringify({proposal_id:id})}); toast('Rejected ' + id); refreshAll(); }
+  catch (e) { toast(e.message, 'error'); }
+}
+async function executeProp(id) {
+  try { const r = await api('/execute', {method:'POST', body: JSON.stringify({proposal_id:id})}); toast(`Executed: ${r.status} ${r.broker_order_id || r.rejection_reason || ''}`, 'success'); refreshAll(); }
+  catch (e) { toast(e.message, 'error'); }
+}
+async function startRunner() {
+  const mode = document.getElementById('modeSelect').value;
+  const poll = parseFloat(document.getElementById('pollSec').value) || 10;
+  try { const r = await api('/runner/start', {method:'POST', body: JSON.stringify({mode, poll_seconds:poll, auto_execute:true})}); renderRunner(r); toast(`Autonomous ${mode} started`, 'success'); }
+  catch (e) { toast(e.message, 'error'); }
+}
+async function stopRunner() {
+  try { const r = await api('/runner/stop', {method:'POST'}); renderRunner(r); toast('Autonomous runner stopped'); }
+  catch (e) { toast(e.message, 'error'); }
+}
+async function toggleKillSwitch() {
+  try {
+    const r = await api('/kill-switch', {method:'POST', body: JSON.stringify({enabled: !killActive})});
+    killActive = r.emergency_shutdown;
+    document.getElementById('killBtn').textContent = `Kill Switch: ${killActive ? 'ACTIVE' : 'OFF'}`;
+    toast(`Kill switch ${killActive ? 'ACTIVATED' : 'CLEARED'}`, killActive ? 'error' : 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+async function runBacktest(wf) {
+  try {
+    const payload = {
+      setup_type: document.getElementById('btMode').value,
+      timeframe: document.getElementById('btTf').value,
+      equity: parseFloat(document.getElementById('btEquity').value) || 10000,
+      walk_forward: wf,
+    };
+    const r = await api('/backtest', {method:'POST', body: JSON.stringify(payload)});
+    const m = wf ? r.walk_forward.aggregate_oos : r;
+    document.getElementById('btResult').textContent = `${wf ? 'Walk-Forward OOS' : 'Backtest'} (${r.setup_type}/${r.timeframe}): Trades=${m.total_trades} | Win=${(m.win_rate*100).toFixed(1)}% | PnL=$${m.total_pnl_usd.toFixed(2)} | PF=${m.profit_factor} | DD=${m.max_drawdown_pct}% | Exp=$${m.expectancy_usd}`;
+  } catch (e) { toast('Backtest failed: ' + e.message, 'error'); }
+}
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}${API}/stream`);
+  ws.onopen = () => setConnected(true);
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'tick') {
+      document.getElementById('priceDisplay').textContent = m.price.mid.toFixed(2);
+      document.getElementById('bidAsk').textContent = `Bid ${m.price.bid.toFixed(2)} / Ask ${m.price.ask.toFixed(2)}`;
+      document.getElementById('spreadBadge').textContent = `Spread: ${m.price.spread_points.toFixed(1)} pts ($${m.price.spread_price.toFixed(2)})`;
+      document.getElementById('balance').textContent = m.account.balance.toFixed(2);
+      document.getElementById('equity').textContent = m.account.equity.toFixed(2);
+      renderRunner(m.runner);
+    }
+  };
+  ws.onclose = () => { setConnected(false); setTimeout(connectWS, 3000); };
+}
+document.addEventListener('DOMContentLoaded', () => {
+  refreshAll(); loadCandles(); connectWS();
+  setInterval(refreshAll, 5000);
+  setInterval(loadCandles, 10000);
+});
+</script>
+</body>
+</html>
