@@ -202,11 +202,9 @@ class DryRunEngine:
                 for tf in trend_tfs:
                     timeframe_requirements[tf] = max(timeframe_requirements.get(tf, 0), 50)
 
-            candle_cache = {}
             data_quality: dict[str, dict[str, Any]] = {}
             for tf, minimum in timeframe_requirements.items():
                 bars = await self.broker.get_candles(trade_symbol, timeframe=tf, count=200)
-                candle_cache[tf] = bars
                 max_age = max(
                     float(self.settings.max_tick_age_seconds) * 2.0,
                     timeframe_to_minutes(tf) * 60.0 * 3.0,
@@ -347,9 +345,25 @@ class DryRunEngine:
 
             positions_after = await self.broker.get_positions()
             orders_after = await self.broker.get_orders(trade_symbol)
+            position_signature_before = {
+                (str(p.ticket), p.symbol, p.type, float(p.volume), float(p.price_open), p.sl, p.tp)
+                for p in positions_before
+            }
+            position_signature_after = {
+                (str(p.ticket), p.symbol, p.type, float(p.volume), float(p.price_open), p.sl, p.tp)
+                for p in positions_after
+            }
+            order_signature_before = {
+                (str(o.ticket), o.symbol, o.type, float(o.volume), float(o.price_open), o.sl, o.tp, o.state)
+                for o in orders_before
+            }
+            order_signature_after = {
+                (str(o.ticket), o.symbol, o.type, float(o.volume), float(o.price_open), o.sl, o.tp, o.state)
+                for o in orders_after
+            }
             order_state_unchanged = (
-                len(positions_before) == len(positions_after)
-                and len(orders_before) == len(orders_after)
+                position_signature_before == position_signature_after
+                and order_signature_before == order_signature_after
             )
 
             ready_count = sum(1 for item in proposal_results if item["decision"] == "ready_for_human_review")
@@ -361,7 +375,12 @@ class DryRunEngine:
             if global_issues:
                 overall = "blocked"
             elif blocked_count:
-                overall = "blocked" if ready_count == 0 else "partial"
+                if ready_count:
+                    overall = "partial"
+                elif any(not item["passed"] for item in data_quality.values()):
+                    overall = "insufficient_market_data"
+                else:
+                    overall = "blocked"
             elif ready_count:
                 overall = "ready_for_human_review"
             elif any(not item["passed"] for item in data_quality.values()):
@@ -378,7 +397,7 @@ class DryRunEngine:
                 "connection": {
                     "connected": True,
                     "broker_type": "mt5_demo",
-                    "backend": getattr(self.broker, "backend_name", "mt5linux"),
+                    "backend": getattr(self.broker, "_backend", None) or "mt5linux",
                     "demo_mode_verified": demo_verified,
                     "server": account.server,
                     "login_suffix": str(account.login)[-4:],
