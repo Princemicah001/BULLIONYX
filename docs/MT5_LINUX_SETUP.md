@@ -27,7 +27,7 @@ source .venv/bin/activate
 python scripts/mt5_bridge.py install
 ~~~
 
-This installs the optional Linux-side mt5linux client and downloads the standalone mt5server.exe. It does not reinstall Wine or MetaTrader 5.
+This installs the optional Linux-side mt5linux client and downloads mt5server.exe from the upstream `server-1.0.0` release. The upstream 1.1.5 release contains the Linux client binary, not mt5server.exe, so the server executable is fetched from its separately tagged release. It does not reinstall Wine or MetaTrader 5.
 
 ## 3. Start the terminal bridge
 
