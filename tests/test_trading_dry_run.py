@@ -191,6 +191,60 @@ async def test_dry_run_blocks_strategy_when_broker_candles_are_missing(tmp_path,
     assert broker.write_calls == []
 
 
+@pytest.mark.asyncio
+async def test_continuous_runner_dry_run_skips_position_management_and_persistence(tmp_path):
+    from gie.trading.runner import AutonomousTrader
+
+    broker = GuardBroker()
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "runner-dryrun.db")
+    settings = _settings(tmp_path)
+
+    runner = AutonomousTrader(
+        broker=broker,
+        journal=journal,
+        mode="setup",
+        symbols=["XAUUSD"],
+        auto_execute=False,
+        settings=settings,
+    )
+
+    class NoTradeDecision:
+        async def _evaluate(self, setup_type, symbol, persist):
+            assert setup_type == SetupType.SETUP
+            assert symbol == "XAUUSD"
+            assert persist is False
+            return TradeProposal(
+                proposal_id="prop-runner-dry-run",
+                symbol="XAUUSD",
+                direction=TradeDirection.NO_TRADE,
+                entry_price=None,
+                stop_loss=None,
+                take_profit=None,
+                position_size_lots=0.0,
+                risk_amount_usd=0.0,
+                risk_reward_ratio=0.0,
+                confidence=0.0,
+                reasoning="test no-trade result",
+                setup_type=SetupType.SETUP,
+                timeframe="M15",
+                status=TradeStatus.CANCELLED,
+            )
+
+    async def forbidden_position_management():
+        raise AssertionError("Read-only runner must not monitor/modify/close positions")
+
+    runner.decision = NoTradeDecision()
+    runner.execution.monitor_positions = forbidden_position_management
+    cycle = await runner.run_cycle()
+
+    assert cycle["position_management"] == "skipped_read_only_dry_run"
+    assert cycle["executions"] == []
+    assert journal.list_proposals() == []
+    assert journal.get_state("peak_equity") is None
+    assert broker.write_calls == []
+    await broker.disconnect()
+
+
 def test_dry_run_refuses_non_demo_broker_configuration(tmp_path):
     settings = _settings(tmp_path, broker_type="mock")
     with pytest.raises(BrokerError, match="BROKER_TYPE=mt5_demo"):
