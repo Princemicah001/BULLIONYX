@@ -146,8 +146,11 @@ class DryRunEngine:
             positions_before = await self.broker.get_positions()
             orders_before = await self.broker.get_orders(trade_symbol)
 
+            # MT5Broker sets demo_only=True and _backend only after its
+            # connect routine positively verifies ACCOUNT_TRADE_MODE_DEMO.
             demo_verified = bool(
-                getattr(self.broker, "demo_only", str(self.settings.broker_type).lower() == "mt5_demo")
+                getattr(self.broker, "demo_only", False)
+                and getattr(self.broker, "_backend", None)
             )
             quote_age = _age_seconds(quote.timestamp, now)
             quote_issues: list[str] = []
@@ -289,6 +292,8 @@ class DryRunEngine:
                     })
                     continue
 
+                quote = current_quote
+                quote_age = current_age
                 executable_price = (
                     current_quote.ask if proposal.direction == TradeDirection.BUY else current_quote.bid
                 )
