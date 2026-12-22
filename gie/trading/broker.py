@@ -1235,7 +1235,7 @@ class MT5Broker(Broker):
                 swap=float(up.swap),
                 comment=str(up.comment),
                 magic=int(up.magic) if up.magic else None,
-                time=datetime.fromtimestamp(int(up.time), tz=timezone.utc) if getattr(up, "time", None) else None,
+                time=mt5_server_time_to_utc(getattr(up, "time", None), self.server_utc_offset_hours),
                 updated_at=datetime.now(timezone.utc),
             )
 
