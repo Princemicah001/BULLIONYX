@@ -406,6 +406,9 @@ class DryRunEngine:
                     "connected": True,
                     "broker_type": "mt5_demo",
                     "backend": getattr(self.broker, "_backend", None) or "mt5linux",
+                    "server_utc_offset_hours": float(
+                        getattr(self.broker, "server_utc_offset_hours", 0.0)
+                    ),
                     "demo_mode_verified": demo_verified,
                     "server": account.server,
                     "login_suffix": str(account.login)[-4:],
