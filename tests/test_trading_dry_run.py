@@ -171,6 +171,9 @@ async def test_dry_run_blocks_strategy_when_broker_candles_are_missing(tmp_path,
 
     class DecisionMustNotRun:
         def __init__(self, *args, **kwargs):
+            pass
+
+        async def evaluate_market(self, *args, **kwargs):
             raise AssertionError("Strategy evaluation must not run with missing MT5 candles")
 
     monkeypatch.setattr(dry_run_module, "DecisionEngine", DecisionMustNotRun)
