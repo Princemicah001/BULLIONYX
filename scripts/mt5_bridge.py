@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parents[1]
 PREFIX=Path(os.environ.get("WINEPREFIX",str(Path.home()/".mt5"))).expanduser()
 PORT=int(os.environ.get("MT5_LINUX_PORT","18812"))
 WINE=os.environ.get("WINE_BIN","wine")
-SERVER_URL="https://github.com/lucas-campagna/mt5linux/releases/latest/download/mt5server.exe"
+SERVER_URL="https://github.com/lucas-campagna/mt5linux/releases/download/server-1.0.0/mt5server.exe"
 SERVER_EXE=Path(os.environ.get("MT5_SERVER_EXE",str(PREFIX/"drive_c"/"mt5server.exe"))).expanduser()
 STATE_DIR=Path(os.environ.get("XDG_STATE_HOME",str(Path.home()/".local"/"state")))/"bullionyx"
 PID_FILE=STATE_DIR/"mt5server.pid"
@@ -54,11 +54,20 @@ def install(force=False):
     try:
         with urllib.request.urlopen(request,timeout=90) as response, temporary.open("wb") as output:
             shutil.copyfileobj(response,output)
-        if temporary.stat().st_size<1_000_000 or temporary.read_bytes()[:2]!=b"MZ":
-            raise RuntimeError("Downloaded file is not a valid Windows executable")
+        with temporary.open("rb") as downloaded:
+            signature=downloaded.read(2)
+        if temporary.stat().st_size<1_000_000 or signature!=b"MZ":
+            raise RuntimeError(
+                "The upstream download did not produce a valid Windows PE executable. "
+                "Expected mt5server.exe from the pinned server-1.0.0 release."
+            )
         temporary.replace(SERVER_EXE)
-    except Exception:
-        temporary.unlink(missing_ok=True); raise
+    except Exception as exc:
+        temporary.unlink(missing_ok=True)
+        raise SystemExit(
+            "Could not download the MT5 bridge server. Check internet/DNS access and retry. "
+            f"Source: {SERVER_URL}. Cause: {exc}"
+        ) from exc
     print("Installed MT5 bridge server:",SERVER_EXE)
 
 def start():
