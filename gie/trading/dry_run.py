@@ -161,7 +161,16 @@ class DryRunEngine:
                     f"(maximum {self.settings.max_tick_age_seconds:.1f}s)"
                 )
 
+            stored_peak = float(self.journal.get_state("peak_equity", 0.0) or 0.0)
+            daily_loss = await self.journal.get_daily_loss_usd()
+            kill_switch_active = bool(
+                self.settings.emergency_shutdown
+                or self.journal.get_state("emergency_shutdown", False)
+            )
+
             global_issues: list[str] = []
+            if kill_switch_active:
+                global_issues.append("Emergency kill switch is active")
             if not demo_verified:
                 global_issues.append("MT5 demo-only connection could not be verified")
             if str(account.currency).upper() != "USD":
@@ -287,8 +296,6 @@ class DryRunEngine:
                         abs(executable_price - proposal.entry_price) / spec.point, 2
                     )
 
-                daily_loss = await self.journal.get_daily_loss_usd()
-                stored_peak = float(self.journal.get_state("peak_equity", 0.0) or 0.0)
                 peak_equity = max(stored_peak, float(account.equity))
                 risk_result = self.risk.check_proposal(
                     proposal=proposal,
@@ -405,10 +412,8 @@ class DryRunEngine:
                     "global_issues": global_issues,
                 },
                 "risk_context": {
-                    "daily_realized_loss_usd": await self.journal.get_daily_loss_usd(),
-                    "stored_peak_equity_usd": stored_peak if "stored_peak" in locals() else float(
-                        self.journal.get_state("peak_equity", 0.0) or 0.0
-                    ),
+                    "daily_realized_loss_usd": daily_loss,
+                    "stored_peak_equity_usd": stored_peak,
                     "open_positions": len(positions_before),
                     "pending_orders": len(orders_before),
                     "max_risk_per_trade_pct": self.settings.max_risk_per_trade_pct,
