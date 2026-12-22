@@ -1,0 +1,3 @@
+# Optional Linux/Wine MetaTrader 5 bridge client.
+# Kept separate from the core research dependencies.
+mt5linux>=1.1.1,<2

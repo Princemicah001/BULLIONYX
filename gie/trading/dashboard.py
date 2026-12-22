@@ -57,11 +57,12 @@ _broker: Broker | None = None
 _journal: TradeJournal | None = None
 _execution: ExecutionEngine | None = None
 _runner: AutonomousTrader | None = None
+_broker_last_error: str | None = None
 _state_lock = asyncio.Lock()
 
 
 async def get_broker() -> Broker:
-    global _broker
+    global _broker, _broker_last_error
     async with _state_lock:
         if _broker is None:
             settings = get_settings()
@@ -69,7 +70,9 @@ async def get_broker() -> Broker:
         if not await _broker.is_connected():
             try:
                 await _broker.connect()
+                _broker_last_error = None
             except Exception as exc:
+                _broker_last_error = f"{type(exc).__name__}: {exc}"
                 log.warning("Dashboard broker connect failed: %s", exc)
         return _broker
 
@@ -105,9 +108,10 @@ async def get_runner() -> AutonomousTrader:
 
 def reset_dashboard_state(broker: Broker | None = None, journal: TradeJournal | None = None) -> None:
     """Helper used by tests to inject isolated broker/journal instances."""
-    global _broker, _journal, _execution, _runner
+    global _broker, _journal, _execution, _runner, _broker_last_error
     _broker = broker
     _journal = journal
+    _broker_last_error = None
     _execution = ExecutionEngine(broker=broker, journal=journal) if (broker is not None or journal is not None) else None
     _runner = AutonomousTrader(broker=broker, journal=journal) if (broker is not None or journal is not None) else None
 
@@ -231,9 +235,71 @@ async def health():
         "broker_connected": connected,
         "broker_type": settings.broker_type,
         "symbol": settings.mt5_symbol,
+        "last_error": _broker_last_error,
         "journal_backend": journal.backend,
         "emergency_shutdown": bool(settings.emergency_shutdown or journal.get_state("emergency_shutdown", False)),
     }
+
+
+@dashboard_app.get("/api/v1/connection")
+async def connection_status():
+    """Read-only broker/bridge diagnostic. Never submits or modifies an order."""
+    settings = get_settings()
+    broker = await get_broker()
+    connected = await broker.is_connected()
+    result: dict[str, Any] = {
+        "status": "connected" if connected else "disconnected",
+        "connected": connected,
+        "broker_type": settings.broker_type,
+        "backend": getattr(broker, "_backend", None),
+        "symbol": settings.mt5_symbol,
+        "bridge_host": settings.mt5linux_host if settings.broker_type.startswith("mt5") else None,
+        "bridge_port": settings.mt5linux_port if settings.broker_type.startswith("mt5") else None,
+        "demo_only": settings.broker_type == "mt5_demo",
+        "live_trading_allowed": bool(settings.allow_live_trading),
+        "human_approval_required": bool(settings.require_human_approval),
+        "last_error": _broker_last_error,
+    }
+    if not connected:
+        return result
+    try:
+        account = await broker.get_account()
+        quote = await broker.get_price(settings.mt5_symbol)
+        spec = await broker.get_instrument_spec(settings.mt5_symbol)
+        bars = await broker.get_candles(settings.mt5_symbol, timeframe="M1", count=2)
+        result.update({
+            "demo_mode_verified": settings.broker_type == "mt5_demo",
+            "account": {
+                "login_suffix": str(account.login)[-4:],
+                "server": account.server,
+                "currency": account.currency,
+                "balance": account.balance,
+                "equity": account.equity,
+                "trade_allowed": account.trade_allowed,
+            },
+            "market": {
+                "symbol": quote.symbol,
+                "bid": quote.bid,
+                "ask": quote.ask,
+                "spread_price": quote.spread_price,
+                "spread_points": quote.spread_points,
+                "quote_time": quote.timestamp.isoformat(),
+                "quote_stale": quote.is_stale(settings.max_tick_age_seconds),
+                "digits": spec.digits,
+                "point": spec.point,
+                "tick_size": spec.tick_size,
+                "contract_size": spec.contract_size,
+                "min_lot": spec.min_lot,
+                "max_lot": spec.max_lot,
+                "lot_step": spec.lot_step,
+                "trade_allowed": spec.trade_allowed,
+                "one_minute_candles": len(bars),
+            },
+        })
+    except Exception as exc:
+        result["status"] = "degraded"
+        result["last_error"] = f"{type(exc).__name__}: {exc}"
+    return result
 
 
 @dashboard_app.get("/api/v1/account")

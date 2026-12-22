@@ -798,21 +798,34 @@ class MT5Broker(Broker):
             last_err = mt5.last_error() if hasattr(mt5, "last_error") else "unknown"
             raise BrokerError(f"MT5 ({backend}) initialize failed: {last_err}")
 
-        # Safety check: refuse real accounts when configured for demo only
+        # Demo mode must be positively verified. Unknown account modes fail closed.
         info = mt5.account_info()
         if info is None:
             mt5.shutdown()
             raise BrokerError(f"MT5 ({backend}) connected but account_info() returned None")
 
-        demo_mode = getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", 0)
-        trade_mode = getattr(info, "trade_mode", None)
-        if self.demo_only and trade_mode is not None and int(trade_mode) != int(demo_mode):
-            mt5.shutdown()
-            raise BrokerError(
-                f"SAFETY BLOCK: Connected MT5 account (login={info.login}, server={info.server}) "
-                f"is NOT a demo account (trade_mode={trade_mode}). Refusing to trade."
-            )
-
+        if self.demo_only:
+            demo_mode = getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", None)
+            trade_mode = getattr(info, "trade_mode", None)
+            try:
+                verified_demo = (
+                    demo_mode is not None and trade_mode is not None
+                    and int(trade_mode) == int(demo_mode)
+                )
+            except (TypeError, ValueError):
+                verified_demo = False
+            if not verified_demo:
+                mt5.shutdown()
+                reason = (
+                    "account trade mode could not be verified"
+                    if trade_mode is None or demo_mode is None
+                    else f"account trade mode {trade_mode} is not DEMO ({demo_mode})"
+                )
+                raise BrokerError(
+                    f"SAFETY BLOCK: Connected MT5 account (login={info.login}, "
+                    f"server={info.server}) is not verified as a demo account: {reason}. "
+                    "Refusing to continue."
+                )
         return mt5, backend
 
     async def connect(self) -> None:
