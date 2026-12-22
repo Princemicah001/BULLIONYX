@@ -64,6 +64,8 @@ ALLOW_LIVE_TRADING=false
 
 If MT5 is already logged into Exness, login fields may remain blank. Otherwise set the exact demo server name shown in the terminal; do not guess it.
 
+The attached dry-run report connected to MetaQuotes-Demo. That confirms a demo account, but it is not an Exness account. To validate Exness specifically, log into the Exness demo server in the MT5 terminal and set MT5_SERVER to the exact server name displayed by that account.
+
 ### MT5 timestamp normalization
 
 MT5 servers may expose tick and bar timestamps in broker-server time. BULLIONYX does not guess or silently correct this offset. The attached MetaQuotes-Demo report showed timestamps approximately two hours ahead of UTC, so set MT5_SERVER_UTC_OFFSET_HOURS=2.0 for that observed server clock. The adapter subtracts this value from quotes, candles, positions, pending-order timestamps and deal timestamps before exposing them as UTC.
