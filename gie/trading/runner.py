@@ -147,14 +147,22 @@ class AutonomousTrader:
         }
 
         try:
-            # 1. Monitor all open positions across all pairs (reconcile closes, BE, trailing, scalp max hold)
-            closed = await self.execution.monitor_positions()
-            cycle_summary["closed_or_updated"] = [r.trade_id for r in closed]
+            # Position management is a broker-write path (trailing SL, closes,
+            # reconciliation). Never invoke it from a read-only dry-run.
+            if self.auto_execute:
+                closed = await self.execution.monitor_positions()
+                cycle_summary["closed_or_updated"] = [r.trade_id for r in closed]
+            else:
+                cycle_summary["position_management"] = "skipped_read_only_dry_run"
 
             # 2. Check daily loss & drawdown gates before generating new entries
             account = await self.broker.get_account()
             daily_loss = await self.journal.get_daily_loss_usd()
-            peak_eq = self.journal.update_peak_equity(account.equity)
+            if self.auto_execute:
+                peak_eq = self.journal.update_peak_equity(account.equity)
+            else:
+                stored_peak = float(self.journal.get_state("peak_equity", 0.0) or 0.0)
+                peak_eq = max(stored_peak, float(account.equity))
             can_trade, halt_reason = self.execution.risk.can_trade_today(
                 account=account,
                 daily_loss_usd=daily_loss,
@@ -210,7 +218,7 @@ class AutonomousTrader:
                         proposal = await self.decision._evaluate(
                             setup_type=st,
                             symbol=sym,
-                            persist=True,
+                            persist=self.auto_execute,
                         )
                     except Exception as sym_exc:
                         log.warning("Evaluation skipped for %s [%s]: %s", sym, st.value, sym_exc)
