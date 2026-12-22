@@ -298,7 +298,14 @@ class DecisionEngine:
         # Preliminary deterministic risk check
         if is_tradable:
             daily_loss = await self.journal.get_daily_loss_usd() if self.journal else 0.0
-            peak_eq = self.journal.update_peak_equity(account.equity) if self.journal else account.equity
+            if self.journal:
+                if persist:
+                    peak_eq = self.journal.update_peak_equity(account.equity)
+                else:
+                    stored_peak = float(self.journal.get_state("peak_equity", 0.0) or 0.0)
+                    peak_eq = max(stored_peak, float(account.equity))
+            else:
+                peak_eq = account.equity
             risk_preview = self.risk.check_proposal(
                 proposal=proposal,
                 account=account,
