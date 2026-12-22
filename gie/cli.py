@@ -174,6 +174,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", default="setup", choices=["setup", "scalp", "both"], help="Strategy mode")
     p.add_argument("--auto-approve", action="store_true", help="Auto-approve valid proposals")
 
+    p = sub.add_parser("trade-dry-run", help="Run one read-only MT5 demo analysis and risk check; never place orders")
+    p.add_argument("--symbol", default=None, help="Trading symbol (defaults to MT5_SYMBOL)")
+    p.add_argument("--mode", default="both", choices=["setup", "scalp", "both"], help="Strategy mode")
+    p.add_argument("--out", type=Path, default=Path("data/reports/mt5_dry_run.json"), help="JSON report path")
+
     p = sub.add_parser("trade-approve", help="Approve a pending trade proposal")
     p.add_argument("proposal_id", help="Proposal ID to approve")
     p.add_argument("--by", default="human", help="Who is approving")
@@ -501,6 +506,22 @@ def main() -> None:
         uvicorn.run("gie.api:app", host=args.host, port=args.port, reload=False)
 
     # -------- BULLIONYX trading command handlers --------
+    elif args.command == "trade-dry-run":
+        if settings.broker_type != "mt5_demo":
+            raise SystemExit("trade-dry-run is restricted to BROKER_TYPE=mt5_demo")
+        from .trading.dry_run import DryRunEngine
+        journal = TradeJournal()
+        report = asyncio.run(
+            DryRunEngine(journal=journal, settings=settings).run(
+                symbol=args.symbol or settings.mt5_symbol,
+                mode=args.mode,
+            )
+        )
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+        print(json.dumps(report, indent=2, default=str))
+        print(f"\\nSaved read-only MT5 dry-run report to {args.out}")
+
     elif args.command == "trade-evaluate":
         sym = args.symbol or settings.mt5_symbol
         journal = TradeJournal()
