@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from gie.config import Settings
-from gie.trading.broker import MockBroker
+from gie.trading.broker import BrokerError, MockBroker
 from gie.trading.dry_run import DryRunEngine
 from gie.trading.journal import TradeJournal
 from gie.trading.types import Candle, SetupType, TradeDirection, TradeProposal, TradeStatus
@@ -70,9 +70,16 @@ class GuardBroker(MockBroker):
         )
         self.demo_only = True
         self.write_calls: list[str] = []
+        self.empty_candles = False
         self.inject_candles("M15", _bars(160, 15))
         self.inject_candles("H1", _bars(100, 60))
         self.inject_candles("H4", _bars(100, 240))
+        self.set_price(2650.0)
+
+    async def get_candles(self, symbol, timeframe="M15", count=200):
+        if self.empty_candles:
+            return []
+        return await super().get_candles(symbol, timeframe, count)
 
     async def place_order(self, *args, **kwargs):
         self.write_calls.append("place_order")
@@ -156,7 +163,7 @@ async def test_dry_run_blocks_strategy_when_broker_candles_are_missing(tmp_path,
     import gie.trading.dry_run as dry_run_module
 
     broker = GuardBroker()
-    broker._candles_override.clear()
+    broker.empty_candles = True
     journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "missing-bars.db")
     settings = _settings(tmp_path)
 
@@ -179,7 +186,7 @@ async def test_dry_run_blocks_strategy_when_broker_candles_are_missing(tmp_path,
 
 def test_dry_run_refuses_non_demo_broker_configuration(tmp_path):
     settings = _settings(tmp_path, broker_type="mock")
-    with pytest.raises(Exception, match="BROKER_TYPE=mt5_demo"):
+    with pytest.raises(BrokerError, match="BROKER_TYPE=mt5_demo"):
         DryRunEngine(settings=settings, journal=TradeJournal(
             backend="sqlite",
             sqlite_path=tmp_path / "wrong-broker.db",
