@@ -30,6 +30,7 @@ async def run_check():
         return {
           "status":"connected","broker":"mt5_demo","backend":getattr(broker,"_backend",None),
           "demo_mode_verified":True,
+          "server_utc_offset_hours":broker.server_utc_offset_hours,
           "account":{"login_suffix":str(account.login)[-4:],"server":account.server,
                      "currency":account.currency,"balance":account.balance,"equity":account.equity,
                      "trade_allowed":account.trade_allowed},
