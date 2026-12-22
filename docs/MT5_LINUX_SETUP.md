@@ -70,7 +70,29 @@ python scripts/mt5_diagnostics.py
 
 A successful result shows connected status, mt5_demo, verified demo mode, resolved broker symbol, current bid/ask, instrument specification and M1 candle count. It also reads account telemetry, positions and pending orders. It does not test execution.
 
-## 6. Start dashboard locally
+## 6. Run the strategy + risk dry run (read-only)
+
+This runs one analysis cycle using live MT5 demo quotes and broker candles. It validates candle freshness/structure, evaluates SETUP and SCALP strategies, recalculates risk against the account, and writes a JSON report. It does not create a proposal in the trading journal and never calls broker order, close, modify or cancel methods.
+
+~~~bash
+python -m gie trade-dry-run --symbol XAUUSD --mode both
+~~~
+
+Modes:
+- `--mode setup`: M15 entries with configured H1/H4 trend context.
+- `--mode scalp`: M5 entries with configured M15 trend context.
+- `--mode both`: evaluate both strategies independently.
+
+Report:
+`data/reports/mt5_dry_run.json`
+
+A candidate marked `ready_for_human_review` means only that the deterministic checks passed at the time of the snapshot. It is not an approval and is not an instruction to trade. Review the account server, spread, quote age, candle quality, stop distance, lot size, risk amount, reward/risk ratio and all warnings. If broker candles are absent or stale, the corresponding strategy is blocked rather than silently falling back to historical database candles.
+
+The command refuses to run unless `BROKER_TYPE=mt5_demo`, and the MT5 adapter separately refuses any account not positively identified by MT5 as a demo account. The report contains only the final four account-login digits.
+
+The older continuous runner can also be started in read-only mode with `gie trade-run --dry-run --mode setup --max-cycles 1`. In that mode, it skips position monitoring/management and does not persist generated proposals. Do not use `trade-run` without `--dry-run` during this validation stage.
+
+## 7. Start dashboard locally
 
 ~~~bash
 uvicorn gie.api:app --host 127.0.0.1 --port 8000
@@ -107,4 +129,4 @@ Existing market endpoints:
 
 ## Current boundary
 
-This is a connectivity and telemetry milestone. It does not establish strategy profitability, slippage quality or safe live execution. Keep the automated runner stopped while validating market data. Any subsequent execution tests should be performed only on demo with human approval, hard risk limits and emergency shutdown.
+The read-only analysis milestone now exercises broker candles, deterministic strategy signals and a second risk validation. It still does not establish strategy profitability, realistic fills, slippage quality or safe live execution. Keep order execution disabled while evaluating reports. Any later execution tests must remain on a verified demo account with human approval, hard risk limits and the emergency shutdown available.
