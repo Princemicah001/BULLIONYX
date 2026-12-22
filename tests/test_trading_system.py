@@ -16,6 +16,7 @@ from gie.trading.broker import (
     MT5Broker,
     MockBroker,
     create_broker,
+    mt5_server_time_to_utc,
     normalize_volume,
 )
 from gie.trading.dashboard import dashboard_app, reset_dashboard_state
@@ -137,6 +138,18 @@ def _make_proposal(
 # ---------------------------------------------------------------------------
 # Types & Broker tests
 # ---------------------------------------------------------------------------
+
+
+def test_mt5_server_time_converts_to_utc_with_explicit_offset():
+    raw_server_time = datetime(2026, 12, 22, 20, 24, 36, tzinfo=timezone.utc).timestamp()
+    assert mt5_server_time_to_utc(raw_server_time, 2.0) == datetime(
+        2026, 12, 22, 18, 24, 36, tzinfo=timezone.utc
+    )
+    assert mt5_server_time_to_utc(raw_server_time, 0.0) == datetime(
+        2026, 12, 22, 20, 24, 36, tzinfo=timezone.utc
+    )
+    with pytest.raises(ValueError, match="between -14 and \\+14"):
+        mt5_server_time_to_utc(raw_server_time, 15.0)
 
 
 def test_broker_price_spread_units():
