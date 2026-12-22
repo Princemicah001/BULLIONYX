@@ -69,6 +69,7 @@ class GuardBroker(MockBroker):
             initial_balance=10000.0,
         )
         self.demo_only = True
+        self._backend = "test-mock"
         self.write_calls: list[str] = []
         self.empty_candles = False
         self.inject_candles("M15", _bars(160, 15))
@@ -156,6 +157,7 @@ async def test_dry_run_generates_risk_checked_review_without_broker_or_journal_w
     assert report["execution"]["journal_proposal_writes"] is False
     assert journal.list_proposals() == []
     assert await journal.get_all(limit=20) == []
+    assert journal.get_state("peak_equity") is None
     assert broker.write_calls == []
     assert await broker.is_connected() is False  # dry run cleans up a connection it opened
 
