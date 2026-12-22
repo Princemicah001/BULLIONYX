@@ -40,6 +40,22 @@ from .types import (
 log = logging.getLogger(__name__)
 
 
+def mt5_server_time_to_utc(raw_timestamp: int | float | None, server_utc_offset_hours: float = 0.0) -> datetime | None:
+    """Convert an MT5 broker-server clock timestamp to UTC.
+
+    MT5 broker timestamps can represent the broker's wall clock encoded as an
+    epoch-like value. Configure the server's UTC offset explicitly; never infer
+    an offset from a single quote because that could hide a real host clock
+    error. A server at UTC+2 therefore uses server_utc_offset_hours=2.
+    """
+    if raw_timestamp is None:
+        return None
+    offset = float(server_utc_offset_hours)
+    if not -14.0 <= offset <= 14.0:
+        raise ValueError("MT5 server UTC offset must be between -14 and +14 hours")
+    return datetime.fromtimestamp(float(raw_timestamp), tz=timezone.utc) - timedelta(hours=offset)
+
+
 class BrokerError(RuntimeError):
     """Raised when a broker operation fails."""
 
@@ -658,6 +674,7 @@ class MT5Broker(Broker):
         mt5linux_port: int = 18812,
         demo_only: bool = True,
         deviation_points: int = 10,
+        server_utc_offset_hours: float = 0.0,
     ):
         self.symbol = symbol
         self.login = int(login) if login is not None and str(login).strip().isdigit() else login
@@ -668,6 +685,9 @@ class MT5Broker(Broker):
         self.mt5linux_port = int(mt5linux_port)
         self.demo_only = bool(demo_only)
         self.deviation_points = max(1, int(deviation_points))
+        self.server_utc_offset_hours = float(server_utc_offset_hours)
+        if not -14.0 <= self.server_utc_offset_hours <= 14.0:
+            raise ValueError("MT5 server UTC offset must be between -14 and +14 hours")
         self._mt5: Any = None
         self._connected = False
         self._spec_cache: dict[str, InstrumentSpec] = {}
@@ -936,7 +956,7 @@ class MT5Broker(Broker):
             ask = float(tick.ask)
             spread_price = max(0.0, ask - bid)
             raw_time = getattr(tick, "time", None)
-            ts = datetime.fromtimestamp(int(raw_time), tz=timezone.utc) if raw_time else datetime.now(timezone.utc)
+            ts = mt5_server_time_to_utc(raw_time, self.server_utc_offset_hours) or datetime.now(timezone.utc)
             return BrokerPrice(
                 symbol=resolved,
                 bid=bid,
@@ -976,7 +996,7 @@ class MT5Broker(Broker):
                     swap=float(pos.swap),
                     comment=str(pos.comment),
                     magic=int(pos.magic) if pos.magic else None,
-                    time=datetime.fromtimestamp(int(pos.time), tz=timezone.utc) if getattr(pos, "time", None) else None,
+                    time=mt5_server_time_to_utc(getattr(pos, "time", None), self.server_utc_offset_hours),
                     updated_at=datetime.now(timezone.utc),
                 ))
             return out
@@ -1006,7 +1026,7 @@ class MT5Broker(Broker):
                     sl=float(order.sl) if order.sl else None,
                     tp=float(order.tp) if order.tp else None,
                     state=str(order.state),
-                    time_setup=datetime.fromtimestamp(int(order.time_setup), tz=timezone.utc) if getattr(order, "time_setup", None) else None,
+                    time_setup=mt5_server_time_to_utc(getattr(order, "time_setup", None), self.server_utc_offset_hours),
                     magic=int(order.magic) if order.magic else None,
                     comment=str(order.comment),
                 ))
@@ -1250,7 +1270,7 @@ class MT5Broker(Broker):
                 return []
             candles: list[Candle] = []
             for r in rates:
-                ts = datetime.fromtimestamp(int(r["time"]), tz=timezone.utc)
+                ts = mt5_server_time_to_utc(r["time"], self.server_utc_offset_hours)
                 candles.append(Candle(
                     timestamp=ts,
                     open=float(r["open"]),
@@ -1299,7 +1319,7 @@ class MT5Broker(Broker):
                     profit=float(d.profit),
                     swap=float(getattr(d, "swap", 0.0) or 0.0),
                     commission=float(getattr(d, "commission", 0.0) or 0.0),
-                    time=datetime.fromtimestamp(int(d.time), tz=timezone.utc) if getattr(d, "time", None) else None,
+                    time=mt5_server_time_to_utc(getattr(d, "time", None), self.server_utc_offset_hours),
                     comment=str(getattr(d, "comment", "")),
                     reason=str(getattr(d, "reason", "")),
                 ))
@@ -1342,5 +1362,6 @@ def create_broker(
             mt5linux_port=settings.mt5linux_port,
             demo_only=(bt == BrokerType.MT5_DEMO),
             deviation_points=int(settings.max_slippage_points),
+            server_utc_offset_hours=float(settings.mt5_server_utc_offset_hours),
         )
     raise ValueError(f"Unsupported broker type: {bt}")
