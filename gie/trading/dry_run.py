@@ -202,9 +202,11 @@ class DryRunEngine:
                 for tf in trend_tfs:
                     timeframe_requirements[tf] = max(timeframe_requirements.get(tf, 0), 50)
 
+            candle_snapshot: dict[str, list] = {}
             data_quality: dict[str, dict[str, Any]] = {}
             for tf, minimum in timeframe_requirements.items():
                 bars = await self.broker.get_candles(trade_symbol, timeframe=tf, count=200)
+                candle_snapshot[tf] = bars
                 max_age = max(
                     float(self.settings.max_tick_age_seconds) * 2.0,
                     timeframe_to_minutes(tf) * 60.0 * 3.0,
@@ -252,6 +254,7 @@ class DryRunEngine:
                     setup_type=target,
                     symbol=trade_symbol,
                     persist=False,
+                    broker_candles=candle_snapshot,
                 )
                 if proposal.direction not in (TradeDirection.BUY, TradeDirection.SELL):
                     proposal_results.append({
