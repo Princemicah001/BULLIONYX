@@ -34,7 +34,7 @@ def port_open():
 
 def process_running(fragment):
     for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
-        try: raw=cmdline.read_bytes().replace(b"\\0",b" ").decode(errors="ignore")
+        try: raw=cmdline.read_bytes().replace(b"\0",b" ").decode(errors="ignore")
         except OSError: continue
         if int(cmdline.parent.name)==os.getpid(): continue
         if fragment.lower() in raw.lower(): return True
