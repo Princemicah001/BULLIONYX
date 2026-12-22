@@ -131,10 +131,12 @@ async def test_dry_run_generates_risk_checked_review_without_broker_or_journal_w
         def __init__(self, broker, journal, settings):
             assert journal is None  # no proposal or peak-equity writes in the decision pass
 
-        async def evaluate_market(self, setup_type, symbol, persist):
+        async def evaluate_market(self, setup_type, symbol, persist, broker_candles):
             assert setup_type == SetupType.SETUP
             assert symbol == "XAUUSD"
             assert persist is False
+            assert set(broker_candles) == {"M15", "H1", "H4"}
+            assert all(broker_candles.values())
             return expected
 
     monkeypatch.setattr(dry_run_module, "DecisionEngine", FakeDecisionEngine)
