@@ -196,6 +196,14 @@ async def test_mock_broker_account_no_drift_and_sl_tp_trigger():
     assert acc.balance > 10000.0
 
 
+def test_create_broker_passes_mt5_server_time_offset(monkeypatch):
+    settings = _make_settings(mt5_server_utc_offset_hours=2.0)
+    monkeypatch.setattr("gie.trading.broker.get_settings", lambda: settings)
+    broker = create_broker("mt5_demo", symbol="XAUUSD")
+    assert isinstance(broker, MT5Broker)
+    assert broker.server_utc_offset_hours == 2.0
+
+
 def test_create_broker_blocks_mt5_live_by_default(monkeypatch):
     monkeypatch.setattr("gie.trading.broker.get_settings", lambda: _make_settings(broker_type="mt5_live", allow_live_trading=False))
     with pytest.raises(BrokerError, match="ALLOW_LIVE_TRADING"):
