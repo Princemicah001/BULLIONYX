@@ -572,15 +572,15 @@ def stats() -> dict[str, Any]:
                     OR (
                         metadata->>'rights_review' IN
                         ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
-                        AND COALESCE(metadata->>'rights_evidence_url', '') NOT LIKE 'https://%'
+                        AND COALESCE(metadata->>'rights_evidence_url', '') NOT LIKE 'https://%%'
                     )) AS rights_pending,
                 (SELECT COUNT(*) FROM documents WHERE human_decision='accept') AS human_accepted,
                 (SELECT COUNT(*) FROM documents WHERE metadata->>'rights_review' IN
                     ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
-                    AND metadata->>'rights_evidence_url' LIKE 'https://%') AS rights_cleared,
+                    AND metadata->>'rights_evidence_url' LIKE 'https://%%') AS rights_cleared,
                 (SELECT COUNT(*) FROM documents WHERE metadata->>'rights_review' IN
                     ('approved_internal_indexing','public_domain','open_license_verified','permission_granted')
-                    AND COALESCE(metadata->>'rights_evidence_url', '') NOT LIKE 'https://%') AS rights_flags_missing_evidence,
+                    AND COALESCE(metadata->>'rights_evidence_url', '') NOT LIKE 'https://%%') AS rights_flags_missing_evidence,
                 (SELECT COUNT(*) FROM documents d
                     WHERE d.status <> 'duplicate'
                       AND COALESCE(d.content_type, '') <> 'duplicate_reference'
