@@ -520,7 +520,8 @@ def main() -> None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
         print(json.dumps(report, indent=2, default=str))
-        print(f"\\nSaved read-only MT5 dry-run report to {args.out}")
+        print()
+        print(f"Saved read-only MT5 dry-run report to {args.out}")
 
     elif args.command == "trade-evaluate":
         sym = args.symbol or settings.mt5_symbol
