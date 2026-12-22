@@ -2,6 +2,7 @@
 """Read-only live connection check for the configured BULLIONYX MT5 demo broker."""
 from __future__ import annotations
 import asyncio, json, sys
+from datetime import datetime, timezone
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
@@ -24,7 +25,13 @@ async def run_check():
         orders=await broker.get_orders()
         if quote.bid<=0 or quote.ask<=0 or quote.ask<quote.bid:
             raise RuntimeError("Invalid MT5 quote returned for "+symbol)
-        if quote.is_stale(settings.max_tick_age_seconds):
+        quote_age=(datetime.now(timezone.utc)-quote.timestamp).total_seconds()
+        if quote_age < -5:
+            raise RuntimeError(
+                f"MT5 quote timestamp is {abs(quote_age):.0f}s in the future. "
+                "Verify MT5_SERVER_UTC_OFFSET_HOURS and the host system clock."
+            )
+        if quote_age > settings.max_tick_age_seconds:
             raise RuntimeError("MT5 quote is stale; check terminal connection and Market Watch.")
         if not candles: raise RuntimeError("No M1 candles returned for "+symbol)
         return {
