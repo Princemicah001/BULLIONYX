@@ -191,12 +191,9 @@ small{{display:block;margin-top:18px;color:#697482}}
             return HTMLResponse("Username, password and login state are required.", status_code=400)
 
         expected_username = os.getenv("BULLIONYX_OAUTH_USERNAME", "admin")
-        # The old MCP key is accepted only as a migration fallback for the browser
-        # password. A dedicated BULLIONYX_OAUTH_PASSWORD should be configured.
-        expected_password = (
-            os.getenv("BULLIONYX_OAUTH_PASSWORD", "").strip()
-            or os.getenv("BULLIONYX_MCP_API_KEY", "").strip()
-        )
+        # OAuth login credentials are deliberately separate from broker and
+        # legacy connector credentials.
+        expected_password = os.getenv("BULLIONYX_OAUTH_PASSWORD", "").strip()
         if not expected_password:
             return HTMLResponse(
                 "OAuth login is not configured. Set BULLIONYX_OAUTH_PASSWORD on the BULLIONYX host.",
