@@ -729,6 +729,101 @@ class MT5Broker(Broker):
             self._connected = False
             raise BrokerError(f"MT5 operation timed out after {self.request_timeout_seconds:.1f}s") from exc
 
+    async def _start_agent(self) -> None:
+        if self._agent_process is not None and self._agent_process.is_alive() and self._connected:
+            return
+        self._terminate_agent()
+        context = mp.get_context("spawn")
+        parent_conn, child_conn = context.Pipe(duplex=True)
+        process = context.Process(
+            target=_mt5_agent_worker,
+            args=(child_conn, self._agent_config),
+            name="bullionyx-mt5-agent",
+            daemon=True,
+        )
+        process.start()
+        child_conn.close()
+        self._agent_process, self._agent_connection = process, parent_conn
+        deadline = time.monotonic() + self.connect_timeout_seconds
+        while time.monotonic() < deadline:
+            if parent_conn.poll():
+                response = parent_conn.recv()
+                if not response.get("ok"):
+                    error = response.get("error", "unknown startup error")
+                    self._terminate_agent()
+                    raise BrokerError(f"MT5 agent connection failed: {error}")
+                self._backend = response.get("backend")
+                self._connected = True
+                return
+            if not process.is_alive():
+                code = process.exitcode
+                self._terminate_agent()
+                raise BrokerError(f"MT5 agent exited during startup (exit code {code})")
+            await asyncio.sleep(0.05)
+        self._terminate_agent()
+        raise BrokerError(
+            f"MT5 agent connection timed out after {self.connect_timeout_seconds:.1f}s; process terminated"
+        )
+
+    def _terminate_agent(self) -> None:
+        self._connected = False
+        connection, process = self._agent_connection, self._agent_process
+        self._agent_connection = self._agent_process = None
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+        if process is not None:
+            try:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=0.5)
+                    if process.is_alive() and hasattr(process, "kill"):
+                        process.kill()
+                        process.join(timeout=0.5)
+                else:
+                    process.join(timeout=0)
+            except Exception as exc:
+                log.debug("MT5 agent cleanup warning: %s", exc)
+
+    async def _agent_call(self, method: str, *args, timeout: float | None = None, **kwargs):
+        async with self._agent_lock:
+            connection, process = self._agent_connection, self._agent_process
+            if connection is None or process is None or not process.is_alive():
+                self._connected = False
+                raise BrokerNotConnected("Supervised MT5 agent is not running")
+            try:
+                connection.send({"method": method, "args": args, "kwargs": kwargs})
+            except Exception as exc:
+                self._terminate_agent()
+                raise BrokerNotConnected(f"Could not send request to MT5 agent: {exc}") from exc
+
+            wait_seconds = float(timeout) if timeout is not None else self.request_timeout_seconds + 1.0
+            deadline = time.monotonic() + wait_seconds
+            while time.monotonic() < deadline:
+                try:
+                    if connection.poll():
+                        response = connection.recv()
+                        if response.get("ok"):
+                            return response.get("result")
+                        raise BrokerError(
+                            f"MT5 agent {method} failed: {response.get('error', 'unknown error')}"
+                        )
+                except (EOFError, OSError) as exc:
+                    self._terminate_agent()
+                    raise BrokerNotConnected(f"MT5 agent connection lost: {exc}") from exc
+                if not process.is_alive():
+                    code = process.exitcode
+                    self._terminate_agent()
+                    raise BrokerNotConnected(f"MT5 agent exited unexpectedly (exit code {code})")
+                await asyncio.sleep(0.025)
+
+            self._terminate_agent()
+            raise BrokerError(
+                f"MT5 agent operation {method} timed out after {wait_seconds:.1f}s; process terminated"
+            )
+
     def _select_filling_mode(self, mt5: Any, symbol_info: Any) -> int:
         """Choose a filling mode supported by the broker for this symbol."""
         mode_mask = int(getattr(symbol_info, "filling_mode", 0) or 0)
