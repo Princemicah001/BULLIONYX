@@ -613,11 +613,6 @@ def _allowed_hosts() -> list[str]:
     return [value.strip() for value in raw.split(",") if value.strip()]
 
 
-@mcp.custom_route("/healthz", methods=["GET"])
-async def _healthz(_request: Request):
-    return JSONResponse({"ok": True, "service": "bullionyx-mcp", "version": "1.0.0"})
-
-
 _transport = TransportSecuritySettings(allowed_hosts=_allowed_hosts())
 _asgi_app = mcp.streamable_http_app(transport_security=_transport)
 
