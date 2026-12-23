@@ -27,6 +27,40 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - FastAPI endpoints for stats, documents, search and RAG Q&A.
 - Local PDF folder ingestion for PDFs supplied by the user.
 
+## ChatGPT MCP connection (OAuth 2.1)
+
+The trading MCP endpoint uses OAuth authorization-code flow with PKCE. ChatGPT is the OAuth client; BULLIONYX issues short-lived bearer access tokens and rotating refresh tokens. No static API key is entered into ChatGPT.
+
+Configure these variables in the local `.env` before starting the MCP process:
+
+```dotenv
+BULLIONYX_MCP_PUBLIC_URL=https://your-current-public-tunnel-host
+BULLIONYX_OAUTH_USERNAME=admin
+BULLIONYX_OAUTH_PASSWORD=use-a-long-unique-password
+BULLIONYX_OAUTH_DB=./data/bullionyx_oauth.sqlite3
+```
+
+If `BULLIONYX_OAUTH_PASSWORD` is empty, the old `BULLIONYX_MCP_API_KEY` is accepted only as a temporary browser-login password for migration. It is never expected in ChatGPT's MCP request headers.
+
+Start the MCP service from the project root:
+
+```bash
+python -m gie.mcp_server
+```
+
+Expose port `8765` through HTTPS. Keep `BULLIONYX_MCP_PUBLIC_URL` equal to the public origin and add the current tunnel host to `BULLIONYX_MCP_ALLOWED_HOSTS`. If the tunnel hostname changes, update both variables and restart the service.
+
+In ChatGPT, add a custom MCP server using the full endpoint URL `https://your-current-public-tunnel-host/mcp` and select **OAuth** as the authentication method. Complete the BULLIONYX browser login with the username and password above. Do not choose a static bearer-key field or no authentication.
+
+OAuth discovery endpoints:
+
+- `/.well-known/oauth-protected-resource/mcp`
+- `/.well-known/oauth-authorization-server`
+- `/register`, `/authorize`, `/token`
+- `/login`, `/login/callback`
+
+The `trading` scope protects the MCP tools. `offline_access` is advertised and granted so ChatGPT can refresh sessions without repeated login. OAuth clients, authorization codes and tokens are stored in the SQLite database. Keep that database on persistent storage.
+
 ## Important boundaries
 
 1. **No trading decisions or guaranteed returns.** A source score ranks research candidates; it does not prove that a claim is correct or that a strategy has a positive expectancy.
