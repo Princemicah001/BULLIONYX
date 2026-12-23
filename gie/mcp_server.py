@@ -6,7 +6,6 @@ The REST dashboard is deliberately not exposed by this service.
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import logging
 import os
@@ -14,12 +13,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from dotenv import load_dotenv
+from pydantic import AnyHttpUrl
 from mcp.server import MCPServer
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .config import get_settings
+from .oauth import BULLIONYXOauthProvider
 from .trading import dashboard as trading_dashboard
 from .trading.broker import MT5Broker
 from .trading.decision import DecisionEngine
@@ -41,10 +43,36 @@ before execute_approved_trade. Never bypass the server risk engine.
 Demo-only. Never enable or route live-account trading.
 """
 
+# The ngrok/public HTTPS origin must match the URL configured in ChatGPT.
+# Override this whenever the public tunnel hostname changes.
+_mcp_public_url = os.getenv(
+    "BULLIONYX_MCP_PUBLIC_URL",
+    "https://gunpowdery-yousef-intensely.ngrok-free.dev",
+).strip().rstrip("/")
+_mcp_resource_url = f"{_mcp_public_url}/mcp"
+_oauth_scope = "trading"
+_oauth_db_path = os.getenv(
+    "BULLIONYX_OAUTH_DB",
+    str(get_settings().data_dir / "bullionyx_oauth.sqlite3"),
+)
+_oauth_provider = BULLIONYXOauthProvider(_oauth_db_path)
+
 mcp = MCPServer(
     "BULLIONYX",
     instructions=SERVER_INSTRUCTIONS,
     log_level="INFO",
+    auth=AuthSettings(
+        issuer_url=AnyHttpUrl(_mcp_public_url),
+        resource_server_url=AnyHttpUrl(_mcp_resource_url),
+        required_scopes=[_oauth_scope],
+        client_registration_options=ClientRegistrationOptions(
+            enabled=True,
+            valid_scopes=[_oauth_scope],
+            default_scopes=[_oauth_scope],
+        ),
+        validate_token_resource=True,
+    ),
+    auth_server_provider=_oauth_provider,
 )
 
 _execution_lock = asyncio.Lock()
@@ -617,28 +645,22 @@ _transport = TransportSecuritySettings(allowed_hosts=_allowed_hosts())
 _asgi_app = mcp.streamable_http_app(transport_security=_transport)
 
 
-class BearerKeyMiddleware:
-    """Constant-time bearer-key check for the MCP route only."""
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope.get("path") in {"/mcp", "/mcp/"}:
-            expected_key = os.getenv("BULLIONYX_MCP_API_KEY", "").strip()
-            supplied = dict(scope.get("headers", [])).get(b"authorization", b"").decode("latin-1")
-            expected = f"Bearer {expected_key}" if expected_key else ""
-            if not expected_key or not hmac.compare_digest(supplied, expected):
-                response = JSONResponse(
-                    {"error": "unauthorized", "message": "Valid BULLIONYX MCP bearer token required."},
-                    status_code=401 if expected_key else 503,
-                )
-                await response(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
+@mcp.custom_route("/login", methods=["GET"])
+async def oauth_login_page(request: Request):
+    """Browser login page used by the MCP OAuth authorization-code flow."""
+    return await _oauth_provider.login_page(request)
 
 
-app = BearerKeyMiddleware(_asgi_app)
+@mcp.custom_route("/login/callback", methods=["POST"])
+async def oauth_login_callback(request: Request):
+    """Complete browser login and return the short-lived OAuth authorization code."""
+    return await _oauth_provider.login_callback(request)
+
+
+# MCPServer adds OAuth metadata, dynamic client registration, token issuance,
+# protected-resource metadata and bearer-token enforcement automatically.
+# No static BULLIONYX_MCP_API_KEY middleware is used on /mcp.
+app = _asgi_app
 
 
 if __name__ == "__main__":
