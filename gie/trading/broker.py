@@ -989,6 +989,9 @@ class MT5Broker(Broker):
         return mt5, backend
 
     async def connect(self) -> None:
+        if self.process_isolated:
+            await self._start_agent()
+            return
         async with self._lock:
             if self._connected and self._mt5 is not None:
                 return
@@ -1007,6 +1010,15 @@ class MT5Broker(Broker):
                 log.warning("Connected to MT5 but failed selecting symbol %s: %s", self.symbol, exc)
 
     async def disconnect(self) -> None:
+        if self.process_isolated:
+            try:
+                if self._agent_process is not None and self._agent_process.is_alive():
+                    await self._agent_call("__shutdown__", timeout=2.0)
+            except Exception:
+                pass
+            self._terminate_agent()
+            self._connected = False
+            return
         async with self._lock:
             if self._mt5 is not None and self._connected:
                 try:
