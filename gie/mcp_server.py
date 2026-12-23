@@ -14,15 +14,12 @@ from typing import Any
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from pydantic import AnyHttpUrl
 from mcp.server import MCPServer
-from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .config import get_settings
-from .oauth import BULLIONYXOauthProvider
 from .trading import dashboard as trading_dashboard
 from .trading.broker import MT5Broker
 from .trading.decision import DecisionEngine
@@ -44,38 +41,18 @@ before execute_approved_trade. Never bypass the server risk engine.
 Demo-only. Never enable or route live-account trading.
 """
 
-# The ngrok/public HTTPS origin must match the URL configured in ChatGPT.
-# Override this whenever the public tunnel hostname changes.
+# Public HTTPS origin used to validate the hostname forwarded by the tunnel.
+# This is not an authentication mechanism. Anyone who obtains the endpoint URL
+# can call the exposed MCP tools while this temporary no-auth mode is enabled.
 _mcp_public_url = os.getenv(
     "BULLIONYX_MCP_PUBLIC_URL",
     "https://gunpowdery-yousef-intensely.ngrok-free.dev",
 ).strip().rstrip("/")
-_mcp_resource_url = f"{_mcp_public_url}/mcp"
-_oauth_required_scope = "trading"
-_oauth_scopes = ["trading", "offline_access"]
-_oauth_db_path = os.getenv(
-    "BULLIONYX_OAUTH_DB",
-    str(get_settings().data_dir / "bullionyx_oauth.sqlite3"),
-)
-_oauth_provider = BULLIONYXOauthProvider(_oauth_db_path)
 
 mcp = MCPServer(
     "BULLIONYX",
     instructions=SERVER_INSTRUCTIONS,
     log_level="INFO",
-    auth=AuthSettings(
-        issuer_url=AnyHttpUrl(_mcp_public_url),
-        resource_server_url=AnyHttpUrl(_mcp_resource_url),
-        required_scopes=[_oauth_required_scope],
-        client_registration_options=ClientRegistrationOptions(
-            enabled=True,
-            valid_scopes=_oauth_scopes,
-            default_scopes=_oauth_scopes,
-        ),
-        revocation_options=RevocationOptions(enabled=True),
-        validate_token_resource=True,
-    ),
-    auth_server_provider=_oauth_provider,
 )
 
 _execution_lock = asyncio.Lock()
@@ -118,6 +95,16 @@ async def _demo_broker() -> MT5Broker:
 
 def _require_demo_writes_enabled() -> None:
     settings = get_settings()
+    unauthenticated_writes = os.getenv(
+        "BULLIONYX_ENABLE_UNAUTHENTICATED_DEMO_WRITES", "false"
+    ).strip().lower()
+    if unauthenticated_writes not in {"1", "true", "yes", "on"}:
+        raise RuntimeError(
+            "Trading-state changes are disabled while the MCP endpoint is unauthenticated. "
+            "Keep this gate off during connection testing. Only explicitly enable "
+            "BULLIONYX_ENABLE_UNAUTHENTICATED_DEMO_WRITES after accepting that anyone "
+            "with the public MCP URL could invoke demo trading actions."
+        )
     enabled = os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower()
     if enabled not in {"1", "true", "yes", "on"}:
         raise RuntimeError(
@@ -458,6 +445,7 @@ async def approve_trade_proposal(proposal_id: str, user_confirmed: bool) -> dict
     """Record the user's explicit approval of one pending proposal. Does not place an order."""
     if user_confirmed is not True:
         raise RuntimeError("Approval not recorded: user_confirmed must be true after explicit user approval.")
+    _require_demo_writes_enabled()
     await _demo_broker()
     engine = await trading_dashboard.get_execution()
     proposal = engine.get_proposal(proposal_id)
@@ -606,6 +594,7 @@ async def set_trading_kill_switch(enabled: bool, user_confirmed: bool) -> dict[s
     """Enable or disable the BULLIONYX emergency trading kill switch after explicit confirmation."""
     if user_confirmed is not True:
         raise RuntimeError("Kill-switch changes require explicit user confirmation.")
+    _require_demo_writes_enabled()
     journal = trading_dashboard.get_journal()
     journal.set_state("emergency_shutdown", bool(enabled))
     return {"emergency_shutdown": bool(enabled), "updated_at": _now()}
@@ -642,36 +631,18 @@ def _allowed_hosts() -> list[str]:
         "127.0.0.1:*,localhost:*,gunpowdery-yousef-intensely.ngrok-free.dev,gunpowdery-yousef-intensely.ngrok-free.dev:*",
     )
     hosts = [value.strip() for value in raw.split(",") if value.strip()]
-    # Also trust the hostname from the active public OAuth/resource URL. This
-    # avoids a stale hard-coded ngrok hostname blocking a newly assigned tunnel.
+    # Also trust the hostname from the configured public tunnel URL.
     public_host = urlparse(_mcp_public_url).netloc
     if public_host:
         hosts.extend([public_host, f"{public_host}:*"])
     return list(dict.fromkeys(hosts))
 
 
-@mcp.custom_route("/login", methods=["GET"])
-async def oauth_login_page(request: Request):
-    """Browser login page used by the MCP OAuth authorization-code flow."""
-    return await _oauth_provider.login_page(request)
-
-
-@mcp.custom_route("/login/callback", methods=["POST"])
-async def oauth_login_callback(request: Request):
-    """Complete browser login and return the short-lived OAuth authorization code."""
-    return await _oauth_provider.login_callback(request)
-
-
-# Build the Starlette application only after every custom authorization route
-# has been registered on the MCPServer instance.
+# The MCP endpoint intentionally has no authentication during this migration.
+# Trading-state changes remain disabled unless two explicit local environment
+# gates are enabled, in addition to demo-only broker and human-approval checks.
 _transport = TransportSecuritySettings(allowed_hosts=_allowed_hosts())
-_asgi_app = mcp.streamable_http_app(transport_security=_transport)
-
-
-# MCPServer adds OAuth metadata, dynamic client registration, token issuance,
-# protected-resource metadata and bearer-token enforcement automatically.
-# No static BULLIONYX_MCP_API_KEY middleware is used on /mcp.
-app = _asgi_app
+app = mcp.streamable_http_app(transport_security=_transport)
 
 
 if __name__ == "__main__":
