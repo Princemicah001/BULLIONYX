@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     # mt5linux (Wine + RPyC bridge on Linux) connection settings
     mt5linux_host: str = "localhost"
     mt5linux_port: int = 18812
+    mt5_request_timeout_seconds: float = 10.0
+    mt5_connect_timeout_seconds: float = 22.0
+    mt5_heartbeat_timeout_seconds: float = 5.0
+    mt5_process_isolation: bool = True
     # MT5 data timestamps may use broker server wall time rather than UTC.
     # Subtract this offset from raw MT5 timestamps to normalize them to UTC.
     mt5_server_utc_offset_hours: float = 0.0
