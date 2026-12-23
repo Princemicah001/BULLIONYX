@@ -64,6 +64,38 @@ ALLOW_LIVE_TRADING=false
 
 If MT5 is already logged into Exness, login fields may remain blank. Otherwise set the exact demo server name shown in the terminal; do not guess it.
 
+### Connection supervision and data freshness
+
+The production broker created by BULLIONYX runs its MT5 client in a separate,
+supervised process (MT5_PROCESS_ISOLATION=true). The MCP/dashboard process
+communicates with that agent over a private local multiprocessing pipe; the
+existing Wine/RPyC bridge remains bound to loopback. This prevents a blocked
+native MT5/RPyC call from occupying the MCP process's broker thread.
+
+Defaults are:
+
+- MT5_CONNECT_TIMEOUT_SECONDS=22: maximum time allowed for MT5 agent startup.
+- MT5_REQUEST_TIMEOUT_SECONDS=10: maximum RPyC/MT5 request duration.
+- MT5_HEARTBEAT_TIMEOUT_SECONDS=5: deadline for a terminal/account heartbeat.
+- MT5_PROCESS_ISOLATION=true: keep the broker client in a killable child process.
+
+A timed-out or unresponsive agent is terminated. The next broker access creates
+a fresh agent and performs demo-account verification again. The MT5 terminal
+itself is not automatically logged out or restarted.
+
+connector_status now requires a real terminal/account heartbeat, a verified
+DEMO account, a valid fresh bid/ask and a usable fresh M1 candle response before
+it reports connected. Quote age is checked against MAX_TICK_AGE_SECONDS.
+Candle timestamps, chronological ordering, positive OHLC values and OHLC
+high/low consistency are checked; the newest candle may be no older than its
+timeframe plus the configured tick-age tolerance. Missing, malformed,
+future-dated or stale broker data fails closed.
+
+A timeout during an order submission can leave its broker-side outcome
+uncertain if the terminal accepted the order but the response was lost. Do not
+blindly repeat such an action: reconcile MT5 open positions and deal history
+first. The execution journal's per-proposal attempt guard remains in force.
+
 The attached dry-run report connected to MetaQuotes-Demo. That confirms a demo account, but it is not an Exness account. To validate Exness specifically, log into the Exness demo server in the MT5 terminal and set MT5_SERVER to the exact server name displayed by that account.
 
 ### MT5 timestamp normalization
