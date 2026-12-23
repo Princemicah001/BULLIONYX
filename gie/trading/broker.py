@@ -1239,8 +1239,6 @@ class MT5Broker(Broker):
     ) -> BrokerOrder:
         if self.process_isolated:
             return await self._agent_call("place_order", symbol, direction, volume, stop_loss, take_profit, comment, magic)
-        if self.process_isolated:
-            return await self._agent_call("place_order", symbol, direction, volume, stop_loss, take_profit, comment, magic)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
         if direction not in (TradeDirection.BUY, TradeDirection.SELL):
