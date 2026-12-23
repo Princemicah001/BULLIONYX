@@ -17,7 +17,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import multiprocessing as mp
 import random
+import time
 import uuid
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
@@ -675,6 +677,10 @@ class MT5Broker(Broker):
         demo_only: bool = True,
         deviation_points: int = 10,
         server_utc_offset_hours: float = 0.0,
+        request_timeout_seconds: float = 10.0,
+        connect_timeout_seconds: float = 22.0,
+        heartbeat_timeout_seconds: float = 5.0,
+        process_isolated: bool = False,
     ):
         self.symbol = symbol
         self.login = int(login) if login is not None and str(login).strip().isdigit() else login
@@ -688,6 +694,23 @@ class MT5Broker(Broker):
         self.server_utc_offset_hours = float(server_utc_offset_hours)
         if not -14.0 <= self.server_utc_offset_hours <= 14.0:
             raise ValueError("MT5 server UTC offset must be between -14 and +14 hours")
+        self.request_timeout_seconds = max(0.25, float(request_timeout_seconds))
+        self.connect_timeout_seconds = max(1.0, float(connect_timeout_seconds))
+        self.heartbeat_timeout_seconds = max(0.25, float(heartbeat_timeout_seconds))
+        self.process_isolated = bool(process_isolated)
+        self._agent_process = None
+        self._agent_connection = None
+        self._agent_lock = asyncio.Lock()
+        self._agent_config = {
+            "symbol": self.symbol, "login": self.login, "password": self.password,
+            "server": self.server, "path": self.path,
+            "mt5linux_host": self.mt5linux_host, "mt5linux_port": self.mt5linux_port,
+            "demo_only": self.demo_only, "deviation_points": self.deviation_points,
+            "server_utc_offset_hours": self.server_utc_offset_hours,
+            "request_timeout_seconds": self.request_timeout_seconds,
+            "connect_timeout_seconds": self.connect_timeout_seconds,
+            "heartbeat_timeout_seconds": self.heartbeat_timeout_seconds,
+        }
         self._mt5: Any = None
         self._connected = False
         self._spec_cache: dict[str, InstrumentSpec] = {}
@@ -697,8 +720,14 @@ class MT5Broker(Broker):
         self._lock = asyncio.Lock()
 
     async def _run(self, fn, *args, **kwargs):
+        """Run blocking MT5 calls with a bounded await."""
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, lambda: fn(*args, **kwargs))
+        future = loop.run_in_executor(self._executor, lambda: fn(*args, **kwargs))
+        try:
+            return await asyncio.wait_for(future, timeout=self.request_timeout_seconds + 0.5)
+        except asyncio.TimeoutError as exc:
+            self._connected = False
+            raise BrokerError(f"MT5 operation timed out after {self.request_timeout_seconds:.1f}s") from exc
 
     def _select_filling_mode(self, mt5: Any, symbol_info: Any) -> int:
         """Choose a filling mode supported by the broker for this symbol."""
@@ -766,6 +795,20 @@ class MT5Broker(Broker):
             raise BrokerError(f"Unsupported MT5 timeframe: {timeframe}")
         return int(getattr(mt5, attr))
 
+    def _set_rpyc_request_timeout(self, mt5: Any) -> None:
+        """Set a finite RPyC transport deadline for mt5linux."""
+        candidates = [getattr(mt5, "_MetaTrader5__conn", None), getattr(mt5, "_conn", None), getattr(mt5, "conn", None)]
+        try:
+            candidates.extend(vars(mt5).values())
+        except Exception:
+            pass
+        for candidate in candidates:
+            config = getattr(candidate, "_config", None)
+            if isinstance(config, dict):
+                config["sync_request_timeout"] = self.request_timeout_seconds
+                return
+        log.warning("Could not locate mt5linux RPyC config; Python watchdog remains active")
+
     def _connect_sync(self) -> tuple[Any, str]:
         mt5 = None
         backend = ""
@@ -774,7 +817,9 @@ class MT5Broker(Broker):
         # 1. mt5linux (Wine + RPyC bridge on Linux)
         try:
             from mt5linux import MetaTrader5 as MT5Linux  # type: ignore
-            mt5 = MT5Linux(host=self.mt5linux_host, port=self.mt5linux_port, autostart=False)
+            mt5 = MT5Linux(host=self.mt5linux_host, port=self.mt5linux_port,
+                           timeout=max(1, int(self.connect_timeout_seconds)), autostart=False)
+            self._set_rpyc_request_timeout(mt5)
             backend = "mt5linux"
         except Exception as exc:
             errors.append(f"mt5linux: {exc}")
@@ -877,7 +922,19 @@ class MT5Broker(Broker):
             self._mt5 = None
 
     async def is_connected(self) -> bool:
-        return self._connected and self._mt5 is not None
+        if not self._connected or self._mt5 is None:
+            return False
+        try:
+            terminal = await self._run(self._mt5.terminal_info)
+            account = await self._run(self._mt5.account_info)
+            if terminal is None or account is None or getattr(terminal, "connected", True) is False:
+                self._connected = False
+                return False
+            return True
+        except Exception as exc:
+            self._connected = False
+            log.warning("MT5 heartbeat failed: %s", exc)
+            return False
 
     async def resolve_symbol(self, symbol: str) -> str:
         if not self._connected:
