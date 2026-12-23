@@ -1146,7 +1146,19 @@ class MT5Broker(Broker):
                 point=point,
             )
 
-        return await self._run(_fetch)
+        price = await self._run(_fetch)
+        values = (price.bid, price.ask, price.spread_price)
+        if not all(math.isfinite(value) for value in values):
+            raise BrokerError("MT5 returned non-finite quote values")
+        if price.bid <= 0 or price.ask < price.bid:
+            raise BrokerError(f"MT5 returned invalid bid/ask for {price.symbol}: {price.bid}/{price.ask}")
+        age = (datetime.now(timezone.utc) - price.timestamp).total_seconds()
+        max_age = float(get_settings().max_tick_age_seconds)
+        if age < -5:
+            raise BrokerError(f"MT5 quote timestamp is {-age:.1f}s in the future")
+        if age > max_age:
+            raise BrokerError(f"MT5 quote is stale ({age:.1f}s old; maximum {max_age:.1f}s)")
+        return price
 
     async def get_positions(self, symbol: str | None = None) -> list[BrokerPosition]:
         if self.process_isolated: return await self._agent_call("get_positions", symbol)
@@ -1468,7 +1480,35 @@ class MT5Broker(Broker):
                 ))
             return candles
 
-        return await self._run(_fetch)
+        candles = await self._run(_fetch)
+        if not candles:
+            raise BrokerError(f"MT5 returned no {timeframe} candles for {symbol}")
+        candles.sort(key=lambda candle: candle.timestamp)
+        previous = None
+        for candle in candles:
+            values = (candle.open, candle.high, candle.low, candle.close)
+            if not all(math.isfinite(value) and value > 0 for value in values):
+                raise BrokerError(f"MT5 returned invalid OHLC values for {symbol} {timeframe}")
+            if (
+                candle.high < max(candle.open, candle.close)
+                or candle.low > min(candle.open, candle.close)
+                or candle.high < candle.low
+            ):
+                raise BrokerError(f"MT5 returned structurally invalid OHLC candle for {symbol} {timeframe}")
+            if previous is not None and candle.timestamp <= previous:
+                raise BrokerError(f"MT5 returned duplicate {timeframe} candle timestamps")
+            previous = candle.timestamp
+        latest_age = (datetime.now(timezone.utc) - candles[-1].timestamp).total_seconds()
+        if latest_age < -5:
+            raise BrokerError(f"MT5 {timeframe} candle timestamp is {-latest_age:.1f}s in the future")
+        maximum_age = timeframe_to_minutes(timeframe) * 60 + float(
+            get_settings().max_tick_age_seconds
+        )
+        if latest_age > maximum_age:
+            raise BrokerError(
+                f"MT5 {timeframe} candles are stale ({latest_age:.1f}s old; maximum {maximum_age:.1f}s)"
+            )
+        return candles
 
     async def get_history_deals(
         self,
