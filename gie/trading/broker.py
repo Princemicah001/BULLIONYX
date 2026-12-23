@@ -1665,5 +1665,9 @@ def create_broker(
             demo_only=(bt == BrokerType.MT5_DEMO),
             deviation_points=int(settings.max_slippage_points),
             server_utc_offset_hours=float(settings.mt5_server_utc_offset_hours),
+            request_timeout_seconds=float(settings.mt5_request_timeout_seconds),
+            connect_timeout_seconds=float(settings.mt5_connect_timeout_seconds),
+            heartbeat_timeout_seconds=float(settings.mt5_heartbeat_timeout_seconds),
+            process_isolated=bool(settings.mt5_process_isolation),
         )
     raise ValueError(f"Unsupported broker type: {bt}")
