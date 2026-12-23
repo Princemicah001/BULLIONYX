@@ -1,6 +1,7 @@
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -60,8 +61,14 @@ class Settings(BaseSettings):
     mt5_symbols: list[str] = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY"]
 
     # mt5linux (Wine + RPyC bridge on Linux) connection settings
-    mt5linux_host: str = "localhost"
-    mt5linux_port: int = 18812
+    mt5linux_host: str = Field(
+        default="localhost",
+        validation_alias=AliasChoices("MT5_LINUX_HOST", "MT5LINUX_HOST"),
+    )
+    mt5linux_port: int = Field(
+        default=18812,
+        validation_alias=AliasChoices("MT5_LINUX_PORT", "MT5LINUX_PORT"),
+    )
     mt5_request_timeout_seconds: float = 10.0
     mt5_connect_timeout_seconds: float = 22.0
     mt5_heartbeat_timeout_seconds: float = 5.0
