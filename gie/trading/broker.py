@@ -1029,6 +1029,17 @@ class MT5Broker(Broker):
             self._mt5 = None
 
     async def is_connected(self) -> bool:
+        if self.process_isolated:
+            if not self._connected or self._agent_process is None:
+                return False
+            try:
+                healthy = bool(await self._agent_call("is_connected", timeout=self.heartbeat_timeout_seconds))
+                if not healthy:
+                    self._connected = False
+                return healthy
+            except Exception:
+                self._connected = False
+                return False
         if not self._connected or self._mt5 is None:
             return False
         try:
@@ -1044,11 +1055,13 @@ class MT5Broker(Broker):
             return False
 
     async def resolve_symbol(self, symbol: str) -> str:
+        if self.process_isolated: return await self._agent_call("resolve_symbol", symbol)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
         return await self._run(self._resolve_symbol_sync, symbol)
 
     async def get_account(self) -> BrokerAccount:
+        if self.process_isolated: return await self._agent_call("get_account")
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
         info = await self._run(self._mt5.account_info)
@@ -1070,6 +1083,7 @@ class MT5Broker(Broker):
         )
 
     async def get_instrument_spec(self, symbol: str) -> InstrumentSpec:
+        if self.process_isolated: return await self._agent_call("get_instrument_spec", symbol)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
@@ -1106,6 +1120,7 @@ class MT5Broker(Broker):
         return await self._run(_fetch)
 
     async def get_price(self, symbol: str) -> BrokerPrice:
+        if self.process_isolated: return await self._agent_call("get_price", symbol)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
@@ -1134,6 +1149,7 @@ class MT5Broker(Broker):
         return await self._run(_fetch)
 
     async def get_positions(self, symbol: str | None = None) -> list[BrokerPosition]:
+        if self.process_isolated: return await self._agent_call("get_positions", symbol)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
@@ -1168,6 +1184,7 @@ class MT5Broker(Broker):
         return await self._run(_fetch)
 
     async def get_orders(self, symbol: str | None = None) -> list[BrokerOrder]:
+        if self.process_isolated: return await self._agent_call("get_orders", symbol)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
@@ -1208,6 +1225,8 @@ class MT5Broker(Broker):
         comment: str = "",
         magic: int | None = None,
     ) -> BrokerOrder:
+        if self.process_isolated:
+            return await self._agent_call("place_order", symbol, direction, volume, stop_loss, take_profit, comment, magic)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
         if direction not in (TradeDirection.BUY, TradeDirection.SELL):
@@ -1298,6 +1317,7 @@ class MT5Broker(Broker):
         volume: float | None = None,
         comment: str = "",
     ) -> BrokerOrder:
+        if self.process_isolated: return await self._agent_call("close_position", position_ticket, volume, comment)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
@@ -1356,6 +1376,7 @@ class MT5Broker(Broker):
         stop_loss: float | None = None,
         take_profit: float | None = None,
     ) -> BrokerPosition:
+        if self.process_isolated: return await self._agent_call("modify_position", position_ticket, stop_loss, take_profit)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
@@ -1406,6 +1427,7 @@ class MT5Broker(Broker):
         return await self._run(_modify)
 
     async def cancel_order(self, order_ticket: int | str) -> bool:
+        if self.process_isolated: return await self._agent_call("cancel_order", order_ticket)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
@@ -1422,6 +1444,7 @@ class MT5Broker(Broker):
         return await self._run(_cancel)
 
     async def get_candles(self, symbol: str, timeframe: str = "M15", count: int = 200) -> list[Candle]:
+        if self.process_isolated: return await self._agent_call("get_candles", symbol, timeframe, count)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
@@ -1453,6 +1476,7 @@ class MT5Broker(Broker):
         end_time: datetime | None = None,
         symbol: str | None = None,
     ) -> list[BrokerDeal]:
+        if self.process_isolated: return await self._agent_call("get_history_deals", start_time, end_time, symbol)
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
