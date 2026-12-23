@@ -46,14 +46,14 @@ async def test_oauth_pkce_login_exchange_persistence_rotation_and_revocation(tmp
     client = OAuthClientInformationFull(
         client_id="chatgpt-test-client",
         redirect_uris=[redirect_uri],
-        scope="trading",
+        scope="trading offline_access",
         grant_types=["authorization_code", "refresh_token"],
     )
     await provider.register_client(client)
 
     params = AuthorizationParams(
         state="chatgpt-state-123",
-        scopes=["trading"],
+        scopes=["trading", "offline_access"],
         code_challenge="pkce-challenge-placeholder",
         redirect_uri=redirect_uri,
         redirect_uri_provided_explicitly=True,
@@ -87,12 +87,12 @@ async def test_oauth_pkce_login_exchange_persistence_rotation_and_revocation(tmp
     access = await provider_after_restart.load_access_token(tokens.access_token)
     assert access is not None
     assert access.client_id == client.client_id
-    assert access.scopes == ["trading"]
+    assert access.scopes == ["trading", "offline_access"]
     assert access.resource == resource
 
     refresh = await provider_after_restart.load_refresh_token(client, tokens.refresh_token)
     assert refresh is not None
-    rotated = await provider_after_restart.exchange_refresh_token(client, refresh, ["trading"])
+    rotated = await provider_after_restart.exchange_refresh_token(client, refresh, ["trading", "offline_access"])
     assert rotated.refresh_token
     assert await provider_after_restart.load_access_token(tokens.access_token) is None
     assert await provider_after_restart.load_access_token(rotated.access_token) is not None
