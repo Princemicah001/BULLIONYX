@@ -21,23 +21,25 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ~~~
 
-Add the following to the local, untracked .env file. Set the API key to the
-same value configured as the private plugin's Authorization header.
+Add these values to the local, untracked .env file. Use a long unique password
+for the browser authorization page; do not reuse your Exness password.
 
 ~~~dotenv
-BULLIONYX_MCP_API_KEY=REPLACE_WITH_PRIVATE_PLUGIN_TOKEN
-BULLIONYX_MCP_ALLOWED_HOSTS=127.0.0.1:*,localhost:*,gunpowdery-yousef-intensely.ngrok-free.dev,gunpowdery-yousef-intensely.ngrok-free.dev:*
+BULLIONYX_MCP_PUBLIC_URL=https://YOUR-PUBLIC-HOST
+BULLIONYX_MCP_ALLOWED_HOSTS=127.0.0.1:*,localhost:*,YOUR-PUBLIC-HOST,YOUR-PUBLIC-HOST:*
+BULLIONYX_OAUTH_USERNAME=admin
+BULLIONYX_OAUTH_PASSWORD=REPLACE_WITH_A_LONG_RANDOM_PASSWORD
+BULLIONYX_OAUTH_DB_PATH=./data/bullionyx_oauth.sqlite3
 BULLIONYX_ENABLE_DEMO_TRADING=false
 BROKER_TYPE=mt5_demo
 ALLOW_LIVE_TRADING=false
 REQUIRE_HUMAN_APPROVAL=true
 ~~~
 
-BULLIONYX_ENABLE_DEMO_TRADING=false keeps order/position write tools disabled.
-Set it to true only when you are ready to use explicitly confirmed demo actions.
-The connector itself independently requires BROKER_TYPE=mt5_demo, the broker's
-demo-only verification, ALLOW_LIVE_TRADING=false, and
-REQUIRE_HUMAN_APPROVAL=true.
+The OAuth issuer defaults to BULLIONYX_MCP_PUBLIC_URL and the protected resource
+defaults to BULLIONYX_MCP_PUBLIC_URL/mcp. Keep demo trading disabled while
+testing the connection. The OAuth password is only for authorizing ChatGPT;
+it is not your MT5 or Exness password.
 
 ## Run
 
@@ -69,8 +71,9 @@ curl -s http://127.0.0.1:8765/healthz
 curl -i http://127.0.0.1:8765/mcp
 ~~~
 
-/healthz is a minimal liveness check. /mcp must reject requests without the
-plugin's bearer token. The ChatGPT connector sends that token automatically.
+/healthz is a minimal public liveness check. /mcp must reject requests without
+an OAuth bearer token. The MCP OAuth metadata and dynamic client registration
+endpoints are served by the SDK; the browser login is /login.
 
 ## Exposed tools
 
@@ -104,7 +107,10 @@ any manual recovery. No autonomous runner is started by this MCP server.
 
 ## Security
 
-- MCP requests require Authorization: Bearer ...
+- MCP requests require an OAuth Bearer access token issued by the integrated provider.
+- OAuth authorization codes use PKCE; access tokens expire and refresh tokens rotate.
+- OAuth client registration, authorization metadata, protected-resource metadata and revocation are served by the MCP SDK.
+- The browser login password is independent of MT5 credentials. Store the OAuth SQLite database persistently and keep it out of Git.
 - The MCP listener binds to loopback only; ngrok is the only intended ingress.
 - The general FastAPI dashboard and RAG API are not mounted on this service.
 - Live accounts and mock broker mode are blocked by the MCP trading tools.
