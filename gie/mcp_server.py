@@ -641,10 +641,6 @@ def _allowed_hosts() -> list[str]:
     return [value.strip() for value in raw.split(",") if value.strip()]
 
 
-_transport = TransportSecuritySettings(allowed_hosts=_allowed_hosts())
-_asgi_app = mcp.streamable_http_app(transport_security=_transport)
-
-
 @mcp.custom_route("/login", methods=["GET"])
 async def oauth_login_page(request: Request):
     """Browser login page used by the MCP OAuth authorization-code flow."""
@@ -655,6 +651,12 @@ async def oauth_login_page(request: Request):
 async def oauth_login_callback(request: Request):
     """Complete browser login and return the short-lived OAuth authorization code."""
     return await _oauth_provider.login_callback(request)
+
+
+# Build the Starlette application only after every custom authorization route
+# has been registered on the MCPServer instance.
+_transport = TransportSecuritySettings(allowed_hosts=_allowed_hosts())
+_asgi_app = mcp.streamable_http_app(transport_security=_transport)
 
 
 # MCPServer adds OAuth metadata, dynamic client registration, token issuance,
