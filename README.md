@@ -27,31 +27,33 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - FastAPI endpoints for stats, documents, search and RAG Q&A.
 - Local PDF folder ingestion for PDFs supplied by the user.
 
-## ChatGPT MCP connection (temporary no-auth mode)
+## ChatGPT MCP connection (OAuth-protected)
 
-The MT5 MCP server currently runs without OAuth so it can be connected using the ChatGPT custom MCP option **No authentication**. This is a temporary migration configuration, not a production security posture.
-
-Configure the public tunnel origin in the local `.env`:
+The dedicated MT5 MCP endpoint uses the repository's OAuth 2.1 authorization-code
+provider with PKCE and dynamic client registration. Configure the local, untracked
+`.env` file:
 
 ```dotenv
-BULLIONYX_MCP_PUBLIC_URL=https://your-current-public-tunnel-host
-BULLIONYX_ENABLE_UNAUTHENTICATED_DEMO_WRITES=false
+BULLIONYX_MCP_PUBLIC_URL=https://your-public-tunnel-host
+BULLIONYX_OAUTH_USERNAME=admin
+BULLIONYX_OAUTH_PASSWORD=use-a-long-unique-password
+BULLIONYX_OAUTH_DB_PATH=./data/bullionyx_oauth.sqlite3
 BULLIONYX_ENABLE_DEMO_TRADING=false
+BROKER_TYPE=mt5_demo
+ALLOW_LIVE_TRADING=false
+REQUIRE_HUMAN_APPROVAL=true
 ```
 
-Start the MCP service from the project root:
+Start the MCP process with `python -m gie.mcp_server` and tunnel only port
+`8765`. In ChatGPT, configure `https://your-public-tunnel-host/mcp` with
+**OAuth** authentication and complete the BULLIONYX browser login. OAuth protects
+account and tool requests; `/healthz` is intentionally public and returns no
+account data. Keep the OAuth SQLite database on persistent local storage.
 
-```bash
-python -m gie.mcp_server
-```
+Trading writes remain disabled by default. They require the separate local
+demo-trading enable flag, a verified MT5 demo account, live trading disabled,
+and human approval. Never enable live trading through this connector.
 
-Expose port `8765` through HTTPS. Keep `BULLIONYX_MCP_PUBLIC_URL` equal to the public origin and add the current tunnel host to `BULLIONYX_MCP_ALLOWED_HOSTS` if required by the transport host check.
-
-In ChatGPT, add the public endpoint `https://your-current-public-tunnel-host/mcp` and select **No authentication**. Create the plugin, then scan the server tools. The server exposes the existing BULLIONYX MT5 status, account, market data, candles, positions, history, proposals and demo-management tools.
-
-**Temporary security boundary:** anyone who obtains the public MCP URL can call its read tools and inspect returned demo-account information. Trading-state changes (proposal approval, order execution, position close/modify, pending-order cancellation and kill-switch changes) are blocked by default. They require both `BULLIONYX_ENABLE_UNAUTHENTICATED_DEMO_WRITES=true` and `BULLIONYX_ENABLE_DEMO_TRADING=true`, in addition to a positively verified MT5 demo broker, `ALLOW_LIVE_TRADING=false`, and `REQUIRE_HUMAN_APPROVAL=true`. Do not enable those two write flags while this unauthenticated endpoint is exposed publicly. Restore OAuth or put the service behind a private access boundary before enabling trading writes.
-
-The previous OAuth provider implementation is retained in the repository for a later migration, but it is not attached to the running MCP app in this mode.
 ## Important boundaries
 
 1. **No trading decisions or guaranteed returns.** A source score ranks research candidates; it does not prove that a claim is correct or that a strategy has a positive expectancy.
