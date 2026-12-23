@@ -44,8 +44,7 @@ Demo-only. Never enable or route live-account trading.
 """
 
 # Public HTTPS origin used to validate the hostname forwarded by the tunnel.
-# This is not an authentication mechanism. Anyone who obtains the endpoint URL
-# can call the exposed MCP tools while this temporary no-auth mode is enabled.
+# OAuth issuer/resource metadata and the transport host allowlist use this origin.
 _mcp_public_url = os.getenv(
     "BULLIONYX_MCP_PUBLIC_URL",
     "https://gunpowdery-yousef-intensely.ngrok-free.dev",
@@ -121,16 +120,6 @@ async def _demo_broker() -> MT5Broker:
 
 def _require_demo_writes_enabled() -> None:
     settings = get_settings()
-    unauthenticated_writes = os.getenv(
-        "BULLIONYX_ENABLE_UNAUTHENTICATED_DEMO_WRITES", "false"
-    ).strip().lower()
-    if unauthenticated_writes not in {"1", "true", "yes", "on"}:
-        raise RuntimeError(
-            "Trading-state changes are disabled while the MCP endpoint is unauthenticated. "
-            "Keep this gate off during connection testing. Only explicitly enable "
-            "BULLIONYX_ENABLE_UNAUTHENTICATED_DEMO_WRITES after accepting that anyone "
-            "with the public MCP URL could invoke demo trading actions."
-        )
     enabled = os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower()
     if enabled not in {"1", "true", "yes", "on"}:
         raise RuntimeError(
