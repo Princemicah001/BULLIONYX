@@ -1,4 +1,5 @@
 from __future__ import annotations
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 import pytest
@@ -43,3 +44,43 @@ def test_connection_endpoint_reports_read_only_market_telemetry(monkeypatch,tmp_
         assert "login" not in body["account"] and body["account"]["login_suffix"]
     finally:
         reset_dashboard_state()
+
+
+@pytest.mark.asyncio
+async def test_mt5_heartbeat_uses_terminal_and_account_rpc():
+    fake=MagicMock()
+    fake.terminal_info.return_value=SimpleNamespace(connected=False)
+    fake.account_info.return_value=SimpleNamespace(login=123456)
+    broker=MT5Broker(demo_only=True)
+    broker._mt5=fake
+    broker._connected=True
+    try:
+        assert await broker.is_connected() is False
+        fake.terminal_info.return_value=SimpleNamespace(connected=True)
+        broker._connected=True
+        assert await broker.is_connected() is True
+        fake.terminal_info.assert_called()
+        fake.account_info.assert_called()
+    finally:
+        broker._executor.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+async def test_mt5_quote_rejects_stale_tick():
+    fake=MagicMock()
+    fake.symbol_info.return_value=SimpleNamespace(point=0.01)
+    fake.symbol_info_tick.return_value=SimpleNamespace(
+        bid=2600.0,
+        ask=2600.2,
+        time=int(datetime.now(timezone.utc).timestamp())-120,
+    )
+    fake.symbol_select.return_value=True
+    broker=MT5Broker(demo_only=True)
+    broker._mt5=fake
+    broker._connected=True
+    try:
+        with pytest.raises(BrokerError,match="stale"):
+            await broker.get_price("XAUUSD")
+    finally:
+        broker._executor.shutdown(wait=True)
+
