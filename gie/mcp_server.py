@@ -1,0 +1,651 @@
+"""BULLIONYX Model Context Protocol server.
+
+Exposes the existing GIE/MT5 trading engine to ChatGPT over Streamable HTTP.
+The REST dashboard is deliberately not exposed by this service.
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from dotenv import load_dotenv
+from mcp.server import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from .config import get_settings
+from .trading import dashboard as trading_dashboard
+from .trading.broker import MT5Broker
+from .trading.decision import DecisionEngine
+from .trading.types import SetupType, TradeDirection, TradeStatus
+
+load_dotenv()
+log = logging.getLogger("bullionyx.mcp")
+
+SERVER_INSTRUCTIONS = """
+BULLIONYX provides direct, broker-sourced MT5 demo-account tools.
+Always inspect connector_status before analysis. Use get_market_snapshot,
+get_candles, get_account, get_positions and get_pending_orders as needed.
+Use generate_trade_proposal for strategy/risk-engine analysis; do not invent
+quotes, lot sizes, broker status or fills. A proposal is not an order.
+Before an order, present the exact symbol, direction, volume, entry, SL, TP,
+estimated USD risk and proposal ID. Obtain the user's explicit approval,
+call approve_trade_proposal, then obtain explicit execution confirmation
+before execute_approved_trade. Never bypass the server risk engine.
+Demo-only. Never enable or route live-account trading.
+"""
+
+mcp = MCPServer(
+    "BULLIONYX",
+    instructions=SERVER_INSTRUCTIONS,
+    log_level="INFO",
+)
+
+_execution_lock = asyncio.Lock()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if hasattr(value, "isoformat") else (str(value) if value is not None else None)
+
+
+def _allowed_symbol(symbol: str | None) -> str:
+    settings = get_settings()
+    requested = (symbol or settings.mt5_symbol).strip()
+    allowed = {str(x).strip().upper() for x in (settings.mt5_symbols or [])}
+    allowed.add(str(settings.mt5_symbol).strip().upper())
+    if requested.upper() not in allowed:
+        raise ValueError(f"Symbol {requested!r} is not configured in BULLIONYX mt5_symbols.")
+    return requested
+
+
+async def _demo_broker() -> MT5Broker:
+    """Return a connected, positively demo-only MT5 broker or fail closed."""
+    settings = get_settings()
+    if settings.broker_type != "mt5_demo":
+        raise RuntimeError(
+            f"Trading connector is configured as broker_type={settings.broker_type!r}; "
+            "set broker_type=mt5_demo. Mock and live brokers are not accepted."
+        )
+    broker = await trading_dashboard.get_broker()
+    if not isinstance(broker, MT5Broker) or not bool(getattr(broker, "demo_only", False)):
+        raise RuntimeError("SAFETY BLOCK: active broker is not an MT5 demo-only broker.")
+    if not await broker.is_connected():
+        detail = getattr(trading_dashboard, "_broker_last_error", None)
+        raise RuntimeError(f"MT5 demo terminal is not connected: {detail or 'connection unavailable'}")
+    return broker
+
+
+def _require_demo_writes_enabled() -> None:
+    settings = get_settings()
+    enabled = os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower()
+    if enabled not in {"1", "true", "yes", "on"}:
+        raise RuntimeError(
+            "Demo order writes are disabled. Set BULLIONYX_ENABLE_DEMO_TRADING=true "
+            "in the local .env to enable explicitly confirmed demo actions."
+        )
+    if settings.broker_type != "mt5_demo":
+        raise RuntimeError("SAFETY BLOCK: only broker_type=mt5_demo is permitted.")
+    if settings.allow_live_trading:
+        raise RuntimeError("SAFETY BLOCK: ALLOW_LIVE_TRADING must remain false.")
+    if not settings.require_human_approval:
+        raise RuntimeError("SAFETY BLOCK: REQUIRE_HUMAN_APPROVAL must remain true.")
+
+
+def _account_dict(account: Any) -> dict[str, Any]:
+    return {
+        "login": str(account.login),
+        "server": account.server,
+        "currency": account.currency,
+        "balance": account.balance,
+        "equity": account.equity,
+        "margin": account.margin,
+        "free_margin": account.free_margin,
+        "margin_level": account.margin_level,
+        "leverage": account.leverage,
+        "trade_allowed": account.trade_allowed,
+        "updated_at": _iso(account.updated_at),
+    }
+
+
+def _price_dict(price: Any, spec: Any, max_age: float) -> dict[str, Any]:
+    return {
+        "symbol": price.symbol,
+        "bid": price.bid,
+        "ask": price.ask,
+        "mid": price.mid,
+        "spread_price": price.spread_price,
+        "spread_points": price.spread_points,
+        "point": price.point,
+        "timestamp": _iso(price.timestamp),
+        "stale": price.is_stale(max_age),
+        "spec": {
+            "digits": spec.digits,
+            "point": spec.point,
+            "tick_size": spec.tick_size,
+            "tick_value": spec.tick_value,
+            "contract_size": spec.contract_size,
+            "min_lot": spec.min_lot,
+            "max_lot": spec.max_lot,
+            "lot_step": spec.lot_step,
+            "swap_long": spec.swap_long,
+            "swap_short": spec.swap_short,
+            "trade_allowed": spec.trade_allowed,
+        },
+    }
+
+
+def _position_dict(p: Any) -> dict[str, Any]:
+    return {
+        "ticket": str(p.ticket),
+        "symbol": p.symbol,
+        "direction": p.type,
+        "volume_lots": p.volume,
+        "open_price": p.price_open,
+        "current_price": p.price_current,
+        "stop_loss": p.sl,
+        "take_profit": p.tp,
+        "floating_profit_usd": p.profit,
+        "swap": p.swap,
+        "comment": p.comment,
+        "opened_at": _iso(p.time),
+    }
+
+
+def _order_dict(o: Any) -> dict[str, Any]:
+    return {
+        "ticket": str(o.ticket),
+        "symbol": o.symbol,
+        "type": o.type,
+        "volume_lots": o.volume,
+        "entry_price": o.price_open,
+        "stop_loss": o.sl,
+        "take_profit": o.tp,
+        "state": o.state,
+        "placed_at": _iso(o.time_setup),
+        "comment": o.comment,
+    }
+
+
+def _deal_dict(d: Any) -> dict[str, Any]:
+    return {
+        "ticket": str(d.ticket),
+        "order": str(d.order),
+        "position_id": str(d.position_id),
+        "symbol": d.symbol,
+        "type": d.type,
+        "entry": d.entry,
+        "volume_lots": d.volume,
+        "price": d.price,
+        "profit_usd": d.profit,
+        "swap": d.swap,
+        "commission": d.commission,
+        "time": _iso(d.time),
+        "comment": d.comment,
+        "reason": d.reason,
+    }
+
+
+def _proposal_dict(p: Any) -> dict[str, Any]:
+    fundamental = p.fundamental_assessment
+    conditions = p.market_conditions
+    return {
+        "proposal_id": p.proposal_id,
+        "symbol": p.symbol,
+        "setup_type": p.setup_type.value,
+        "timeframe": p.timeframe,
+        "direction": p.direction.value,
+        "entry_price": p.entry_price,
+        "stop_loss": p.stop_loss,
+        "take_profit": p.take_profit,
+        "position_size_lots": p.position_size_lots,
+        "risk_amount_usd": p.risk_amount_usd,
+        "risk_reward_ratio": p.risk_reward_ratio,
+        "confidence_score": p.confidence,
+        "confidence_is_not_win_probability": True,
+        "status": p.status.value,
+        "invalidation": p.invalidation,
+        "reasoning": p.reasoning,
+        "evidence": list(p.evidence or []),
+        "conflicting_evidence": list(p.conflicting_evidence or []),
+        "fundamental": {
+            "net_bias": fundamental.net_bias,
+            "confidence": fundamental.confidence,
+            "real_yields": fundamental.real_yields,
+            "dollar_strength": fundamental.dollar_strength,
+            "news_risk": fundamental.news_risk,
+            "supporting": list(fundamental.supporting_factors or []),
+            "opposing": list(fundamental.opposing_factors or []),
+        } if fundamental else None,
+        "market_conditions": {
+            "condition": conditions.condition.value,
+            "trend_direction": conditions.trend_direction,
+            "trend_strength": conditions.trend_strength,
+            "session": conditions.session,
+            "support_levels": list(conditions.support_levels or []),
+            "resistance_levels": list(conditions.resistance_levels or []),
+        } if conditions else None,
+        "timestamp": _iso(p.timestamp),
+        "rejection_reason": p.rejection_reason,
+    }
+
+
+@mcp.custom_route("/healthz", methods=["GET"])
+async def healthz(_request: Request):
+    # Deliberately returns no account or trading information.
+    return JSONResponse({"ok": True, "service": "bullionyx-mcp", "version": "1.0.0"})
+
+
+@mcp.tool()
+async def connector_status() -> dict[str, Any]:
+    """Check the local MT5 bridge, demo account, quote freshness and safety gates."""
+    settings = get_settings()
+    result: dict[str, Any] = {
+        "service": "BULLIONYX MCP",
+        "checked_at": _now(),
+        "broker_type_configured": settings.broker_type,
+        "demo_only_required": True,
+        "live_trading_allowed": settings.allow_live_trading,
+        "human_approval_required": settings.require_human_approval,
+        "demo_writes_enabled": os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").lower() in {"1", "true", "yes", "on"},
+    }
+    if settings.broker_type != "mt5_demo":
+        result.update({
+            "status": "blocked",
+            "connected": False,
+            "reason": "broker_type must be mt5_demo; Mock and live accounts are blocked.",
+        })
+        return result
+    try:
+        broker = await _demo_broker()
+        account = await broker.get_account()
+        symbol = _allowed_symbol(settings.mt5_symbol)
+        price = await broker.get_price(symbol)
+        spec = await broker.get_instrument_spec(symbol)
+        result.update({
+            "status": "connected",
+            "connected": True,
+            "demo_mode_verified": bool(broker.demo_only),
+            "account": {
+                "login_suffix": str(account.login)[-4:],
+                "server": account.server,
+                "currency": account.currency,
+                "balance": account.balance,
+                "equity": account.equity,
+            },
+            "market": _price_dict(price, spec, settings.max_tick_age_seconds),
+            "open_positions": len(await broker.get_positions()),
+            "pending_orders": len(await broker.get_orders()),
+        })
+    except Exception as exc:
+        result.update({
+            "status": "disconnected",
+            "connected": False,
+            "demo_mode_verified": False,
+            "error": f"{type(exc).__name__}: {exc}",
+        })
+    result["checked_at"] = _now()
+    return result
+
+
+@mcp.tool()
+async def get_account() -> dict[str, Any]:
+    """Read current MT5 demo balance, equity, margin and BULLIONYX daily-loss state."""
+    broker = await _demo_broker()
+    account = await broker.get_account()
+    journal = trading_dashboard.get_journal()
+    return {
+        **_account_dict(account),
+        "daily_realized_loss_usd": await journal.get_daily_loss_usd(),
+        "journal_peak_equity": journal.update_peak_equity(account.equity),
+        "journal_backend": journal.backend,
+        "retrieved_at": _now(),
+    }
+
+
+@mcp.tool()
+async def get_market_snapshot(symbol: str = "XAUUSD") -> dict[str, Any]:
+    """Read a fresh bid/ask quote and MT5 contract specification for a configured symbol."""
+    broker = await _demo_broker()
+    requested = _allowed_symbol(symbol)
+    settings = get_settings()
+    price = await broker.get_price(requested)
+    spec = await broker.get_instrument_spec(requested)
+    return _price_dict(price, spec, settings.max_tick_age_seconds)
+
+
+@mcp.tool()
+async def get_candles(symbol: str = "XAUUSD", timeframe: str = "M15", count: int = 120) -> dict[str, Any]:
+    """Read broker OHLCV candles. Supported timeframes: M1, M5, M15, M30, H1, H4, D1."""
+    broker = await _demo_broker()
+    requested = _allowed_symbol(symbol)
+    tf = timeframe.strip().upper()
+    if tf not in {"M1", "M5", "M15", "M30", "H1", "H4", "D1"}:
+        raise ValueError("Unsupported timeframe. Use M1, M5, M15, M30, H1, H4 or D1.")
+    bounded = max(20, min(int(count), 500))
+    bars = await broker.get_candles(requested, timeframe=tf, count=bounded)
+    return {
+        "symbol": requested,
+        "timeframe": tf,
+        "count": len(bars),
+        "source": "MT5 broker",
+        "candles": [
+            {"timestamp": _iso(c.timestamp), "open": c.open, "high": c.high,
+             "low": c.low, "close": c.close, "volume": c.volume}
+            for c in bars
+        ],
+    }
+
+
+@mcp.tool()
+async def get_positions(symbol: str = "") -> list[dict[str, Any]]:
+    """Read currently open MT5 demo positions, including floating P/L and protective levels."""
+    broker = await _demo_broker()
+    requested = _allowed_symbol(symbol) if symbol.strip() else None
+    return [_position_dict(p) for p in await broker.get_positions(requested)]
+
+
+@mcp.tool()
+async def get_pending_orders(symbol: str = "") -> list[dict[str, Any]]:
+    """Read pending MT5 demo orders without changing them."""
+    broker = await _demo_broker()
+    requested = _allowed_symbol(symbol) if symbol.strip() else None
+    return [_order_dict(o) for o in await broker.get_orders(requested)]
+
+
+@mcp.tool()
+async def get_trade_history(days: int = 7, symbol: str = "") -> list[dict[str, Any]]:
+    """Read broker deal history for the last 1-90 days, with realised P/L and commissions."""
+    broker = await _demo_broker()
+    requested = _allowed_symbol(symbol) if symbol.strip() else None
+    bounded_days = max(1, min(int(days), 90))
+    start = datetime.now(timezone.utc) - timedelta(days=bounded_days)
+    deals = await broker.get_history_deals(start_time=start, symbol=requested)
+    return [_deal_dict(d) for d in deals[-500:]]
+
+
+@mcp.tool()
+async def generate_trade_proposal(
+    setup_type: str = "both",
+    symbol: str = "XAUUSD",
+    timeframe: str = "",
+) -> dict[str, Any]:
+    """Run the existing BULLIONYX strategy and deterministic risk preview; this never places an order."""
+    broker = await _demo_broker()
+    requested = _allowed_symbol(symbol)
+    mode = setup_type.strip().lower()
+    if mode not in {"setup", "scalp", "both"}:
+        raise ValueError("setup_type must be setup, scalp or both.")
+    journal = trading_dashboard.get_journal()
+    engine = DecisionEngine(broker=broker, journal=journal, settings=get_settings())
+    if mode == "both" and not timeframe.strip():
+        proposals = await engine.evaluate_all(mode="both", symbol=requested, persist=True)
+    elif mode == "both":
+        proposals = []
+        for item in (SetupType.SETUP, SetupType.SCALP):
+            proposals.append(await engine.evaluate_market(
+                setup_type=item, timeframe=timeframe.strip().upper(),
+                symbol=requested, persist=True,
+            ))
+    else:
+        kind = SetupType.SCALP if mode == "scalp" else SetupType.SETUP
+        proposals = [await engine.evaluate_market(
+            setup_type=kind,
+            timeframe=timeframe.strip().upper() if timeframe.strip() else None,
+            symbol=requested,
+            persist=True,
+        )]
+    return {
+        "generated_at": _now(),
+        "execution_performed": False,
+        "proposals": [_proposal_dict(p) for p in proposals],
+    }
+
+
+@mcp.tool()
+async def list_trade_proposals(status: str = "", limit: int = 20) -> list[dict[str, Any]]:
+    """List saved BULLIONYX proposals. Optional status: pending_approval, approved, rejected_risk, filled, cancelled."""
+    allowed_statuses = {s.value for s in TradeStatus}
+    chosen = status.strip().lower() or None
+    if chosen and chosen not in allowed_statuses:
+        raise ValueError(f"Invalid status. Allowed: {', '.join(sorted(allowed_statuses))}")
+    rows = trading_dashboard.get_journal().list_proposals(status=chosen, limit=max(1, min(int(limit), 100)))
+    return [_proposal_dict(p) for p in rows]
+
+
+@mcp.tool()
+async def approve_trade_proposal(proposal_id: str, user_confirmed: bool) -> dict[str, Any]:
+    """Record the user's explicit approval of one pending proposal. Does not place an order."""
+    if user_confirmed is not True:
+        raise RuntimeError("Approval not recorded: user_confirmed must be true after explicit user approval.")
+    await _demo_broker()
+    engine = await trading_dashboard.get_execution()
+    proposal = engine.get_proposal(proposal_id)
+    if proposal is None:
+        raise ValueError(f"Proposal {proposal_id!r} was not found.")
+    if proposal.status != TradeStatus.PENDING_APPROVAL:
+        raise RuntimeError(f"Proposal is not pending approval (status={proposal.status.value}).")
+    if proposal.direction not in {TradeDirection.BUY, TradeDirection.SELL} or proposal.stop_loss is None or proposal.take_profit is None:
+        raise RuntimeError("Proposal is not executable: direction, stop-loss and take-profit are mandatory.")
+    approved = engine.approve_proposal(proposal_id, approved_by="explicit ChatGPT user approval")
+    if approved is None:
+        raise RuntimeError("Proposal approval failed.")
+    return _proposal_dict(approved)
+
+
+@mcp.tool()
+async def execute_approved_trade(proposal_id: str, user_confirmed: bool) -> dict[str, Any]:
+    """Execute one approved proposal on MT5 DEMO only after a separate explicit user confirmation."""
+    if user_confirmed is not True:
+        raise RuntimeError("Execution cancelled: user_confirmed must be true after explicit user confirmation.")
+    _require_demo_writes_enabled()
+    broker = await _demo_broker()
+    engine = await trading_dashboard.get_execution()
+    journal = trading_dashboard.get_journal()
+    proposal = engine.get_proposal(proposal_id)
+    if proposal is None:
+        raise ValueError(f"Proposal {proposal_id!r} was not found.")
+    if proposal.status != TradeStatus.APPROVED:
+        raise RuntimeError(f"Proposal must be approved first (current status={proposal.status.value}).")
+    state_key = f"mcp_execution:{proposal_id}"
+    async with _execution_lock:
+        previous = journal.get_state(state_key)
+        if previous:
+            return {
+                "status": "blocked_duplicate_attempt",
+                "proposal_id": proposal_id,
+                "previous_attempt": previous,
+                "message": "This proposal has already entered the execution path. Inspect MT5 positions and history; do not retry it.",
+            }
+        journal.set_state(state_key, {"status": "in_progress", "started_at": _now()})
+        record = await engine.execute_proposal(proposal=proposal)
+        outcome = {
+            "status": record.status.value,
+            "trade_id": record.trade_id,
+            "proposal_id": record.proposal_id,
+            "broker_order_id": record.broker_order_id,
+            "broker_position_ticket": record.broker_position_ticket,
+            "symbol": record.symbol,
+            "direction": record.direction.value,
+            "entry_price": record.entry_price,
+            "stop_loss": record.stop_loss,
+            "take_profit": record.take_profit,
+            "position_size_lots": record.position_size_lots,
+            "risk_amount_usd": record.risk_amount_usd,
+            "rejection_reason": record.rejection_reason,
+        }
+        journal.set_state(state_key, {"status": "attempted", "finished_at": _now(), "result": outcome})
+        return outcome
+
+
+@mcp.tool()
+async def close_demo_position(position_ticket: str, user_confirmed: bool) -> dict[str, Any]:
+    """Close the entire specified MT5 demo position after explicit user confirmation."""
+    if user_confirmed is not True:
+        raise RuntimeError("Close cancelled: explicit user confirmation is required.")
+    _require_demo_writes_enabled()
+    broker = await _demo_broker()
+    positions = await broker.get_positions()
+    position = next((p for p in positions if str(p.ticket) == str(position_ticket)), None)
+    if position is None:
+        raise ValueError(f"Open position {position_ticket!r} was not found.")
+    order = await broker.close_position(position_ticket, comment="BULLIONYX ChatGPT confirmed close")
+    return {
+        "status": order.state,
+        "closed_position_ticket": str(position_ticket),
+        "broker_order_ticket": str(order.ticket),
+        "symbol": order.symbol,
+        "volume_lots": order.volume,
+        "close_price": order.price_open,
+        "timestamp": _now(),
+    }
+
+
+@mcp.tool()
+async def modify_demo_position(
+    position_ticket: str,
+    user_confirmed: bool,
+    stop_loss: float | None = None,
+    take_profit: float | None = None,
+) -> dict[str, Any]:
+    """Tighten or add protective levels on an MT5 demo position; never removes or loosens a stop-loss."""
+    if user_confirmed is not True:
+        raise RuntimeError("Modification cancelled: explicit user confirmation is required.")
+    _require_demo_writes_enabled()
+    if stop_loss is None and take_profit is None:
+        raise ValueError("Provide a new stop_loss and/or take_profit.")
+    broker = await _demo_broker()
+    positions = await broker.get_positions()
+    position = next((p for p in positions if str(p.ticket) == str(position_ticket)), None)
+    if position is None:
+        raise ValueError(f"Open position {position_ticket!r} was not found.")
+    symbol = position.symbol
+    quote = await broker.get_price(symbol)
+    if position.sl is None and stop_loss is None:
+        raise RuntimeError("Position has no stop-loss. Set a protective stop-loss before any other modification.")
+    if stop_loss is not None:
+        if position.type == "buy":
+            if stop_loss >= quote.bid:
+                raise ValueError("A BUY stop-loss must remain below the current bid.")
+            if position.sl is not None and stop_loss <= position.sl:
+                raise ValueError("A BUY stop-loss may only be tightened upward; loosening it is blocked.")
+        else:
+            if stop_loss <= quote.ask:
+                raise ValueError("A SELL stop-loss must remain above the current ask.")
+            if position.sl is not None and stop_loss >= position.sl:
+                raise ValueError("A SELL stop-loss may only be tightened downward; loosening it is blocked.")
+    if take_profit is not None:
+        if position.type == "buy" and take_profit <= quote.ask:
+            raise ValueError("A BUY take-profit must be above the current ask.")
+        if position.type == "sell" and take_profit >= quote.bid:
+            raise ValueError("A SELL take-profit must be below the current bid.")
+    updated = await broker.modify_position(
+        position_ticket,
+        stop_loss=stop_loss,
+        take_profit=take_profit,
+    )
+    return {"status": "modified", "position": _position_dict(updated), "timestamp": _now()}
+
+
+@mcp.tool()
+async def cancel_demo_pending_order(order_ticket: str, user_confirmed: bool) -> dict[str, Any]:
+    """Cancel the specified pending MT5 demo order after explicit user confirmation."""
+    if user_confirmed is not True:
+        raise RuntimeError("Cancellation requires explicit user confirmation.")
+    _require_demo_writes_enabled()
+    broker = await _demo_broker()
+    found = next((o for o in await broker.get_orders() if str(o.ticket) == str(order_ticket)), None)
+    if found is None:
+        raise ValueError(f"Pending order {order_ticket!r} was not found.")
+    cancelled = await broker.cancel_order(order_ticket)
+    return {"status": "cancelled" if cancelled else "not_cancelled", "order_ticket": str(order_ticket)}
+
+
+@mcp.tool()
+async def set_trading_kill_switch(enabled: bool, user_confirmed: bool) -> dict[str, Any]:
+    """Enable or disable the BULLIONYX emergency trading kill switch after explicit confirmation."""
+    if user_confirmed is not True:
+        raise RuntimeError("Kill-switch changes require explicit user confirmation.")
+    journal = trading_dashboard.get_journal()
+    journal.set_state("emergency_shutdown", bool(enabled))
+    return {"emergency_shutdown": bool(enabled), "updated_at": _now()}
+
+
+@mcp.tool()
+async def get_recent_trade_records(limit: int = 25) -> list[dict[str, Any]]:
+    """Read recent records from the BULLIONYX trade journal."""
+    await _demo_broker()
+    records = await trading_dashboard.get_journal().get_all(limit=max(1, min(int(limit), 100)))
+    return [{
+        "trade_id": r.trade_id,
+        "proposal_id": r.proposal_id,
+        "symbol": r.symbol,
+        "direction": r.direction.value,
+        "status": r.status.value,
+        "entry_price": r.entry_price,
+        "stop_loss": r.stop_loss,
+        "take_profit": r.take_profit,
+        "position_size_lots": r.position_size_lots,
+        "risk_amount_usd": r.risk_amount_usd,
+        "broker_order_id": r.broker_order_id,
+        "broker_position_ticket": r.broker_position_ticket,
+        "pnl_usd": r.pnl_usd,
+        "created_at": _iso(r.created_at),
+        "closed_at": _iso(r.closed_at),
+        "rejection_reason": r.rejection_reason,
+    } for r in records]
+
+
+def _allowed_hosts() -> list[str]:
+    raw = os.getenv(
+        "BULLIONYX_MCP_ALLOWED_HOSTS",
+        "127.0.0.1:*,localhost:*,gunpowdery-yousef-intensely.ngrok-free.dev,gunpowdery-yousef-intensely.ngrok-free.dev:*",
+    )
+    return [value.strip() for value in raw.split(",") if value.strip()]
+
+
+@mcp.custom_route("/healthz", methods=["GET"])
+async def _healthz(_request: Request):
+    return JSONResponse({"ok": True, "service": "bullionyx-mcp", "version": "1.0.0"})
+
+
+_transport = TransportSecuritySettings(allowed_hosts=_allowed_hosts())
+_asgi_app = mcp.streamable_http_app(transport_security=_transport)
+
+
+class BearerKeyMiddleware:
+    """Constant-time bearer-key check for the MCP route only."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path") in {"/mcp", "/mcp/"}:
+            expected_key = os.getenv("BULLIONYX_MCP_API_KEY", "").strip()
+            supplied = dict(scope.get("headers", [])).get(b"authorization", b"").decode("latin-1")
+            expected = f"Bearer {expected_key}" if expected_key else ""
+            if not expected_key or not hmac.compare_digest(supplied, expected):
+                response = JSONResponse(
+                    {"error": "unauthorized", "message": "Valid BULLIONYX MCP bearer token required."},
+                    status_code=401 if expected_key else 503,
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app = BearerKeyMiddleware(_asgi_app)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("gie.mcp_server:app", host="127.0.0.1", port=8765, reload=False)
