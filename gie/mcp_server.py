@@ -50,7 +50,8 @@ _mcp_public_url = os.getenv(
     "https://gunpowdery-yousef-intensely.ngrok-free.dev",
 ).strip().rstrip("/")
 _mcp_resource_url = f"{_mcp_public_url}/mcp"
-_oauth_scope = "trading"
+_oauth_required_scope = "trading"
+_oauth_scopes = ["trading", "offline_access"]
 _oauth_db_path = os.getenv(
     "BULLIONYX_OAUTH_DB",
     str(get_settings().data_dir / "bullionyx_oauth.sqlite3"),
@@ -64,11 +65,11 @@ mcp = MCPServer(
     auth=AuthSettings(
         issuer_url=AnyHttpUrl(_mcp_public_url),
         resource_server_url=AnyHttpUrl(_mcp_resource_url),
-        required_scopes=[_oauth_scope],
+        required_scopes=[_oauth_required_scope],
         client_registration_options=ClientRegistrationOptions(
             enabled=True,
-            valid_scopes=[_oauth_scope],
-            default_scopes=[_oauth_scope],
+            valid_scopes=_oauth_scopes,
+            default_scopes=_oauth_scopes,
         ),
         validate_token_resource=True,
     ),
