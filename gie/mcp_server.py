@@ -11,11 +11,12 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from pydantic import AnyHttpUrl
 from mcp.server import MCPServer
-from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -71,6 +72,7 @@ mcp = MCPServer(
             valid_scopes=_oauth_scopes,
             default_scopes=_oauth_scopes,
         ),
+        revocation_options=RevocationOptions(enabled=True),
         validate_token_resource=True,
     ),
     auth_server_provider=_oauth_provider,
@@ -639,7 +641,13 @@ def _allowed_hosts() -> list[str]:
         "BULLIONYX_MCP_ALLOWED_HOSTS",
         "127.0.0.1:*,localhost:*,gunpowdery-yousef-intensely.ngrok-free.dev,gunpowdery-yousef-intensely.ngrok-free.dev:*",
     )
-    return [value.strip() for value in raw.split(",") if value.strip()]
+    hosts = [value.strip() for value in raw.split(",") if value.strip()]
+    # Also trust the hostname from the active public OAuth/resource URL. This
+    # avoids a stale hard-coded ngrok hostname blocking a newly assigned tunnel.
+    public_host = urlparse(_mcp_public_url).netloc
+    if public_host:
+        hosts.extend([public_host, f"{public_host}:*"])
+    return list(dict.fromkeys(hosts))
 
 
 @mcp.custom_route("/login", methods=["GET"])
