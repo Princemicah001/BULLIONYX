@@ -27,20 +27,17 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 - FastAPI endpoints for stats, documents, search and RAG Q&A.
 - Local PDF folder ingestion for PDFs supplied by the user.
 
-## ChatGPT MCP connection (OAuth 2.1)
+## ChatGPT MCP connection (temporary no-auth mode)
 
-The trading MCP endpoint uses OAuth authorization-code flow with PKCE. ChatGPT is the OAuth client; BULLIONYX issues short-lived bearer access tokens and rotating refresh tokens. No static API key is entered into ChatGPT.
+The MT5 MCP server currently runs without OAuth so it can be connected using the ChatGPT custom MCP option **No authentication**. This is a temporary migration configuration, not a production security posture.
 
-Configure these variables in the local `.env` before starting the MCP process:
+Configure the public tunnel origin in the local `.env`:
 
 ```dotenv
 BULLIONYX_MCP_PUBLIC_URL=https://your-current-public-tunnel-host
-BULLIONYX_OAUTH_USERNAME=admin
-BULLIONYX_OAUTH_PASSWORD=use-a-long-unique-password
-BULLIONYX_OAUTH_DB=./data/bullionyx_oauth.sqlite3
+BULLIONYX_ENABLE_UNAUTHENTICATED_DEMO_WRITES=false
+BULLIONYX_ENABLE_DEMO_TRADING=false
 ```
-
-If `BULLIONYX_OAUTH_PASSWORD` is empty, the old `BULLIONYX_MCP_API_KEY` is accepted only as a temporary browser-login password for migration. It is never expected in ChatGPT's MCP request headers.
 
 Start the MCP service from the project root:
 
@@ -48,19 +45,13 @@ Start the MCP service from the project root:
 python -m gie.mcp_server
 ```
 
-Expose port `8765` through HTTPS. Keep `BULLIONYX_MCP_PUBLIC_URL` equal to the public origin and add the current tunnel host to `BULLIONYX_MCP_ALLOWED_HOSTS`. If the tunnel hostname changes, update both variables and restart the service.
+Expose port `8765` through HTTPS. Keep `BULLIONYX_MCP_PUBLIC_URL` equal to the public origin and add the current tunnel host to `BULLIONYX_MCP_ALLOWED_HOSTS` if required by the transport host check.
 
-In ChatGPT, add a custom MCP server using the full endpoint URL `https://your-current-public-tunnel-host/mcp` and select **OAuth** as the authentication method. Complete the BULLIONYX browser login with the username and password above. Do not choose a static bearer-key field or no authentication.
+In ChatGPT, add the public endpoint `https://your-current-public-tunnel-host/mcp` and select **No authentication**. Create the plugin, then scan the server tools. The server exposes the existing BULLIONYX MT5 status, account, market data, candles, positions, history, proposals and demo-management tools.
 
-OAuth discovery endpoints:
+**Temporary security boundary:** anyone who obtains the public MCP URL can call its read tools and inspect returned demo-account information. Trading-state changes (proposal approval, order execution, position close/modify, pending-order cancellation and kill-switch changes) are blocked by default. They require both `BULLIONYX_ENABLE_UNAUTHENTICATED_DEMO_WRITES=true` and `BULLIONYX_ENABLE_DEMO_TRADING=true`, in addition to a positively verified MT5 demo broker, `ALLOW_LIVE_TRADING=false`, and `REQUIRE_HUMAN_APPROVAL=true`. Do not enable those two write flags while this unauthenticated endpoint is exposed publicly. Restore OAuth or put the service behind a private access boundary before enabling trading writes.
 
-- `/.well-known/oauth-protected-resource/mcp`
-- `/.well-known/oauth-authorization-server`
-- `/register`, `/authorize`, `/token`
-- `/login`, `/login/callback`
-
-The `trading` scope protects the MCP tools. `offline_access` is advertised and granted so ChatGPT can refresh sessions without repeated login. OAuth clients, authorization codes and tokens are stored in the SQLite database. Keep that database on persistent storage.
-
+The previous OAuth provider implementation is retained in the repository for a later migration, but it is not attached to the running MCP app in this mode.
 ## Important boundaries
 
 1. **No trading decisions or guaranteed returns.** A source score ranks research candidates; it does not prove that a claim is correct or that a strategy has a positive expectancy.
