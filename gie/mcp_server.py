@@ -16,10 +16,12 @@ from urllib.parse import urlparse
 from dotenv import load_dotenv
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .config import get_settings
+from .oauth import BULLIONYXOauthProvider
 from .trading import dashboard as trading_dashboard
 from .trading.broker import MT5Broker
 from .trading.decision import DecisionEngine
@@ -49,10 +51,34 @@ _mcp_public_url = os.getenv(
     "https://gunpowdery-yousef-intensely.ngrok-free.dev",
 ).strip().rstrip("/")
 
+_oauth_db_path = os.getenv(
+    "BULLIONYX_OAUTH_DB_PATH",
+    str(get_settings().data_dir / "bullionyx_oauth.sqlite3"),
+)
+_oauth_provider = BULLIONYXOauthProvider(_oauth_db_path)
+_mcp_issuer_url = os.getenv("BULLIONYX_MCP_ISSUER_URL", _mcp_public_url).strip().rstrip("/")
+_mcp_resource_url = os.getenv(
+    "BULLIONYX_MCP_RESOURCE_URL", f"{_mcp_public_url}/mcp"
+).strip().rstrip("/")
+
 mcp = MCPServer(
     "BULLIONYX",
     instructions=SERVER_INSTRUCTIONS,
     log_level="INFO",
+    auth_server_provider=_oauth_provider,
+    auth=AuthSettings(
+        issuer_url=_mcp_issuer_url,
+        resource_server_url=_mcp_resource_url,
+        required_scopes=["trading"],
+        scopes_supported=["trading", "offline_access"],
+        validate_token_resource=True,
+        client_registration_options=ClientRegistrationOptions(
+            enabled=True,
+            valid_scopes=["trading", "offline_access"],
+            default_scopes=["trading", "offline_access"],
+        ),
+        revocation_options=RevocationOptions(enabled=True),
+    ),
 )
 
 _execution_lock = asyncio.Lock()
@@ -261,6 +287,18 @@ def _proposal_dict(p: Any) -> dict[str, Any]:
 async def healthz(_request: Request):
     # Deliberately returns no account or trading information.
     return JSONResponse({"ok": True, "service": "bullionyx-mcp", "version": "1.0.0"})
+
+
+@mcp.custom_route("/login", methods=["GET"])
+async def oauth_login(request: Request):
+    """Browser login page used by the MCP OAuth authorization-code flow."""
+    return await _oauth_provider.login_page(request)
+
+
+@mcp.custom_route("/login/callback", methods=["POST"])
+async def oauth_login_callback(request: Request):
+    """Complete browser login and return the one-time OAuth authorization code."""
+    return await _oauth_provider.login_callback(request)
 
 
 @mcp.tool()
@@ -638,9 +676,8 @@ def _allowed_hosts() -> list[str]:
     return list(dict.fromkeys(hosts))
 
 
-# The MCP endpoint intentionally has no authentication during this migration.
-# Trading-state changes remain disabled unless two explicit local environment
-# gates are enabled, in addition to demo-only broker and human-approval checks.
+# OAuth protects all MCP protocol requests. The public health check and browser
+# login routes are intentionally unauthenticated; account/trading tools are not.
 _transport = TransportSecuritySettings(allowed_hosts=_allowed_hosts())
 app = mcp.streamable_http_app(transport_security=_transport)
 
