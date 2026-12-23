@@ -151,6 +151,7 @@ def _account_dict(account: Any) -> dict[str, Any]:
 
 
 def _price_dict(price: Any, spec: Any, max_age: float) -> dict[str, Any]:
+    age_seconds = (datetime.now(timezone.utc) - price.timestamp).total_seconds()
     return {
         "symbol": price.symbol,
         "bid": price.bid,
@@ -160,7 +161,8 @@ def _price_dict(price: Any, spec: Any, max_age: float) -> dict[str, Any]:
         "spread_points": price.spread_points,
         "point": price.point,
         "timestamp": _iso(price.timestamp),
-        "stale": price.is_stale(max_age),
+        "age_seconds": round(age_seconds, 3),
+        "stale": age_seconds > max_age,
         "spec": {
             "digits": spec.digits,
             "point": spec.point,
@@ -316,10 +318,20 @@ async def connector_status() -> dict[str, Any]:
         symbol = _allowed_symbol(settings.mt5_symbol)
         price = await broker.get_price(symbol)
         spec = await broker.get_instrument_spec(symbol)
+        market = _price_dict(price, spec, settings.max_tick_age_seconds)
+        if market["stale"]:
+            raise RuntimeError(
+                f"MT5 quote is stale ({market['age_seconds']:.1f}s old); refusing to verify market data"
+            )
+        candles = await broker.get_candles(symbol, timeframe="M1", count=3)
+        latest_candle_age = (
+            datetime.now(timezone.utc) - candles[-1].timestamp
+        ).total_seconds()
         result.update({
             "status": "connected",
             "connected": True,
             "demo_mode_verified": bool(broker.demo_only),
+            "market_data_verified": True,
             "account": {
                 "login_suffix": str(account.login)[-4:],
                 "server": account.server,
@@ -327,7 +339,15 @@ async def connector_status() -> dict[str, Any]:
                 "balance": account.balance,
                 "equity": account.equity,
             },
-            "market": _price_dict(price, spec, settings.max_tick_age_seconds),
+            "market": market,
+            "candles": {
+                "source": "MT5 broker",
+                "timeframe": "M1",
+                "returned": len(candles),
+                "latest_timestamp": _iso(candles[-1].timestamp),
+                "latest_age_seconds": round(latest_candle_age, 3),
+                "freshness_verified": True,
+            },
             "open_positions": len(await broker.get_positions()),
             "pending_orders": len(await broker.get_orders()),
         })
@@ -378,11 +398,17 @@ async def get_candles(symbol: str = "XAUUSD", timeframe: str = "M15", count: int
         raise ValueError("Unsupported timeframe. Use M1, M5, M15, M30, H1, H4 or D1.")
     bounded = max(20, min(int(count), 500))
     bars = await broker.get_candles(requested, timeframe=tf, count=bounded)
+    latest_age = (datetime.now(timezone.utc) - bars[-1].timestamp).total_seconds()
+    if latest_age < -5:
+        raise RuntimeError("MT5 returned candle data timestamped in the future.")
     return {
         "symbol": requested,
         "timeframe": tf,
         "count": len(bars),
         "source": "MT5 broker",
+        "latest_timestamp": _iso(bars[-1].timestamp),
+        "latest_age_seconds": round(latest_age, 3),
+        "freshness_verified": True,
         "candles": [
             {"timestamp": _iso(c.timestamp), "open": c.open, "high": c.high,
              "low": c.low, "close": c.close, "volume": c.volume}
