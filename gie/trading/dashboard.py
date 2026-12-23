@@ -63,18 +63,30 @@ _state_lock = asyncio.Lock()
 
 async def get_broker() -> Broker:
     global _broker, _broker_last_error
-    async with _state_lock:
+    settings = get_settings()
+    lock_timeout = float(settings.mt5_connect_timeout_seconds + settings.mt5_heartbeat_timeout_seconds + 2.0)
+    try:
+        await asyncio.wait_for(_state_lock.acquire(), timeout=lock_timeout)
+    except asyncio.TimeoutError as exc:
+        raise RuntimeError(
+            f"Timed out waiting {lock_timeout:.1f}s for the broker lifecycle lock"
+        ) from exc
+    try:
         if _broker is None:
-            settings = get_settings()
             _broker = create_broker(settings.broker_type, symbol=settings.mt5_symbol)
         if not await _broker.is_connected():
             try:
                 await _broker.connect()
-                _broker_last_error = None
+                if await _broker.is_connected():
+                    _broker_last_error = None
+                else:
+                    _broker_last_error = "Broker connect returned but active heartbeat failed"
             except Exception as exc:
                 _broker_last_error = f"{type(exc).__name__}: {exc}"
                 log.warning("Dashboard broker connect failed: %s", exc)
         return _broker
+    finally:
+        _state_lock.release()
 
 
 def get_journal() -> TradeJournal:
