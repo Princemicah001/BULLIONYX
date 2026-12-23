@@ -1493,6 +1493,67 @@ class MT5Broker(Broker):
 
 
 # ---------------------------------------------------------------------------
+# Supervised MT5 agent process
+# ---------------------------------------------------------------------------
+
+
+def _mt5_agent_worker(connection, broker_config: dict[str, Any]) -> None:
+    """Own the MT5 client in a killable child process supervised by MCP."""
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    broker = None
+    ready_sent = False
+    try:
+        broker = MT5Broker(**broker_config, process_isolated=False)
+        loop.run_until_complete(broker.connect())
+        connection.send({"ok": True, "backend": broker._backend})
+        ready_sent = True
+        while True:
+            try:
+                request = connection.recv()
+            except EOFError:
+                break
+            method = request.get("method")
+            try:
+                if method == "__shutdown__":
+                    loop.run_until_complete(broker.disconnect())
+                    connection.send({"ok": True, "result": True})
+                    break
+                allowed = {
+                    "is_connected", "resolve_symbol", "get_account",
+                    "get_instrument_spec", "get_price", "get_positions",
+                    "get_orders", "place_order", "close_position",
+                    "modify_position", "cancel_order", "get_candles",
+                    "get_history_deals",
+                }
+                if method not in allowed:
+                    raise BrokerError(f"Unsupported MT5 agent operation: {method}")
+                result = loop.run_until_complete(
+                    getattr(broker, method)(
+                        *request.get("args", ()), **request.get("kwargs", {})
+                    )
+                )
+                connection.send({"ok": True, "result": result})
+            except Exception as exc:
+                connection.send({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+    except Exception as exc:
+        if not ready_sent:
+            try:
+                connection.send({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            except Exception:
+                pass
+    finally:
+        if broker is not None:
+            try:
+                loop.run_until_complete(broker.disconnect())
+            except Exception:
+                pass
+            broker._executor.shutdown(wait=False, cancel_futures=True)
+        loop.close()
+        connection.close()
+
+
+# ---------------------------------------------------------------------------
 # Broker factory
 # ---------------------------------------------------------------------------
 
