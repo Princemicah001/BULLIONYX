@@ -120,7 +120,7 @@ class BULLIONYXOauthProvider(
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         state = params.state or secrets.token_urlsafe(32)
-        scopes = params.scopes or ["trading"]
+        scopes = params.scopes or ["trading", "offline_access"]
         with self._connection() as db:
             db.execute(
                 """
