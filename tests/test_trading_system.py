@@ -617,7 +617,7 @@ async def test_mt5_demo_execution_rejects_unsafe_settings_even_when_called_direc
 
     assert record.status == TradeStatus.REJECTED_RISK
     assert "ALLOW_LIVE_TRADING" in (record.rejection_reason or "")
-    assert await broker.get_positions() == [] if await broker.is_connected() else True
+    assert await broker.is_connected() is False
 
 
 def test_mt5_demo_runner_cannot_enable_autonomous_execution():
