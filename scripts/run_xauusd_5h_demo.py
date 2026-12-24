@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Five-hour XAUUSD-only autonomous MT5 demo session.
+"""Persistent XAUUSD-only autonomous MT5 demo trader.
 
-Runs the existing SETUP/SCALP engine with the deterministic risk and
-execution layers. It records each cycle, refreshes external context, and
-closes only positions opened by this session at the deadline.
+Runs until an account-owner stop request or an optional --hours deadline.
+It logs analysis/execution activity and closes only positions opened by this
+session during orderly shutdown.
 """
 from __future__ import annotations
 
@@ -251,18 +251,18 @@ async def main(hours: float, poll_seconds: float) -> int:
 
     stamp = utc_now().strftime("%Y%m%dT%H%M%SZ")
     out_dir = ROOT / "data" / "overnight"
-    log_path = out_dir / f"xauusd_5h_{stamp}.log"
-    events_path = out_dir / f"xauusd_5h_{stamp}.jsonl"
-    report_path = out_dir / f"xauusd_5h_{stamp}_report.json"
+    log_path = out_dir / f"xauusd_ai_{stamp}.log"
+    events_path = out_dir / f"xauusd_ai_{stamp}.jsonl"
+    report_path = out_dir / f"xauusd_ai_{stamp}_report.json"
     configure_logging(log_path)
 
-    lock_path = out_dir / "xauusd_5h.lock"
+    lock_path = out_dir / "xauusd_ai_session.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     lock_handle = lock_path.open("w")
     try:
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as exc:
-        raise RuntimeError("Another BULLIONYX five-hour runner is already active.") from exc
+        raise RuntimeError("Another BULLIONYX autonomous XAUUSD runner is already active.") from exc
 
     # Overnight-specific caps can only tighten the repository settings.
     settings.max_risk_per_trade_pct = min(float(settings.max_risk_per_trade_pct), 0.25)
@@ -306,7 +306,7 @@ async def main(hours: float, poll_seconds: float) -> int:
     errors = 0
     consecutive_outer_errors = 0
     started = utc_now()
-    deadline = time.monotonic() + hours * 3600
+    deadline = time.monotonic() + hours * 3600 if hours > 0 else None
     initial_balance = None
     initial_equity = None
     external_snapshot: dict[str, Any] = {}
@@ -372,7 +372,7 @@ async def main(hours: float, poll_seconds: float) -> int:
         preflight = {
             "event": "session_started",
             "at": started.isoformat(),
-            "deadline": (started + timedelta(hours=hours)).isoformat(),
+            "deadline": (started + timedelta(hours=hours)).isoformat() if hours > 0 else None,
             "server": account.server,
             "balance": account.balance,
             "equity": account.equity,
@@ -406,7 +406,7 @@ async def main(hours: float, poll_seconds: float) -> int:
             },
         }
         write_jsonl(events_path, preflight)
-        LOG.info("Five-hour XAUUSD demo session starting. Account=%s equity=%.2f", account.server, account.equity)
+        LOG.info("Autonomous XAUUSD demo trader starting. Account=%s equity=%.2f duration=%s", account.server, account.equity, f"{hours:.2f}h" if hours > 0 else "until owner stop")
         LOG.info("Terminal Algo Trading confirmed. XAUUSD candles=%s. Fundamentals=%s",
                  candle_counts, sorted(external_snapshot["fresh_fred"]))
 
@@ -422,12 +422,15 @@ async def main(hours: float, poll_seconds: float) -> int:
             "last_status": "AI analyst active",
         })
         journal.set_state("ai_pause_entries", False)
+        journal.set_state("ai_stop_session", False)
+        journal.set_state("ai_session_trade_ids", [])
         record_activity(journal, {
             "category": "SYSTEM",
-            "title": "Five-hour XAUUSD AI demo session started",
+            "title": "Autonomous XAUUSD AI demo session started",
             "message": (
-                f"Groq {settings.llm_model}; live browser search and strict JSON output passed. "
-                f"MT5 server={account.server}. Session deadline={(started + timedelta(hours=hours)).isoformat()}."
+                f"Groq {settings.llm_model}; verified web research and structured output passed. "
+                f"MT5 server={account.server}. "
+                + (f"Optional time limit: {hours:.2f} hours." if deadline else "Session will run until the account owner stops it.")
             ),
             "status": "running",
         })
@@ -435,7 +438,15 @@ async def main(hours: float, poll_seconds: float) -> int:
         runner.status.running = True
         runner.status.started_at = started.isoformat()
 
-        while time.monotonic() < deadline:
+        while deadline is None or time.monotonic() < deadline:
+            if journal.get_state("ai_stop_session", False):
+                LOG.info("Account owner requested orderly session stop.")
+                write_jsonl(events_path, {"event": "owner_stop_requested", "at": utc_now().isoformat()})
+                break
+            if journal.get_state("emergency_shutdown", False) or settings.emergency_shutdown:
+                LOG.error("Emergency shutdown requested by account owner.")
+                write_jsonl(events_path, {"event": "emergency_stop_requested", "at": utc_now().isoformat()})
+                break
             cycle_started = utc_now()
             try:
                 if not await broker.is_connected():
@@ -512,7 +523,7 @@ async def main(hours: float, poll_seconds: float) -> int:
                     LOG.critical("Stopping after repeated errors; session will reconcile and close its own positions.")
                     break
 
-            remaining = deadline - time.monotonic()
+            remaining = (deadline - time.monotonic()) if deadline is not None else poll_seconds
             if remaining > 0:
                 await asyncio.sleep(min(max(1.0, poll_seconds), remaining))
 
@@ -575,7 +586,7 @@ async def main(hours: float, poll_seconds: float) -> int:
         }
         report_path.write_text(json.dumps(report, indent=2, default=json_default), encoding="utf-8")
         write_jsonl(events_path, {"event": "session_finished", "at": utc_now().isoformat(), "report": report})
-        LOG.info("Session finished. cycles=%d trades=%d closed=%d realized_session_pnl=%.2f equity_change=%.2f",
+        LOG.info("Trader session stopped. cycles=%d trades=%d closed=%d realized_session_pnl=%.2f equity_change=%.2f",
                  cycles, len(records), len(closed_records), realized_pnl, report["equity_change_usd"])
         LOG.info("Report: %s", report_path)
         return 0
@@ -600,7 +611,7 @@ async def main(hours: float, poll_seconds: float) -> int:
                 journal.set_state("ai_session_status", current_session)
                 record_activity(journal, {
                     "category": "SYSTEM",
-                    "title": "Five-hour XAUUSD AI demo session stopped",
+                    "title": "Autonomous XAUUSD AI demo session stopped",
                     "message": "The session runner has stopped. Review the final report and MT5 positions.",
                     "status": "stopped",
                 })
@@ -615,12 +626,17 @@ async def main(hours: float, poll_seconds: float) -> int:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--hours", type=float, default=5.0)
+    parser = argparse.ArgumentParser(
+        description="Run the XAUUSD Groq AI demo trader until stopped (or an optional time limit)."
+    )
+    parser.add_argument(
+        "--hours", type=float, default=0.0,
+        help="Optional automatic stop after this many hours. Default 0 means run indefinitely until stopped.",
+    )
     parser.add_argument("--poll-seconds", type=float, default=10.0)
     args = parser.parse_args()
-    if not (0.25 <= args.hours <= 12.0):
-        raise SystemExit("--hours must be between 0.25 and 12.")
-    if not (5.0 <= args.poll_seconds <= 60.0):
-        raise SystemExit("--poll-seconds must be between 5 and 60.")
+    if args.hours < 0 or args.hours > 168:
+        raise SystemExit("--hours must be 0 (indefinite) or between 0 and 168.")
+    if not (1.0 <= args.poll_seconds <= 60.0):
+        raise SystemExit("--poll-seconds must be between 1 and 60.")
     raise SystemExit(asyncio.run(main(args.hours, args.poll_seconds)))
