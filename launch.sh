@@ -93,6 +93,7 @@ if [[ -z "$START_MCP" ]]; then
   if [[ -n "$MCP_USER" && -n "$MCP_PASSWORD" ]]; then START_MCP=true; else START_MCP=false; fi
 fi
 WINEPREFIX_VALUE="${WINEPREFIX:-${WINEPREFIX_CFG:-$HOME/.mt5}}"
+WINEPREFIX_VALUE="${WINEPREFIX_VALUE/#\~/$HOME}"
 
 usage() {
   cat <<'EOF'
@@ -302,6 +303,10 @@ start_mt5_stack() {
 
   # Prefer the configured/known local bridge server; install the pinned
   # upstream server once when it is not present in the selected Wine prefix.
+  if [[ -n "$server_exe" && ! -f "$server_exe" ]]; then
+    echo "  Configured MT5_SERVER_EXE does not exist; searching known project locations."
+    server_exe=""
+  fi
   if [[ -z "$server_exe" ]]; then
     server_exe="$(find_mt5_server || true)"
   fi
