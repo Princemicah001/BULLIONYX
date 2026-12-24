@@ -463,7 +463,10 @@ stop_stack() {
     if kill -0 "$pid" 2>/dev/null; then
       echo "Trader did not finish within 120 seconds; sending SIGINT so it can run cleanup."
       kill -INT "$pid" 2>/dev/null || true
-      sleep 3
+      tries=0
+      while kill -0 "$pid" 2>/dev/null && (( tries < 60 )); do
+        sleep 0.5; ((tries+=1))
+      done
     fi
   fi
   stop_service trader
