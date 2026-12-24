@@ -4,22 +4,23 @@ This runbook is for the **MT5 demo account only**. The trial is an autonomous XA
 
 ## 1. Required environment
 
-Keep the local `.env` file private and never paste API keys into chat, logs, screenshots or GitHub. Configure four distinct Groq account credentials:
+Keep the local `.env` file private. Use **one active Groq account credential** for this BULLIONYX deployment:
 
 ```dotenv
 LLM_PROVIDER=groq
+GROQ_API_KEY=your_single_groq_account_key
 LLM_BASE_URL=https://api.groq.com/openai/v1
 LLM_MODEL=openai/gpt-oss-20b
-GROQ_API_KEY_1=your_first_account_key
-GROQ_API_KEY_2=your_second_account_key
-GROQ_API_KEY_3=your_third_account_key
-GROQ_API_KEY_4=your_fourth_account_key
 
 AI_TRADER_ENABLED=true
 AI_ANALYSIS_INTERVAL_SECONDS=300
 AI_NEWS_REFRESH_SECONDS=1800
 AI_NEWS_POLL_SECONDS=300
-AI_MAX_CONCURRENT_GROQ_REQUESTS=4
+AI_MAX_CONCURRENT_GROQ_REQUESTS=2
+AI_ORG_MAX_RPM=6
+AI_ORG_MAX_RPD=80
+AI_ORG_MAX_TPM=6500
+AI_ORG_MAX_TPD=180000
 
 BROKER_TYPE=mt5_demo
 MT5_SERVER=MetaQuotes-Demo
@@ -30,9 +31,11 @@ BULLIONYX_ENABLE_DEMO_TRADING=true
 BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true
 ```
 
-Use the exact demo server name displayed in MT5. The four credentials must be unique and belong to the four separate Groq accounts you intend to use. BULLIONYX gives each configured credential its own local quota ledger, health state and failover path. Provider-side limits still apply to each account.
+Do not configure `GROQ_API_KEY_1..4`, `GROQ_API_KEYS`, or several different `LLM_API_KEY_n` values in this deployment. The application rejects multiple-account pooling. Groq's published acceptable-use policy prohibits orchestrating multiple accounts or organisations to exceed published limits. Use one account's permitted quota, keep requests inside the shared local budget, and upgrade/request higher limits through the provider if the workload needs more capacity.
 
-Keep the MT5 terminal open and logged into the intended demo account. Enable the MT5 **Algo Trading** control and **Tools → Options → Expert Advisors → Allow algorithmic trading**. Confirm the local MT5 bridge is running and reachable on the configured host/port. Do not change the configured slippage limit to force an order through.
+The local SQLite quota ledger is shared by the trader and dashboard processes. It conservatively tracks requests/tokens, applies provider cooldowns after HTTP 429, respects retry-after headers and avoids automatic retries that could multiply load. Two bounded in-flight request slots allow the trader and owner chat to remain responsive while sharing the same account budget.
+
+Use the exact demo server name displayed in MT5. Keep the MT5 terminal open and logged into the intended demo account. Enable the MT5 **Algo Trading** control and **Tools → Options → Expert Advisors → Allow algorithmic trading**. Confirm the local MT5 bridge is running and reachable on the configured host/port. Do not change the configured slippage limit to force an order through.
 
 ## 2. Update and validate the repository
 
@@ -46,7 +49,7 @@ python -m compileall -q gie scripts tests
 pytest -q
 ```
 
-The repository's GitHub Actions checks must also pass. The AI release-gate workflow tests structured analyst validation and the independent Groq-account pool without placing trades.
+The repository's GitHub Actions checks must also pass. The AI release-gate workflow tests analyst validation, single-account Groq operation and rate-limit handling without placing trades.
 
 ## 3. Run the non-trading preflight
 
@@ -54,9 +57,9 @@ The repository's GitHub Actions checks must also pass. The AI release-gate workf
 python scripts/run_xauusd_5h_demo.py --preflight-only
 ```
 
-This acquires the session lock, verifies the MT5 demo server and terminal permissions, checks that there are no existing XAUUSD positions or pending orders, checks fresh broker quotes and M5/M15/H1/H4 history, probes all four Groq credentials against the configured model, performs Groq browser research, and tests the exact structured trade-decision schema.
+This acquires the session lock, verifies the MT5 demo server and terminal permissions, checks that there are no existing XAUUSD positions or pending orders, checks fresh broker quotes and M5/M15/H1/H4 history, probes the configured Groq credential against the selected model, performs Groq browser research, and tests the exact structured trade-decision schema.
 
-It **does not submit an order**. Do not proceed if it exits non-zero or reports any Groq account as unverified, rate-limited, disabled or unavailable.
+It **does not submit an order**. Do not proceed if it exits non-zero or reports missing/invalid Groq credentials, a rate limit, unavailable news search, stale market data or disabled MT5 trading permissions.
 
 ## 4. Verify broker order submission separately
 
