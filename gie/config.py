@@ -41,6 +41,24 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_base_url: str = "https://api.groq.com/openai/v1"
     llm_model: str = "openai/gpt-oss-20b"
+    # Additional Groq project keys. All keys within one organisation still
+    # share the organisation-level quotas.
+    groq_api_keys: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("GROQ_API_KEYS", "LLM_API_KEYS"),
+    )
+    groq_api_key_1: str = Field(
+        default="", validation_alias=AliasChoices("GROQ_API_KEY_1", "LLM_API_KEY_1")
+    )
+    groq_api_key_2: str = Field(
+        default="", validation_alias=AliasChoices("GROQ_API_KEY_2", "LLM_API_KEY_2")
+    )
+    groq_api_key_3: str = Field(
+        default="", validation_alias=AliasChoices("GROQ_API_KEY_3", "LLM_API_KEY_3")
+    )
+    groq_api_key_4: str = Field(
+        default="", validation_alias=AliasChoices("GROQ_API_KEY_4", "LLM_API_KEY_4")
+    )
     rag_top_k: int = 8
     rag_min_score: float = 0.15
     rag_fusion_k: int = 60
@@ -58,6 +76,14 @@ class Settings(BaseSettings):
     ai_analysis_interval_seconds: int = 300
     ai_news_refresh_seconds: int = 1800
     ai_llm_timeout_seconds: int = 45
+    ai_min_review_interval_seconds: int = 60
+    ai_position_review_interval_seconds: int = 60
+    ai_event_atr_fraction: float = 0.35
+    ai_org_max_rpm: int = 6
+    ai_org_max_rpd: int = 80
+    ai_org_max_tpm: int = 6500
+    ai_org_max_tpd: int = 180000
+    ai_max_concurrent_groq_requests: int = 4
 
     # --- BULLIONYX trading system settings (Stages 3-7) ---
     broker_type: str = "mock"  # mock | mt5_demo | mt5_live
