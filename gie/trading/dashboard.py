@@ -918,6 +918,7 @@ async def _ai_operational_context() -> dict[str, Any]:
         "preflight": journal.get_state("ai_preflight", {}),
         "session": session,
         "entry_scanning_paused": bool(journal.get_state("ai_pause_entries", False)),
+        "entry_pause_reason": journal.get_state("ai_risk_pause_reason", None),
         "emergency_shutdown": bool(settings.emergency_shutdown or journal.get_state("emergency_shutdown", False)),
         "latest_analysis": journal.get_state("ai_latest_analysis", {}),
         "latest_position_review": journal.get_state("ai_latest_position_review", {}),
@@ -1038,6 +1039,7 @@ async def ai_trader_control(req: AIControlRequest):
         if not isinstance(session, dict) or not session.get("active", False):
             raise HTTPException(status_code=409, detail="No active AI trading session is running. Resume does not start a new session.")
         journal.set_state("ai_pause_entries", False)
+        journal.set_state("ai_risk_pause_reason", None)
         record_activity(journal, {
             "category": "OWNER_CONTROL", "title": "New-entry scanning resumed",
             "message": "The active XAUUSD session may evaluate new entries again, subject to every deterministic safety gate.",
