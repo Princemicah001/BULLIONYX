@@ -51,6 +51,7 @@
             </div>
           </div>
           <div class="controls">
+            <button class="btn gold" id="startBtn">Start autonomous session</button>
             <button class="btn" id="pauseBtn">Pause new entries</button>
             <button class="btn" id="resumeBtn">Resume entries</button>
             <button class="btn" id="gracefulStopBtn">Stop session</button>
@@ -151,8 +152,10 @@
       setText("sessionState",session.active?"AI session running":(session.last_status||"Session not running"));
       setText("winRate",stats.win_rate_pct===null||stats.win_rate_pct===undefined?"—":(stats.win_rate_pct+"%"));
       setText("pnl","Realised P/L "+fmtMoney(stats.realized_net_pnl_usd));
+      $("startBtn").disabled=!!session.active||!!data.emergency_shutdown;
       if(data.entry_scanning_paused){$("pauseBtn").disabled=true;$("resumeBtn").disabled=false;}
       else{$("pauseBtn").disabled=false;$("resumeBtn").disabled=!session.active;}
+      $("gracefulStopBtn").disabled=!session.active;
       $("stopBtn").disabled=!!data.emergency_shutdown;
       if(analysis&&analysis.action){
         const action=String(analysis.action).toUpperCase();
@@ -246,6 +249,21 @@
     try{const result=await api("/api/v1/ai/control",{method:"POST",body:JSON.stringify({action:action})});bubble("assistant","Control result: "+JSON.stringify(result));refreshStatus();refreshFeed();}
     catch(err){bubble("assistant","Control request was not applied: "+err.message);}
   }
+  $("startBtn").addEventListener("click",async function(){
+    if(!window.confirm("Start autonomous XAUUSD trading on the verified MT5 DEMO account? BULLIONYX will manage entries and session-owned exits under the configured risk limits."))return;
+    $("startBtn").disabled=true;
+    try{
+      const result=await api("/api/v1/runner/start",{
+        method:"POST",
+        body:JSON.stringify({mode:"both",symbols:["XAUUSD"],auto_execute:true,poll_seconds:10})
+      });
+      bubble("assistant","Autonomous XAUUSD demo session start accepted. Runner status: "+JSON.stringify(result));
+      refreshStatus();refreshFeed();
+    }catch(err){
+      bubble("assistant","Session did not start. Preflight response: "+err.message);
+      $("startBtn").disabled=false;
+    }
+  });
   $("pauseBtn").addEventListener("click",function(){control("pause_entries");});
   $("resumeBtn").addEventListener("click",function(){control("resume_entries");});
   $("gracefulStopBtn").addEventListener("click",function(){control("stop_session","Stop this BULLIONYX session? New entries will stop and only positions opened by this session will be closed through the guarded MT5 demo adapter. Positions not owned by this session will not be touched.");});
