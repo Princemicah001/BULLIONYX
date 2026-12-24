@@ -53,7 +53,7 @@ python -m compileall -q gie scripts tests
 pytest -q
 ```
 
-Review the repository's existing GitHub checks when available, but do not treat an unavailable CI result as a successful test. The local preflight and broker smoke test below are still required.
+The local test suite and broker preflight are the validation gates for this machine. No remote CI result is assumed.
 
 ## 3. Run the non-trading preflight
 
