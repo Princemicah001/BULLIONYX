@@ -327,13 +327,13 @@ find_mt5_project_launcher() {
         ! -path "$ROOT/node_modules/*" \
         ! -path "*/__pycache__/*" \
         \(
-          -iname '*mt5*launch*.sh' -o -iname '*launch*mt5*.sh' -o
-          -iname '*mt5*start*.sh' -o -iname '*start*mt5*.sh' -o
-          -iname '*mt5*bridge*.sh' -o -iname '*mt5*server*.sh' -o -iname '*mt5*.sh' -o
-          -iname '*mt5*launch*.py' -o -iname '*launch*mt5*.py' -o
-          -iname '*mt5*start*.py' -o -iname '*start*mt5*.py' -o -iname '*mt5*agent*.py' -o
-          -iname '*mt5*launch*.ps1' -o -iname '*launch*mt5*.ps1' -o -iname '*mt5*agent*.ps1' -o
-          \( -path "$ROOT/mt5_agent/*" -a \( -iname 'launch.py' -o -iname 'launcher.py' -o -iname 'start.py' -o -iname 'start_agent.py' -o -iname 'run.py' -o -iname 'run_agent.py' -o -iname 'server.py' -o -iname 'main.py' -o -iname 'agent.py' \) \) -o
+          -iname '*mt5*launch*.sh' -o -iname '*launch*mt5*.sh' -o \
+          -iname '*mt5*start*.sh' -o -iname '*start*mt5*.sh' -o \
+          -iname '*mt5*bridge*.sh' -o -iname '*mt5*server*.sh' -o -iname '*mt5*.sh' -o \
+          -iname '*mt5*launch*.py' -o -iname '*launch*mt5*.py' -o \
+          -iname '*mt5*start*.py' -o -iname '*start*mt5*.py' -o -iname '*mt5*agent*.py' -o \
+          -iname '*mt5*launch*.ps1' -o -iname '*launch*mt5*.ps1' -o -iname '*mt5*agent*.ps1' -o \
+          \( -path "$ROOT/mt5_agent/*" -a \( -iname 'launch.py' -o -iname 'launcher.py' -o -iname 'start.py' -o -iname 'start_agent.py' -o -iname 'run.py' -o -iname 'run_agent.py' -o -iname 'server.py' -o -iname 'main.py' -o -iname 'agent.py' \) \) -o \
           -iname 'launch.sh' -o -iname 'start.sh' -o -iname 'run.sh'
         \) -print0 2>/dev/null | sort -z
     )
