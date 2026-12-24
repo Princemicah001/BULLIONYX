@@ -3,10 +3,11 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from gie.config import Settings
-from gie.trading.broker import BrokerError, MT5Broker, MockBroker
-from gie.trading.dashboard import dashboard_app, reset_dashboard_state
+from gie.trading.broker import BrokerError, MT5Broker, MockBroker, create_broker
+from gie.trading.dashboard import _require_safe_demo_writes, dashboard_app, reset_dashboard_state
 from gie.trading.journal import TradeJournal
 
 @pytest.mark.asyncio
@@ -83,4 +84,27 @@ async def test_mt5_quote_rejects_stale_tick():
             await broker.get_price("XAUUSD")
     finally:
         broker._executor.shutdown(wait=True)
+
+
+
+@pytest.mark.asyncio
+async def test_dashboard_execution_rejects_unsafe_execution_flags(monkeypatch):
+    unsafe_live=Settings(_env_file=None,broker_type="mt5_demo",
+        allow_live_trading=True,require_human_approval=True,mt5_server="Exness-MT5DemoX")
+    monkeypatch.setattr("gie.trading.dashboard.get_settings",lambda:unsafe_live)
+    with pytest.raises(HTTPException,match="ALLOW_LIVE_TRADING"):
+        await _require_safe_demo_writes()
+
+    unsafe_approval=Settings(_env_file=None,broker_type="mt5_demo",
+        allow_live_trading=False,require_human_approval=False,mt5_server="Exness-MT5DemoX")
+    monkeypatch.setattr("gie.trading.dashboard.get_settings",lambda:unsafe_approval)
+    with pytest.raises(HTTPException,match="REQUIRE_HUMAN_APPROVAL"):
+        await _require_safe_demo_writes()
+
+
+def test_live_mt5_broker_is_hard_disabled_even_when_setting_is_true(monkeypatch):
+    settings=Settings(_env_file=None,broker_type="mt5_live",allow_live_trading=True)
+    monkeypatch.setattr("gie.trading.broker.get_settings",lambda:settings)
+    with pytest.raises(BrokerError,match="disabled in this demo-first"):
+        create_broker("mt5_live",symbol="XAUUSD")
 
