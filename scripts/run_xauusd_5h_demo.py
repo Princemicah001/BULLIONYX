@@ -364,8 +364,9 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
     sleep_inhibitor: subprocess.Popen | None = None
 
     try:
-        sleep_inhibitor = start_sleep_inhibitor()
-        LOG.info("System sleep inhibitor acquired for the entire trial.")
+        if not preflight_only:
+            sleep_inhibitor = start_sleep_inhibitor()
+            LOG.info("System sleep inhibitor acquired for the entire trial.")
         await broker.connect()
         connected_here = True
         account = await broker.get_account()
