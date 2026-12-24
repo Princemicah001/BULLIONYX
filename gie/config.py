@@ -171,6 +171,10 @@ class Settings(BaseSettings):
         """This BULLIONYX trading build is exclusively dedicated to XAUUSD."""
         self.mt5_symbol = "XAUUSD"
         self.mt5_symbols = ["XAUUSD"]
+        # Keep the existing RAG/research service on the same selected account
+        # when deployments use the newer GROQ_API_KEY environment variable.
+        if self.groq_api_key and not self.llm_api_key:
+            self.llm_api_key = self.groq_api_key
         return self
 
     @property
