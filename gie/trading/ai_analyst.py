@@ -990,6 +990,95 @@ def summarize_candles(rows: list[Any], timeframe: str, now: datetime | None = No
         ],
     }
 
+
+TRADE_DECISION_MAX_COMPLETION_TOKENS = 800
+
+
+def estimate_groq_request_tokens(system_text: str, prompt_text: str,
+                                 completion_tokens: int) -> int:
+    """Conservative character-based estimate used by the local quota ledger."""
+    total_chars = len(system_text or "") + len(prompt_text or "")
+    return max(1400, (total_chars + max(1, int(completion_tokens)) * 4 + 3) // 4)
+
+
+def compact_decision_context(context: dict[str, Any]) -> dict[str, Any]:
+    """Keep decision-critical evidence while bounding a single XAUUSD prompt."""
+    compact = dict(context)
+
+    frames = context.get("timeframes") or {}
+    compact_frames: dict[str, Any] = {}
+    for timeframe, raw_summary in frames.items():
+        if not isinstance(raw_summary, dict):
+            continue
+        summary = dict(raw_summary)
+        bar_limit = 4 if timeframe in {"M5", "M15"} else 2
+        for key in (
+            "recent_closed_ohlcv",
+            "confirmed_swing_highs",
+            "confirmed_swing_lows",
+            "possible_bullish_fvgs",
+            "possible_bearish_fvgs",
+        ):
+            value = summary.get(key)
+            if isinstance(value, list):
+                limit = bar_limit if key == "recent_closed_ohlcv" else 3
+                summary[key] = value[-limit:]
+        compact_frames[timeframe] = summary
+    compact["timeframes"] = compact_frames
+
+    macro_rows = context.get("raw_macro_observations") or []
+    compact["raw_macro_observations"] = (
+        macro_rows[:8] if isinstance(macro_rows, list) else []
+    )
+
+    macro = dict(context.get("stored_macro_assessment") or {})
+    for key in ("supporting", "opposing"):
+        values = macro.get(key)
+        if isinstance(values, list):
+            macro[key] = [str(value)[:180] for value in values[:4]]
+    compact["stored_macro_assessment"] = macro
+
+    news = context.get("recent_news") or {}
+    if isinstance(news, dict):
+        compact_news = {
+            key: news.get(key)
+            for key in ("status", "provider", "retrieved_at", "model")
+            if news.get(key) is not None
+        }
+        compact_news["briefing"] = str(news.get("briefing") or "")[:1600]
+        compact_news["headlines"] = [
+            {
+                "title": str(row.get("title") or "")[:140],
+                "source": str(row.get("source") or "")[:80],
+                "published_at": str(row.get("published_at") or "")[:40],
+                "url": str(row.get("url") or "")[:220],
+            }
+            for row in (news.get("headlines") or [])[:4]
+            if isinstance(row, dict)
+        ]
+        compact["recent_news"] = compact_news
+
+    research = context.get("retrieved_research") or []
+    compact["retrieved_research"] = [
+        {
+            "title": str(row.get("title") or "")[:120],
+            "source": str(row.get("source") or "")[:80],
+            "published_at": str(row.get("published_at") or "")[:40],
+            "scope": str(row.get("scope") or "")[:60],
+            "passage": str(row.get("passage") or "")[:360],
+        }
+        for row in research[:3]
+        if isinstance(row, dict)
+    ]
+
+    guidance = context.get("owner_guidance") or []
+    compact["owner_guidance"] = [
+        str(item)[:240] for item in guidance[-5:]
+    ] if isinstance(guidance, list) else []
+
+    return compact
+
+
 class AITradingAnalyst:
     def __init__(self, settings, journal=None):
         self.settings, self.journal = settings, journal
