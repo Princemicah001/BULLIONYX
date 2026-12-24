@@ -100,7 +100,7 @@ Then open:
 
     http://127.0.0.1:8001/ai
 
-Keep the console on your computer. The dashboard/chat endpoints currently do not provide user authentication; do not expose this service through a public tunnel, reverse proxy or public DNS. The AI page offers optional browser desktop alerts. Click Enable alerts and leave the local page open to receive notifications while it is in the background. The Groq status label shows the selected account's readiness and local quota usage.
+Keep the console on your computer. The dashboard/chat endpoints currently do not provide user authentication; do not expose this service through a public tunnel, reverse proxy or public DNS. The AI page offers optional browser desktop alerts. Click Enable alerts and leave the local page open to receive notifications while it is in the background. The Groq status label shows the selected account's readiness. Configure only one active key; the application rejects multiple distinct keys rather than pooling different accounts.
 
 You can ask the trader questions such as:
 - What have you done so far?
