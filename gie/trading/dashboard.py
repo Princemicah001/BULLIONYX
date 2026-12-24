@@ -952,6 +952,11 @@ async def ai_chat(req: AIChatRequest):
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"AI chat unavailable: {type(exc).__name__}: {exc}") from exc
 
+    # Re-read after record_activity() so an ADVICE event logged above is
+    # retained in the same persistent conversation history.
+    history = journal.get_state("ai_chat_history", [])
+    if not isinstance(history, list):
+        history = []
     now = datetime.now(timezone.utc).isoformat()
     history.extend([
         {"role": "user", "content": message, "at": now},
