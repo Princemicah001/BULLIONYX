@@ -25,6 +25,7 @@ from .oauth import BULLIONYXOauthProvider
 from .trading import dashboard as trading_dashboard
 from .trading.broker import MT5Broker
 from .trading.decision import DecisionEngine
+from .trading.ai_analyst import AITradingAnalyst
 from .trading.types import SetupType, TradeDirection, TradeStatus
 
 load_dotenv()
@@ -362,7 +363,16 @@ async def connector_status() -> dict[str, Any]:
         "quote_verified": False,
         "candles_verified": False,
         "market_data_verified": False,
+        "ai_trader_enabled": bool(settings.ai_trader_enabled),
+        "ai_trader_configured": False,
+        "groq_pool": {},
+        "ai_trader_config_error": None,
     }
+    analyst = AITradingAnalyst(settings)
+    ai_pool_status = analyst.pool_status()
+    result["ai_trader_configured"] = analyst.configured
+    result["groq_pool"] = ai_pool_status
+    result["ai_trader_config_error"] = ai_pool_status.get("configuration_error")
     if settings.broker_type != "mt5_demo":
         result.update({
             "status": "blocked",
@@ -493,7 +503,10 @@ async def connector_status() -> dict[str, Any]:
         and not settings.emergency_shutdown
     )
     result["autonomous_trading_ready"] = bool(
-        result["trading_ready"] and _autonomous_demo_enabled()
+        result["trading_ready"]
+        and _autonomous_demo_enabled()
+        and settings.ai_trader_enabled
+        and analyst.configured
     )
     if not result["execution_safety_verified"]:
         result["execution_safety_block"] = (
@@ -672,6 +685,13 @@ async def start_autonomous_demo_trading(
     if selected_mode not in {"setup", "scalp", "both"}:
         raise ValueError("mode must be one of: setup, scalp, both.")
     settings = get_settings()
+    # Apply the same conservative autonomous-demo caps as the local trial launcher.
+    settings.max_risk_per_trade_pct = min(float(settings.max_risk_per_trade_pct), 0.25)
+    settings.max_daily_loss_pct = min(float(settings.max_daily_loss_pct), 1.0)
+    settings.max_drawdown_pct = min(float(settings.max_drawdown_pct), 2.0)
+    settings.max_simultaneous_positions = min(int(settings.max_simultaneous_positions), 1)
+    settings.max_positions_per_symbol = min(int(settings.max_positions_per_symbol), 1)
+    settings.max_total_exposure_pct = min(float(settings.max_total_exposure_pct), 10.0)
     broker = await _demo_broker()
     status = await connector_status()
     if not status.get("autonomous_trading_ready"):
@@ -680,10 +700,26 @@ async def start_autonomous_demo_trading(
             "autonomous_trading_ready=true before the runner can start."
         )
 
+    if settings.ai_trader_enabled:
+        analyst = AITradingAnalyst(settings, journal=trading_dashboard.get_journal())
+        try:
+            await analyst.preflight()
+        except Exception as exc:
+            raise RuntimeError(
+                "Groq AI trader preflight failed; autonomous session was not started: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+
     requested_symbols = symbols if symbols else (settings.mt5_symbols or [settings.mt5_symbol])
     selected_symbols = list(dict.fromkeys(_allowed_symbol(s) for s in requested_symbols))
     if not selected_symbols:
         raise RuntimeError("No MT5 symbols are configured for autonomous analysis.")
+
+    if await broker.get_positions("XAUUSD") or await broker.get_orders("XAUUSD"):
+        raise RuntimeError(
+            "Autonomous start blocked: existing XAUUSD positions or pending orders "
+            "must be reconciled before an isolated demo session."
+        )
 
     # Validate executable broker data for every selected symbol before starting.
     for symbol in selected_symbols:
