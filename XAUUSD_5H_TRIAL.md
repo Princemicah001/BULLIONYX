@@ -81,13 +81,52 @@ This sends one market order only after the explicit confirmation flag, verifies 
 
 The smoke-test position remains open with its protective stops. **Close that test position manually in MT5 and confirm there are no XAUUSD pending orders before starting the isolated five-hour session.** The standalone trial intentionally refuses to start when any pre-existing XAUUSD exposure is present.
 
-## 5. Start the five-hour trial
+## 5. Start the full BULLIONYX stack with one command
+
+Make the launcher executable once:
 
 ```bash
-python scripts/run_xauusd_5h_demo.py --hours 5 --poll-seconds 10
+chmod +x launch.sh
 ```
 
-The launcher acquires a system sleep inhibitor for the session and refuses to start if `systemd-inhibit` is unavailable. Keep the terminal process running and keep the MT5 terminal/bridge online. The launcher applies these maximum trial caps, even if the general configuration is higher:
+For the five-hour autonomous demo run:
+
+```bash
+./launch.sh start --hours 5 --poll-seconds 10
+```
+
+The supervisor checks/starts PostgreSQL (Docker Compose), starts or reuses the MT5 terminal and RPyC bridge, starts the research API and trading dashboard, runs the non-trading preflight, and only then starts the autonomous XAUUSD runner. The MCP server is optional; enable `BULLIONYX_START_MCP=true` and configure OAuth credentials to include it.
+
+For MT5 auto-start, `.env` can include:
+
+```dotenv
+WINEPREFIX=/absolute/path/to/your/wine/prefix
+MT5_TERMINAL_PATH=/absolute/path/to/terminal64.exe
+MT5_SERVER_EXE=/absolute/path/to/mt5server.exe
+BULLIONYX_START_POSTGRES=true
+BULLIONYX_START_RAG_API=true
+BULLIONYX_START_MCP=false
+```
+
+The launcher also checks the common default Wine installation locations. Set the two MT5 executable paths explicitly if your installation differs. Keep MT5 logged into the intended demo account and ensure Algo Trading is enabled. The RPyC server normally listens on port 18812. If the bridge is already running, the launcher reuses it rather than starting a duplicate.
+
+Useful lifecycle commands:
+
+```bash
+./launch.sh status
+./launch.sh logs trader
+./launch.sh logs dashboard
+./launch.sh logs mt5-bridge
+./launch.sh stop
+```
+
+The supervisor performs the non-trading preflight itself. It refuses to start the trader if the preflight fails. For a standalone preflight without starting the stack/session, run:
+
+```bash
+python scripts/run_xauusd_5h_demo.py --preflight-only
+```
+
+The autonomous runner acquires a system sleep inhibitor for the session and refuses to start if `systemd-inhibit` is unavailable. Keep the machine, MT5 terminal and bridge online throughout the trial. The runner applies these maximum trial caps, even if the general configuration is higher:
 
 - Risk per trade: 0.25% of equity.
 - Daily loss stop: 1%.
@@ -100,13 +139,12 @@ The trial ends after five hours or an owner stop request. A normal stop closes o
 
 ## 6. Trader chat and controls
 
-In a separate terminal, start the local console:
+The one-command launcher starts the dashboard and AI Trader chat automatically. Open:
 
-```bash
-gie trade-dashboard --host 127.0.0.1 --port 8001
-```
+- Trading terminal: **http://127.0.0.1:8001/**
+- AI Trader chat: **http://127.0.0.1:8001/ai**
 
-Open **http://127.0.0.1:8001/ai**. Keep it bound to localhost; do not expose the unauthenticated local dashboard directly to the public internet. Enable browser notifications in the console to receive desktop alerts while the page remains open.
+The AI Trader page is a persistent two-way conversation. It receives new engine activity over a live WebSocket and also retains chat history and activity in the journal. Ask about current thesis, no-entry decisions, position management, trades, performance, risk state and upcoming catalysts. Keep the dashboard bound to localhost; do not expose the unauthenticated local dashboard directly to the public internet. Enable browser notifications in the console to receive desktop alerts while the page remains open.
 
 Ask BULLIONYX what it has done, its current market thesis, why it is waiting, its latest confidence, positions, execution outcomes, risk status, news catalysts and session statistics. To save durable guidance for subsequent reviews, begin a message with `Advice:`, `Guidance:` or `For future trades:`. Guidance cannot override hard risk limits or authorize live trading.
 
@@ -119,6 +157,8 @@ The controls have distinct effects:
 
 ## 7. Logs and final report
 
-The launcher writes timestamped logs, JSONL event records and a final JSON report beneath `data/overnight/`. Preserve these files. The final report records analysis cycles, NO ENTRY decisions, proposed trades, executions, closed positions, realized session P/L, equity change, errors and the latest AI analysis.
+The supervisor writes service logs under `data/runtime/logs/`; use `./launch.sh logs trader`, `./launch.sh logs dashboard` or `./launch.sh logs mt5-bridge` to follow them. The trader also writes timestamped logs, JSONL event records and a final JSON report beneath `data/overnight/`. Preserve these files. The final report records analysis cycles, NO ENTRY decisions, proposed trades, executions, closed positions, realised session P/L, equity change, errors and the latest AI analysis.
+
+Run `./launch.sh stop` for an orderly shutdown. It requests the trader to stop, allows the trader's session cleanup to run, and then stops the launcher-managed MCP, dashboard, research API and MT5 bridge. It deliberately leaves the MetaTrader desktop terminal open for account inspection. Any positions still open after shutdown must be checked in MT5.
 
 A successful preflight and a verified smoke-test fill establish that the dependencies and order path worked at the time of testing. They do not guarantee that market conditions will produce an eligible setup, that every later broker request will fill, or that the system will be profitable.
