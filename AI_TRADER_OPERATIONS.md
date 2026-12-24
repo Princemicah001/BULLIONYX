@@ -18,7 +18,9 @@ If the LLM fails, the market data is incomplete, its proposal fails plan validat
 
 ## Groq configuration
 
-Use an API key generated in your own Groq account. Never put it in GitHub, a chat message, screenshots or this repository.
+Use the four keys from your four separate Groq accounts. For the pool to provide four independent organisation budgets, each key must belong to a genuinely separate Groq organisation/account. Different projects under one organisation are not four independent organisation ceilings: project request limits remain bounded by the organisation, and some token limits are organisation-wide. See the official [Groq rate-limit documentation](https://console.groq.com/docs/rate-limits) and [project documentation](https://console.groq.com/docs/projects).
+
+Never put keys in GitHub, a chat message, screenshots or this repository.
 
 In the project directory, edit the local .env file:
 
@@ -28,7 +30,10 @@ In the project directory, edit the local .env file:
 Set or confirm these values:
 
     LLM_PROVIDER=groq
-    LLM_API_KEY=YOUR_GROQ_API_KEY
+    GROQ_API_KEY_1=YOUR_FIRST_ACCOUNT_KEY
+    GROQ_API_KEY_2=YOUR_SECOND_ACCOUNT_KEY
+    GROQ_API_KEY_3=YOUR_THIRD_ACCOUNT_KEY
+    GROQ_API_KEY_4=YOUR_FOURTH_ACCOUNT_KEY
     LLM_BASE_URL=https://api.groq.com/openai/v1
     LLM_MODEL=openai/gpt-oss-20b
 
@@ -37,6 +42,16 @@ Set or confirm these values:
     AI_MAX_STOP_ATR=3.5
     AI_ANALYSIS_INTERVAL_SECONDS=300
     AI_NEWS_REFRESH_SECONDS=1800
+    AI_NEWS_POLL_SECONDS=300
+    AI_MIN_REVIEW_INTERVAL_SECONDS=15
+    AI_POSITION_REVIEW_INTERVAL_SECONDS=60
+    AI_EXIT_MIN_CONFIDENCE=0.80
+    AI_EVENT_ATR_FRACTION=0.35
+    AI_ORG_MAX_RPM=6
+    AI_ORG_MAX_RPD=80
+    AI_ORG_MAX_TPM=6500
+    AI_ORG_MAX_TPD=180000
+    AI_MAX_CONCURRENT_GROQ_REQUESTS=4
     AI_LLM_TIMEOUT_SECONDS=45
 
 The default cadence is one structured decision review every five minutes, with a separate browser-based news briefing every 30 minutes. A five-hour session therefore uses roughly 60 structured analysis calls plus about 10 news refreshes, before interactive chat requests. Actual Groq limits are account/model dependent; check the limits in your Groq dashboard before starting.
@@ -88,7 +103,7 @@ Then open:
 
     http://127.0.0.1:8001/ai
 
-Keep the console on your computer. The dashboard/chat endpoints currently do not provide user authentication; do not expose this service through a public tunnel, reverse proxy or public DNS. The AI page offers optional browser desktop alerts. Click Enable alerts and leave the local page open to receive notifications while it is in the background.
+Keep the console on your computer. The dashboard/chat endpoints currently do not provide user authentication; do not expose this service through a public tunnel, reverse proxy or public DNS. The AI page offers optional browser desktop alerts. Click Enable alerts and leave the local page open to receive notifications while it is in the background. The Groq status label shows the number of healthy configured accounts.
 
 You can ask the trader questions such as:
 - What have you done so far?
@@ -110,11 +125,11 @@ Do not start the runner from old instructions or an old terminal process. Pull t
     source .venv/bin/activate
     python -m compileall -q gie scripts/run_xauusd_5h_demo.py
 
-Then start the five-hour demo session:
+Then start the autonomous demo trader. It runs indefinitely until you request an orderly stop or emergency stop:
 
-    python scripts/run_xauusd_5h_demo.py --hours 5 --poll-seconds 10
+    python scripts/run_xauusd_5h_demo.py --poll-seconds 10
 
-The launcher refuses to start unless:
+An optional timed run is still available, for example --hours 5. The launcher refuses to start unless:
 - broker type is MT5 demo, the exact intended demo server matches, and live trading remains disabled;
 - autonomous-demo and demo-write opt-in flags are set;
 - MT5 terminal Algo Trading/API permission is enabled;
@@ -122,7 +137,7 @@ The launcher refuses to start unless:
 - there are no pre-existing XAUUSD positions or pending orders;
 - Groq structured output and live browser news search pass preflight.
 
-The five-hour script tightens risk to at most 0.25% of equity per trade, 1% daily loss, 2% drawdown, one simultaneous position and 10% total exposure. Your repository-level limits may make these caps tighter, never looser. The launcher logs events and creates a final JSON report under data/overnight/; it closes only positions opened by that session at the deadline.
+The autonomous script tightens risk to at most 0.25% of equity per trade, 1% daily loss, 2% drawdown, one simultaneous position and 10% total exposure. Your repository-level limits may make these caps tighter, never looser. It logs events and creates a final JSON report under data/overnight/. An orderly Stop session closes only positions opened by that BULLIONYX session through the guarded MT5 close path; it does not touch unrelated positions. Emergency stop halts the runner without submitting new closes. Open broker-side SL/TP remain in place; inspect MT5 immediately after an emergency stop.
 
 ## Important operating notes
 
