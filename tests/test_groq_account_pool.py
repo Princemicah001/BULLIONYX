@@ -129,7 +129,8 @@ def test_cached_prompt_tokens_are_excluded_from_local_billable_usage(tmp_path):
 
 
 def test_browser_search_keeps_conservative_reservation_floor(tmp_path):
-    settings = _settings(tmp_path)
+    # Browser Search reserves 4,200 tokens; keep this test budget above that floor.
+    settings = _settings(tmp_path, ai_org_max_tpm=5000, ai_org_max_tpd=10000)
     budget = GroqOrgBudget(tmp_path / "browser-search.sqlite3", settings)
     reservation = budget.reserve(4200, "news_research")
     budget.settle(reservation, max(900, 4200))
@@ -166,7 +167,8 @@ def test_pool_settles_measured_usage_after_successful_trade_request(tmp_path):
 
 
 def test_pool_retains_browser_search_reservation_floor(tmp_path):
-    settings = _settings(tmp_path)
+    # Browser Search reserves 4,200 tokens; keep this test budget above that floor.
+    settings = _settings(tmp_path, ai_org_max_tpm=5000, ai_org_max_tpd=10000)
     budget = GroqOrgBudget(tmp_path / "pool-browser-settlement.sqlite3", settings)
     pool = GroqKeyPool(
         keys=["one-selected-account-key"],
