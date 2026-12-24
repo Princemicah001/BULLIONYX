@@ -209,7 +209,7 @@ async def close_session_positions(runner: AutonomousTrader, journal: TradeJourna
             record = await journal.get_by_id(trade_id)
             if record and record.status == TradeStatus.OPEN:
                 closed = await runner.execution.close_position(
-                    trade_id, reason="five_hour_demo_session_end"
+                    trade_id, reason="account_owner_stop_or_scheduled_end"
                 )
                 write_jsonl(events, {
                     "event": "session_end_close",
@@ -420,7 +420,7 @@ async def main(hours: float, poll_seconds: float) -> int:
         journal.set_state("ai_session_status", {
             "active": True,
             "started_at": started.isoformat(),
-            "deadline": (started + timedelta(hours=hours)).isoformat(),
+            "deadline": (started + timedelta(hours=hours)).isoformat() if hours > 0 else None,
             "symbol": "XAUUSD",
             "mode": "groq_ai_primary",
             "auto_execute": True,
