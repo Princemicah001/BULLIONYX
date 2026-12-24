@@ -16,7 +16,7 @@ fi
 if [[ -x "$ROOT/.venv/bin/gie" ]]; then
   GIE_CMD=("$ROOT/.venv/bin/gie")
 else
-  GIE_CMD=("$PYTHON" -m gie.cli)
+  GIE_CMD=("$PYTHON" -m gie)
 fi
 export PATH="$ROOT/.venv/bin:$PATH"
 
