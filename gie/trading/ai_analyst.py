@@ -1448,7 +1448,9 @@ Return only the strict JSON schema."""
             "statistics": context.get("statistics", {}),
             "recent_trades": (context.get("recent_trades", []) or [])[:12],
             "latest_analysis": context.get("latest_analysis", {}),
+            "latest_position_review": context.get("latest_position_review", {}),
             "latest_activity": context.get("latest_activity", {}),
+            "groq_pool_health": context.get("groq_pool", {}),
             "news": {
                 "status": raw_news.get("status"),
                 "provider": raw_news.get("provider"),
