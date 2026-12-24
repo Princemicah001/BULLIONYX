@@ -228,10 +228,10 @@ class DecisionEngine:
             else:
                 ai_candles = {cfg.entry_timeframe: list(entry_candles or [])}
                 ai_candles.update({tf: list(rows) for tf, rows in trend_candles.items()})
-                for ai_tf in ("M1", "M5", "M15", "H1", "H4"):
+                for ai_tf in ("M1", "M5", "M15", "H1", "H4", "D1", "W1"):
                     if ai_tf not in ai_candles:
                         ai_candles[ai_tf] = await self.broker.get_candles(
-                            trade_symbol, ai_tf, count=180 if ai_tf in {"M1", "M5"} else 150
+                            trade_symbol, ai_tf, count=180 if ai_tf in {"M1", "M5"} else 40 if ai_tf == "W1" else 150
                         )
 
         # --- Step 3: Fundamental assessment for both SETUP and SCALP ---
@@ -526,7 +526,7 @@ class DecisionEngine:
         spec = await self.broker.get_instrument_spec("XAUUSD")
         account = await self.broker.get_account()
         candles = {}
-        for tf, count in (("M1", 180), ("M5", 180), ("M15", 150), ("H1", 120), ("H4", 120)):
+        for tf, count in (("M1", 180), ("M5", 180), ("M15", 150), ("H1", 120), ("H4", 120), ("D1", 120), ("W1", 40)):
             candles[tf] = await self.broker.get_candles("XAUUSD", tf, count=count)
         fundamental = await self._assess_fundamental("XAUUSD", account, price)
         return await self.ai_analyst.review_open_position(
