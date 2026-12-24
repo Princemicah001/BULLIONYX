@@ -905,8 +905,48 @@ class AITradingAnalyst:
         summaries = {tf:summarize_candles(rows,tf) for tf,rows in candles.items() if tf in {"M1","M5","M15","H1","H4"}}
         bar_key = summaries.get("M5",{}).get("latest_closed_at")
         cache = self._state("ai_market_decision_cache",{})
-        if isinstance(cache,dict) and cache.get("bar_key")==bar_key and cache.get("decision"):
-            result = dict(cache["decision"]); result["_cache_hit"] = True; return result
+        monitor = self._state("ai_entry_review_monitor", {})
+        monitor = monitor if isinstance(monitor, dict) else {}
+        last_review_at = _as_utc(monitor.get("last_review_at"))
+        seconds_since_review = (utc_now() - last_review_at).total_seconds() if last_review_at else float("inf")
+        min_gap = max(15, int(getattr(self.settings, "ai_min_review_interval_seconds", 60)))
+        periodic_interval = max(min_gap, int(getattr(self.settings, "ai_analysis_interval_seconds", 300)))
+        m5_summary = summaries.get("M5", {})
+        atr_now = float(m5_summary.get("atr14_usd") or 0.0)
+        previous_mid = float(monitor.get("mid") or 0.0)
+        previous_spread = float(monitor.get("spread_points") or 0.0)
+        previous_atr = float(monitor.get("atr14_usd") or 0.0)
+        mid_now = float(price.mid)
+        spread_now = float(price.spread_points)
+        move_threshold = max(
+            float(getattr(spec, "point", 0.01)) * 30.0,
+            atr_now * float(getattr(self.settings, "ai_event_atr_fraction", 0.35)),
+        )
+        price_event = bool(previous_mid > 0 and abs(mid_now - previous_mid) >= move_threshold)
+        spread_event = bool(previous_spread > 0 and spread_now >= max(previous_spread * 1.7, previous_spread + 8.0))
+        volatility_event = bool(previous_atr > 0 and atr_now > 0 and abs(atr_now - previous_atr) / previous_atr >= 0.40)
+        new_bar = bool(bar_key and bar_key != monitor.get("bar_key"))
+        periodic_due = seconds_since_review >= periodic_interval
+        first_review = not (isinstance(cache, dict) and cache.get("decision"))
+        event_trigger = new_bar or price_event or spread_event or volatility_event
+        should_review = first_review or periodic_due or event_trigger
+        if isinstance(cache, dict) and cache.get("decision") and not should_review:
+            result = dict(cache["decision"])
+            result["_cache_hit"] = True
+            result["_next_review_in_seconds"] = max(0.0, periodic_interval - seconds_since_review)
+            return result
+        if isinstance(cache, dict) and cache.get("decision") and not new_bar and seconds_since_review < min_gap:
+            result = dict(cache["decision"])
+            result["_cache_hit"] = True
+            result["_event_deferred"] = True
+            return result
+        review_trigger_reasons = []
+        if first_review: review_trigger_reasons.append("initial_market_scan")
+        if new_bar: review_trigger_reasons.append("new_M5_close")
+        if price_event: review_trigger_reasons.append("material_price_displacement")
+        if spread_event: review_trigger_reasons.append("spread_expansion")
+        if volatility_event: review_trigger_reasons.append("ATR_regime_change")
+        if periodic_due: review_trigger_reasons.append("scheduled_review")
         required = {"M5":30,"M15":30,"H1":20,"H4":20}
         missing = [f"{tf} {summaries.get(tf,{}).get('closed_candles',0)}/{n} closed candles"
                    for tf,n in required.items() if summaries.get(tf,{}).get("closed_candles",0)<n]
@@ -961,6 +1001,7 @@ class AITradingAnalyst:
                 "digits":int(spec.digits),"point":float(spec.point),"contract_size":float(spec.contract_size),
                 "min_lot":float(spec.min_lot),"lot_step":float(spec.lot_step)},
             "timeframes":summaries,
+            "review_trigger_reasons":review_trigger_reasons,
             "raw_macro_observations":self._macro_observations(),
             "stored_macro_assessment":{"real_yields":fundamental.real_yields,
                 "dollar_strength":fundamental.dollar_strength,"inflation_pressure":fundamental.inflation_pressure,
@@ -1005,6 +1046,14 @@ class AITradingAnalyst:
                            "_bar_key":bar_key,"_cache_hit":False})
             self._set("ai_market_decision_cache",{"bar_key":bar_key,"decision":result,
                                                    "generated_at":result["_generated_at"]})
+            self._set("ai_entry_review_monitor", {
+                "last_review_at": result["_generated_at"],
+                "bar_key": bar_key,
+                "mid": mid_now,
+                "spread_points": spread_now,
+                "atr14_usd": atr_now,
+                "trigger_reasons": review_trigger_reasons,
+            })
             self._set("ai_latest_analysis",result)
             action = str(result.get("action","no_trade")).lower()
             title = f"AI thesis: {action.upper()} XAUUSD" if action in {"buy","sell"} else "NO ENTRY — analyst is waiting"
@@ -1016,7 +1065,7 @@ class AITradingAnalyst:
                 "confidence":result.get("confidence"),"setup_type":result.get("setup_type"),
                 "timeframe":result.get("timeframe"),"supporting":result.get("supporting_factors",[]),
                 "opposing":result.get("opposing_factors",[]),"catalysts":result.get("catalysts",[]),
-                "model":self.model,"status":"analysed"})
+                "model":self.model,"status":"analysed","review_triggers":review_trigger_reasons})
             return result
         except Exception as exc:
             log.exception("Groq XAUUSD decision failed")
