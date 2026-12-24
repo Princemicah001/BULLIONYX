@@ -650,6 +650,18 @@ async def runner_start(req: RunnerStartRequest):
         if preflight_reason:
             runner.auto_execute = False
             raise HTTPException(status_code=503, detail=f"Autonomous demo preflight failed: {preflight_reason}")
+        try:
+            positions = await runner.broker.get_positions("XAUUSD")
+            orders = await runner.broker.get_orders("XAUUSD")
+        except Exception as exc:
+            runner.auto_execute = False
+            raise HTTPException(status_code=503, detail=f"Could not verify existing XAUUSD exposure: {exc}") from exc
+        if positions or orders:
+            runner.auto_execute = False
+            raise HTTPException(
+                status_code=409,
+                detail="Existing XAUUSD positions or pending orders detected. Reconcile them before starting an isolated autonomous session.",
+            )
         if settings.ai_trader_enabled:
             try:
                 await runner.decision.ai_analyst.preflight()
@@ -673,6 +685,7 @@ async def runner_start(req: RunnerStartRequest):
 @dashboard_app.post("/api/v1/runner/stop")
 async def runner_stop():
     runner = await get_runner()
+    get_journal().set_state("ai_stop_session", True)
     runner.stop()
     return runner.status.to_dict()
 
@@ -819,6 +832,14 @@ def _ai_trade_stats(records) -> dict[str, Any]:
 async def _ai_operational_context() -> dict[str, Any]:
     settings = get_settings()
     journal = get_journal()
+    analyst = AITradingAnalyst(settings, journal=journal)
+    try:
+        groq_pool_status = analyst.pool_status()
+    except Exception as exc:
+        groq_pool_status = {
+            "configured": analyst.configured,
+            "status_error": f"{type(exc).__name__}: {exc}",
+        }
     try:
         records = await journal.get_all(limit=500)
     except Exception:
@@ -878,7 +899,8 @@ async def _ai_operational_context() -> dict[str, Any]:
         "ai_enabled": bool(settings.ai_trader_enabled),
         "provider": settings.llm_provider,
         "model": settings.llm_model,
-        "llm_configured": bool(settings.llm_api_key.strip()),
+        "llm_configured": bool(analyst.configured),
+        "groq_pool": groq_pool_status,
         "preflight": journal.get_state("ai_preflight", {}),
         "session": session,
         "entry_scanning_paused": bool(journal.get_state("ai_pause_entries", False)),
@@ -1006,6 +1028,17 @@ async def ai_trader_control(req: AIControlRequest):
             "status": "resumed",
         })
         return {"status": "resumed"}
+    if action == "stop_session":
+        journal.set_state("ai_stop_session", True)
+        if _runner is not None:
+            _runner.stop()
+        record_activity(journal, {
+            "category": "OWNER_CONTROL",
+            "title": "Orderly session stop requested",
+            "message": "New entries are stopping. Only positions opened by this BULLIONYX session will be closed during graceful shutdown; positions outside the session are untouched.",
+            "status": "stopping",
+        })
+        return {"status": "stopping", "session_owned_positions": "will_be_closed_if_broker_checks_pass"}
     if action == "emergency_stop":
         journal.set_state("emergency_shutdown", True)
         if _runner is not None:
