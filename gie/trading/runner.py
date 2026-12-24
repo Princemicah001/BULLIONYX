@@ -1,8 +1,8 @@
-"""Autonomous trading runner supporting concurrent SETUP and SCALP modes.
+"""Autonomous SETUP/SCALP runner dedicated exclusively to XAUUSD.
 
-Strictly enforces the deterministic RiskEngine on every cycle.  Never
-bypasses stop-loss, daily loss, drawdown, spread, slippage, or kill-switch
-protections.  Demo/Mock only unless explicitly configured otherwise.
+Strictly enforces the deterministic RiskEngine on every cycle. Never bypasses
+stop-loss, daily loss, drawdown, spread, slippage, or kill-switch protections.
+MT5 execution is demo-only.
 """
 
 from __future__ import annotations
@@ -96,15 +96,14 @@ class AutonomousTrader:
                     "Unsafe autonomy configuration: keep ALLOW_LIVE_TRADING=false "
                     "and REQUIRE_HUMAN_APPROVAL=true."
                 )
-        if symbols:
-            self.symbols = [s.strip() for s in symbols if s and s.strip()]
-        elif symbol:
-            self.symbols = [symbol.strip()]
-        else:
-            configured = getattr(self.settings, "mt5_symbols", None) or [self.settings.mt5_symbol]
-            self.symbols = [s.strip() for s in configured if s and s.strip()]
-        if not self.symbols:
-            self.symbols = [self.settings.mt5_symbol]
+        requested_symbols = (
+            [s.strip() for s in symbols if s and s.strip()]
+            if symbols else
+            ([symbol.strip()] if symbol and symbol.strip() else ["XAUUSD"])
+        )
+        if any(item.upper() != "XAUUSD" for item in requested_symbols):
+            raise BrokerError("BULLIONYX is XAUUSD-only; other trading symbols are blocked.")
+        self.symbols = ["XAUUSD"]
         self.symbol = self.symbols[0]
         self.mode = (mode or self.settings.trade_mode or "both").lower()
         self.poll_seconds = float(poll_seconds if poll_seconds is not None else self.settings.autonomous_poll_seconds)
