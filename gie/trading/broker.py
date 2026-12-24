@@ -1139,7 +1139,11 @@ class MT5Broker(Broker):
             ask = float(tick.ask)
             spread_price = max(0.0, ask - bid)
             raw_time = getattr(tick, "time", None)
-            ts = mt5_server_time_to_utc(raw_time, self.server_utc_offset_hours) or datetime.now(timezone.utc)
+            if raw_time is None or float(raw_time) <= 0:
+                raise BrokerError(f"MT5 tick for {resolved} did not include a valid broker timestamp")
+            ts = mt5_server_time_to_utc(raw_time, self.server_utc_offset_hours)
+            if ts is None:
+                raise BrokerError(f"MT5 tick for {resolved} could not be timestamp-normalized")
             return BrokerPrice(
                 symbol=resolved,
                 bid=bid,
@@ -1474,6 +1478,8 @@ class MT5Broker(Broker):
             candles: list[Candle] = []
             for r in rates:
                 ts = mt5_server_time_to_utc(r["time"], self.server_utc_offset_hours)
+                if ts is None:
+                    raise BrokerError(f"MT5 returned a candle without a valid timestamp for {resolved} {timeframe}")
                 candles.append(Candle(
                     timestamp=ts,
                     open=float(r["open"]),
