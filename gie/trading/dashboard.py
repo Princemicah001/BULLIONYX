@@ -623,6 +623,14 @@ async def runner_start(req: RunnerStartRequest):
     await _require_safe_demo_writes()
     settings = get_settings()
     if req.auto_execute:
+        # Dashboard-started autonomous demo sessions use the same conservative
+        # caps as the standalone indefinite launcher.
+        settings.max_risk_per_trade_pct = min(float(settings.max_risk_per_trade_pct), 0.25)
+        settings.max_daily_loss_pct = min(float(settings.max_daily_loss_pct), 1.0)
+        settings.max_drawdown_pct = min(float(settings.max_drawdown_pct), 2.0)
+        settings.max_simultaneous_positions = min(int(settings.max_simultaneous_positions), 1)
+        settings.max_positions_per_symbol = min(int(settings.max_positions_per_symbol), 1)
+        settings.max_total_exposure_pct = min(float(settings.max_total_exposure_pct), 10.0)
         if settings.broker_type != "mt5_demo" or not _autonomous_demo_enabled():
             raise HTTPException(
                 status_code=403,
