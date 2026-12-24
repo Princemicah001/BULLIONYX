@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from datetime import datetime, timedelta, timezone
@@ -656,4 +657,74 @@ def test_mt5_demo_runner_requires_explicit_autonomy_opt_in(monkeypatch, tmp_path
     )
     assert runner.auto_execute is True
     assert runner.status.auto_execute is True
+
+ 
+
+@pytest.mark.asyncio
+async def test_dashboard_runner_stop_leaves_open_positions_at_broker(tmp_path):
+    broker = MockBroker(base_price=2650.0, spread_price=0.20, initial_balance=10000.0)
+    await broker.connect()
+    order = await broker.place_order(
+        "XAUUSD",
+        TradeDirection.BUY,
+        0.01,
+        stop_loss=2640.0,
+        take_profit=2670.0,
+    )
+    journal = TradeJournal(
+        backend="sqlite",
+        sqlite_path=tmp_path / "persistent-runner-stop.db",
+    )
+    now = datetime.now(timezone.utc)
+    record = TradeRecord(
+        trade_id="tr-persistent-stop",
+        symbol="XAUUSD",
+        direction=TradeDirection.BUY,
+        entry_price=order.price_open,
+        stop_loss=order.sl,
+        take_profit=order.tp,
+        position_size_lots=0.01,
+        risk_amount_usd=10.0,
+        status=TradeStatus.OPEN,
+        broker_position_ticket=str(order.ticket),
+        created_at=now,
+        filled_at=now,
+        metadata={"setup_type": "setup", "initial_risk_distance": 10.0, "atr": 1.0, "point": 0.01},
+    )
+    await journal.write(record)
+    journal.set_state("ai_session_trade_ids", [record.trade_id])
+
+    settings = _make_settings(
+        ai_trader_enabled=False,
+        broker_type="mock",
+        journal_backend="sqlite",
+        journal_sqlite_path=tmp_path / "persistent-runner-stop.db",
+        data_dir=tmp_path / "runner-data",
+    )
+    runner = AutonomousTrader(
+        broker=broker,
+        journal=journal,
+        auto_execute=True,
+        settings=settings,
+    )
+    cycle_ran = asyncio.Event()
+
+    async def idle_cycle():
+        cycle_ran.set()
+        return {"status": "ok"}
+
+    runner.run_cycle = idle_cycle
+    task = asyncio.create_task(runner.run_forever())
+    await asyncio.wait_for(cycle_ran.wait(), timeout=5)
+    runner.stop()
+    await asyncio.wait_for(task, timeout=5)
+
+    await broker.connect()
+    remaining = await broker.get_positions("XAUUSD")
+    assert len(remaining) == 1
+    assert remaining[0].ticket == order.ticket
+    assert remaining[0].sl == pytest.approx(2640.0)
+    assert remaining[0].tp == pytest.approx(2670.0)
+    assert journal.get_state("ai_session_trade_ids") == [record.trade_id]
+    await broker.disconnect()
 
