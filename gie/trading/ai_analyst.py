@@ -1396,11 +1396,17 @@ class AITradingAnalyst:
             result["_cache_hit"] = True
             result["_next_review_in_seconds"] = max(0.0, periodic_interval - seconds_since_review)
             return result
-        if isinstance(cache, dict) and cache.get("decision") and not new_bar_structure_event and seconds_since_review < min_gap:
-            result = dict(cache["decision"])
-            result["_cache_hit"] = True
-            result["_event_deferred"] = True
-            return result
+        if isinstance(cache, dict) and cache.get("decision") and seconds_since_review < min_gap:
+            deferred = self._no_trade(
+                f"NO ENTRY: a material market event was detected, but the AI re-review is rate-spaced. "
+                f"The next decision review is allowed in approximately {max(0.0, min_gap - seconds_since_review):.0f} seconds. "
+                "The previous directional signal is not reused.",
+                summaries,
+            )
+            deferred["_event_deferred"] = True
+            deferred["_next_review_in_seconds"] = max(0.0, min_gap - seconds_since_review)
+            self._set("ai_latest_analysis", deferred)
+            return deferred
         review_trigger_reasons = []
         if first_review: review_trigger_reasons.append("initial_market_scan")
         if new_bar_structure_event: review_trigger_reasons.append("new_M5_close_with_structure_shift")
