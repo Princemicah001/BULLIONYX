@@ -635,7 +635,7 @@ async def runner_start(req: RunnerStartRequest):
     runner.mode = req.mode.lower()
     runner.auto_execute = bool(req.auto_execute)
     if req.auto_execute:
-        if journal_emergency := get_journal().get_state("emergency_shutdown", False):
+        if get_journal().get_state("emergency_shutdown", False):
             runner.auto_execute = False
             raise HTTPException(status_code=409, detail="Emergency shutdown is active; clear the kill switch before starting.")
         preflight_reason = await runner.execution._demo_write_block_reason()
