@@ -1727,7 +1727,11 @@ Return only the strict JSON schema."""
         return True,"Passed plan-shape, conviction, ATR-distance and reward/risk pre-checks."
 
     async def chat(self, message: str, history: list[dict[str,str]], context: dict[str,Any]) -> str:
-        if not self.configured: raise RuntimeError("Groq is not configured. Set LLM_API_KEY in .env.")
+        if not self.configured:
+            raise RuntimeError(
+                self.pool_configuration_error
+                or "Groq is not configured. Set exactly one GROQ_API_KEY in .env."
+            )
         guidance=self._state("ai_user_guidance",[])
         raw_news = context.get("news", {}) or {}
         compact_context = {
