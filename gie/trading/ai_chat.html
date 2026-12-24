@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BULLIONYX — AI Trader</title>
+<style>
+:root{color-scheme:dark;--bg:#090c11;--panel:#111720;--panel2:#0d131b;--line:#222c39;--muted:#91a0b3;--text:#e8eef6;--gold:#d6ad60;--green:#55c79a;--red:#ee7777;--blue:#83b8e8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.shell{max-width:1440px;margin:auto;padding:22px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--line);padding-bottom:17px;margin-bottom:18px}
+.brand{display:flex;align-items:center;gap:12px}.mark{width:36px;height:36px;border:1px solid #665633;border-radius:11px;display:grid;place-items:center;color:var(--gold);font-weight:800;letter-spacing:-1px}.brand h1{font-size:16px;margin:0;letter-spacing:.04em}.brand p{color:var(--muted);font-size:12px;margin:1px 0 0}
+.toplinks{display:flex;gap:9px;align-items:center}.link,.btn{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:8px;padding:8px 12px;text-decoration:none;font-size:12px;font-weight:600;cursor:pointer}.btn:hover,.link:hover{border-color:#506074}.btn.gold{border-color:#76613a;color:#f0d49a;background:#1b1914}.btn.danger{border-color:#663b3b;color:#ffb1b1;background:#211516}.btn:disabled{opacity:.45;cursor:not-allowed}
+.grid{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(300px,.85fr);gap:16px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}.panelhead{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 15px;border-bottom:1px solid var(--line)}.panelhead h2{font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:#b6c1cf;margin:0}.panelbody{padding:15px}
+.statusline{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}.dot{width:7px;height:7px;border-radius:50%;background:#667587}.dot.live{background:var(--green);box-shadow:0 0 8px #55c79a66}.dot.bad{background:var(--red)}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px}.metric{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:11px}.metric label{display:block;color:var(--muted);font-size:11px;margin-bottom:5px}.metric strong{font-size:19px;font-weight:650;font-variant-numeric:tabular-nums}.metric small{display:block;color:var(--muted);font-size:10px;margin-top:3px}
+.thesis{border:1px solid #443a28;background:#17150f;border-radius:10px;padding:13px;margin-bottom:12px}.thesishead{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:7px}.thesishead strong{color:#edd59f;font-size:13px}.pill{font-size:10px;border:1px solid var(--line);border-radius:20px;padding:3px 8px;color:var(--muted);white-space:nowrap}.thesistxt{color:#c7d0dc;font-size:13px}.detailgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}.detail{background:#0d131b;border:1px solid var(--line);border-radius:8px;padding:10px}.detail label{display:block;font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:4px}.detail p{font-size:12px;margin:0;color:#cdd7e4;white-space:pre-wrap;overflow-wrap:anywhere}
+.feed{height:370px;overflow:auto;padding:4px 14px}.event{padding:12px 0;border-bottom:1px solid #202a36}.event:last-child{border-bottom:0}.eventtop{display:flex;justify-content:space-between;gap:10px;margin-bottom:4px}.eventtitle{font-size:12px;font-weight:650}.eventtime{font-size:10px;color:var(--muted);white-space:nowrap}.eventmsg{font-size:12px;color:#b9c5d3;white-space:pre-wrap;overflow-wrap:anywhere}.tag{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:var(--gold);margin-right:6px}
+.chatpanel{display:flex;flex-direction:column;min-height:620px}.chatlog{height:450px;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:12px}.bubble{max-width:88%;padding:10px 12px;border-radius:11px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}.bubble.ai{background:#18212c;border:1px solid #29384a;align-self:flex-start}.bubble.user{background:#282316;border:1px solid #665633;align-self:flex-end}.bubble .time{display:block;color:var(--muted);font-size:10px;margin-top:6px}.composer{padding:12px;border-top:1px solid var(--line);background:#0e141c}.composer form{display:flex;gap:8px}.composer textarea{flex:1;min-width:0;resize:vertical;min-height:42px;max-height:120px;background:#080d13;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px 11px;font:inherit;font-size:13px;outline:none}.composer textarea:focus{border-color:#6a5b3e}.hint{font-size:10px;color:var(--muted);margin-top:8px}
+.controls{display:flex;gap:7px;flex-wrap:wrap}.smallnote{font-size:11px;color:var(--muted);margin-top:10px}.sectiongap{margin-top:16px}.news{font-size:12px;color:#b9c5d3;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto}.subtle{color:var(--muted)}.error{color:#ffaaaa}
+@media(max-width:940px){.grid{grid-template-columns:1fr}.chatpanel{min-height:500px}.chatlog{height:340px}.feed{height:280px}}
+@media(max-width:560px){.shell{padding:12px}.top{align-items:flex-start}.toplinks{flex-wrap:wrap;justify-content:flex-end}.metrics{grid-template-columns:repeat(2,1fr)}.detailgrid{grid-template-columns:1fr}.bubble{max-width:96%}.toplinks .link{padding:7px 9px}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="top">
+    <div class="brand"><div class="mark">BX</div><div><h1>BULLIONYX / AI TRADER</h1><p>XAUUSD account desk · demo execution only</p></div></div>
+    <nav class="toplinks"><a class="link" href="/dashboard">Trading dashboard</a><span class="statusline"><i id="dot" class="dot"></i><span id="liveStatus">Checking system…</span></span></nav>
+  </header>
+
+  <section class="metrics">
+    <div class="metric"><label>Gold · XAUUSD</label><strong id="price">—</strong><small id="spread">Waiting for broker</small></div>
+    <div class="metric"><label>Account equity</label><strong id="equity">—</strong><small id="balance">Balance —</small></div>
+    <div class="metric"><label>Session trades</label><strong id="sessionTrades">—</strong><small id="sessionState">Session not running</small></div>
+    <div class="metric"><label>Closed-trade win rate</label><strong id="winRate">—</strong><small id="pnl">Realised P/L —</small></div>
+  </section>
+
+  <main class="grid">
+    <div>
+      <section class="panel">
+        <div class="panelhead"><h2>Trader's current assessment</h2><span class="pill" id="modelTag">Groq · checking</span></div>
+        <div class="panelbody">
+          <div class="thesis">
+            <div class="thesishead"><strong id="decisionTitle">Waiting for the first AI analysis</strong><span class="pill" id="confidence">Conviction —</span></div>
+            <div class="thesistxt" id="thesis">The trader will report each review here, including an explicit NO ENTRY decision when conditions do not justify a trade.</div>
+            <div class="detailgrid">
+              <div class="detail"><label>Entry trigger / plan</label><p id="trigger">—</p></div>
+              <div class="detail"><label>Invalidation</label><p id="invalidation">—</p></div>
+              <div class="detail"><label>Supporting factors</label><p id="support">—</p></div>
+              <div class="detail"><label>Opposing factors / catalysts</label><p id="opposing">—</p></div>
+            </div>
+          </div>
+          <div class="controls">
+            <button class="btn" id="pauseBtn">Pause new entries</button>
+            <button class="btn" id="resumeBtn">Resume entries</button>
+            <button class="btn danger" id="stopBtn">Emergency stop</button>
+          </div>
+          <p class="smallnote">Pausing stops new entries but keeps open-position monitoring active. Emergency stop halts the runner; check any open position directly in MT5. Controls do not change risk limits.</p>
+        </div>
+      </section>
+
+      <section class="panel sectiongap">
+        <div class="panelhead"><h2>Trader activity / account updates</h2><span class="pill" id="feedUpdated">Live journal</span></div>
+        <div class="feed" id="feed"><p class="smallnote">Activity will appear here as the analyst researches, evaluates, waits, proposes and manages trades.</p></div>
+      </section>
+      <section class="panel sectiongap">
+        <div class="panelhead"><h2>Market intelligence briefing</h2><span class="pill" id="newsStatus">Not loaded</span></div>
+        <div class="panelbody"><div class="news" id="newsBrief">No news briefing has been fetched yet.</div></div>
+      </section>
+    </div>
+
+    <section class="panel chatpanel">
+      <div class="panelhead"><h2>Talk to your trader</h2><span class="pill" id="chatModel">Groq assistant</span></div>
+      <div class="chatlog" id="chatlog">
+        <div class="bubble ai">I’m BULLIONYX. I monitor XAUUSD, report both entries and no-entry decisions, and keep the trade journal. Ask me what I’m doing, what I’ve done, why I am waiting, how the positions are performing, or what I plan to watch next.</div>
+      </div>
+      <div class="composer">
+        <form id="chatForm"><textarea id="message" placeholder="Ask your trader a question…" required></textarea><button class="btn gold" id="sendBtn" type="submit">Send</button></form>
+        <p class="hint">To save strategy advice for future reviews, start the message with “ADVICE:”. Chat never sends or changes an order.</p>
+      </div>
+    </section>
+  </main>
+</div>
+<script>
+(function(){
+  const $=function(id){return document.getElementById(id);};
+  let historyLoaded=false;
+  let busy=false;
+  function fmtMoney(v){return Number.isFinite(Number(v))?("$"+Number(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})):"—";}
+  function fmtTime(v){if(!v)return "";const d=new Date(v);return isNaN(d.getTime())?String(v):d.toLocaleString();}
+  function setText(id,value){$(id).textContent=(value===null||value===undefined||value==="")?"—":String(value);}
+  async function api(path,options){
+    const response=await fetch("/dashboard"+path,Object.assign({headers:{"Content-Type":"application/json"}},options||{}));
+    const data=await response.json().catch(function(){return {};});
+    if(!response.ok)throw new Error(data.detail||("HTTP "+response.status));
+    return data;
+  }
+  function bubble(role,text,at){
+    const node=document.createElement("div");node.className="bubble "+(role==="user"?"user":"ai");
+    node.textContent=text;
+    const time=document.createElement("span");time.className="time";time.textContent=fmtTime(at||new Date().toISOString());
+    node.appendChild(time);$("chatlog").appendChild(node);$("chatlog").scrollTop=$("chatlog").scrollHeight;
+  }
+  function renderChat(messages){
+    if(!Array.isArray(messages)||!messages.length)return;
+    $("chatlog").textContent="";
+    messages.forEach(function(m){bubble(m.role,m.content,m.at);});
+  }
+  function renderEvent(event){
+    const article=document.createElement("article");article.className="event";
+    const top=document.createElement("div");top.className="eventtop";
+    const title=document.createElement("div");title.className="eventtitle";
+    const tag=document.createElement("span");tag.className="tag";tag.textContent=event.category||"UPDATE";
+    title.appendChild(tag);title.appendChild(document.createTextNode(event.title||"Trader update"));
+    const time=document.createElement("time");time.className="eventtime";time.textContent=fmtTime(event.at);
+    top.appendChild(title);top.appendChild(time);
+    const msg=document.createElement("div");msg.className="eventmsg";msg.textContent=event.message||"";
+    article.appendChild(top);article.appendChild(msg);
+    return article;
+  }
+  async function refreshStatus(){
+    try{
+      const data=await api("/api/v1/ai/status");
+      const live=data.live||{},quote=live.quote||{},stats=data.statistics||{},session=data.session||{},analysis=data.latest_analysis||{};
+      $("dot").className="dot "+(live.connected?"live":"bad");
+      setText("liveStatus",live.connected?"MT5 connected":(live.error?"Broker unavailable":"Broker disconnected"));
+      setText("modelTag",(data.provider||"LLM")+" · "+(data.model||"not configured"));
+      setText("chatModel",data.model||"Groq assistant");
+      setText("price",quote.bid&&quote.ask?(Number(quote.bid).toFixed(2)+" / "+Number(quote.ask).toFixed(2)):"—");
+      setText("spread",quote.spread_points!==undefined?("Spread "+Number(quote.spread_points).toFixed(1)+" points · "+fmtTime(quote.timestamp)):"Waiting for broker quote");
+      setText("equity",live.equity!==undefined?fmtMoney(live.equity):"—");
+      setText("balance",live.balance!==undefined?("Balance "+fmtMoney(live.balance)):"Balance —");
+      setText("sessionTrades",session.trades_executed!==undefined?session.trades_executed:(stats.closed_trades||0));
+      setText("sessionState",session.active?"AI session running":(session.last_status||"Session not running"));
+      setText("winRate",stats.win_rate_pct===null||stats.win_rate_pct===undefined?"—":(stats.win_rate_pct+"%"));
+      setText("pnl","Realised P/L "+fmtMoney(stats.realized_net_pnl_usd));
+      if(data.entry_scanning_paused){$("pauseBtn").disabled=true;$("resumeBtn").disabled=false;}
+      else{$("pauseBtn").disabled=false;$("resumeBtn").disabled=!session.active;}
+      $("stopBtn").disabled=!!data.emergency_shutdown;
+      if(analysis&&analysis.action){
+        const action=String(analysis.action).toUpperCase();
+        setText("decisionTitle",action==="NO_TRADE"?"NO ENTRY — analyst is waiting":(action+" XAUUSD · "+(analysis.setup_type||"setup").toUpperCase()));
+        setText("confidence","Model conviction "+Math.round(Number(analysis.confidence||0)*100)+"%");
+        setText("thesis",analysis.thesis);
+        setText("trigger",analysis.entry_trigger);
+        setText("invalidation",analysis.invalidation);
+        setText("support",(analysis.supporting_factors||[]).join("\n"));
+        setText("opposing",(analysis.opposing_factors||[]).concat(analysis.catalysts||[]).join("\n"));
+      }
+      const news=data.news||{};
+      setText("newsStatus",(news.status||"not loaded")+" · "+(news.provider||""));
+      setText("newsBrief",news.briefing||"No briefing. The model will report unavailable news rather than inventing it.");
+    }catch(err){
+      $("dot").className="dot bad";setText("liveStatus","Status error: "+err.message);
+    }
+  }
+  async function refreshFeed(){
+    try{
+      const result=await api("/api/v1/ai/activity?limit=100");
+      const events=result.events||[];
+      const feed=$("feed");feed.textContent="";
+      if(!events.length){const p=document.createElement("p");p.className="smallnote";p.textContent="No trader activity recorded yet.";feed.appendChild(p);return;}
+      events.forEach(function(e){feed.appendChild(renderEvent(e));});
+    }catch(err){setText("feedUpdated","Activity unavailable");}
+  }
+  async function loadHistory(){
+    if(historyLoaded)return;historyLoaded=true;
+    try{
+      const result=await api("/api/v1/ai/chat/history");
+      if(result.messages&&result.messages.length)renderChat(result.messages);
+    }catch(err){bubble("ai","Chat history is not available yet: "+err.message);}
+  }
+  $("chatForm").addEventListener("submit",async function(event){
+    event.preventDefault();if(busy)return;
+    const input=$("message"),message=input.value.trim();if(!message)return;
+    busy=true;$("sendBtn").disabled=true;input.value="";bubble("user",message,new Date().toISOString());
+    try{
+      const result=await api("/api/v1/ai/chat",{method:"POST",body:JSON.stringify({message:message})});
+      bubble("assistant",result.answer,result.at);refreshFeed();refreshStatus();
+    }catch(err){bubble("assistant","I could not reach the Groq chat service: "+err.message);}
+    finally{busy=false;$("sendBtn").disabled=false;input.focus();}
+  });
+  async function control(action,confirmation){
+    if(confirmation&&!window.confirm(confirmation))return;
+    try{const result=await api("/api/v1/ai/control",{method:"POST",body:JSON.stringify({action:action})});bubble("assistant","Control result: "+JSON.stringify(result));refreshStatus();refreshFeed();}
+    catch(err){bubble("assistant","Control request was not applied: "+err.message);}
+  }
+  $("pauseBtn").addEventListener("click",function(){control("pause_entries");});
+  $("resumeBtn").addEventListener("click",function(){control("resume_entries");});
+  $("stopBtn").addEventListener("click",function(){control("emergency_stop","Emergency stop will halt the autonomous runner. It does not guarantee that any open MT5 position is closed. Check MT5 positions directly. Continue?");});
+  loadHistory();refreshStatus();refreshFeed();
+  setInterval(refreshStatus,5000);setInterval(refreshFeed,8000);
+})();
+</script>
+</body>
+</html>
