@@ -38,11 +38,12 @@ class Settings(BaseSettings):
     embedding_batch_size: int = 64
     embedding_timeout_seconds: int = 45
     llm_provider: str = "groq"
+    groq_api_key: str = Field(default="", validation_alias=AliasChoices("GROQ_API_KEY"))
     llm_api_key: str = ""
     llm_base_url: str = "https://api.groq.com/openai/v1"
     llm_model: str = "openai/gpt-oss-20b"
-    # Additional Groq account keys. Credentials in the same organisation
-    # still share any organisation-level quota ceilings.
+    # Retained only to detect/reject unsafe multi-account pooling. Configure
+    # exactly one active Groq account key for this BULLIONYX deployment.
     groq_api_keys: list[str] = Field(
         default_factory=list,
         validation_alias=AliasChoices("GROQ_API_KEYS", "LLM_API_KEYS"),
