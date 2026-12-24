@@ -833,6 +833,25 @@ async def _ai_operational_context() -> dict[str, Any]:
     except Exception as exc:
         live["error"] = f"{type(exc).__name__}: {exc}"
     session = journal.get_state("ai_session_status", {})
+    recent_trades = [{
+        "trade_id": r.trade_id,
+        "symbol": r.symbol,
+        "direction": r.direction.value,
+        "status": r.status.value,
+        "entry_price": r.entry_price,
+        "stop_loss": r.stop_loss,
+        "take_profit": r.take_profit,
+        "close_price": r.close_price,
+        "lots": r.position_size_lots,
+        "pnl_usd": r.pnl_usd,
+        "exit_reason": r.exit_reason,
+        "rejection_reason": r.rejection_reason,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "closed_at": r.closed_at.isoformat() if r.closed_at else None,
+    } for r in records[:20]]
+    activity_log = journal.get_state("ai_activity", [])
+    if not isinstance(activity_log, list):
+        activity_log = []
     return {
         "at": datetime.now(timezone.utc).isoformat(),
         "instrument": "XAUUSD",
@@ -848,6 +867,8 @@ async def _ai_operational_context() -> dict[str, Any]:
         "news": journal.get_state("ai_news_cache", {}),
         "latest_activity": journal.get_state("ai_last_activity", {}),
         "statistics": stats,
+        "recent_trades": recent_trades,
+        "activity_log": activity_log[-30:],
         "live": live,
     }
 
