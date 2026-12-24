@@ -292,53 +292,88 @@ find_mt5_project_launcher() {
     return 0
   fi
 
-  local dir candidate
-  local search_dirs=(
-    "$ROOT/mt5_agent"
-    "$ROOT/mt5"
-    "$ROOT/mt5linux"
-    "$ROOT/scripts"
-    "$ROOT"
-  )
-  for dir in "${search_dirs[@]}"; do
-    [[ -d "$dir" ]] || continue
-    while IFS= read -r -d '' candidate; do
-      [[ "$candidate" == "$ROOT/launch.sh" ]] && continue
-      # Only consider scripts that look like launchers, not arbitrary agent
-      # modules or Windows provisioning scripts.
-      case "$candidate" in
-        *.ps1)
-          # A Windows PowerShell launcher cannot run on Linux without pwsh.
-          command -v pwsh >/dev/null 2>&1 || continue
-          ;;
-        *.sh|*.py) ;;
-        *) continue ;;
-      esac
-      if ! grep -Eiq '(mt5server|mt5linux|rpyc|MetaTrader5|MT5_LINUX_PORT|18812)' "$candidate" 2>/dev/null; then
+  # Use Python's os.walk instead of a deeply nested find expression. This
+  # searches project-local, possibly untracked files and safely prunes runtime
+  # folders. Only files that look like executable MT5 bridge launchers qualify.
+  "$PYTHON" - "$ROOT" <<'PY'
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+search_roots = [
+    root / "mt5_agent",
+    root / "mt5",
+    root / "mt5linux",
+    root / "scripts",
+    root,
+]
+skip_dirs = {".git", ".venv", "venv", "data", "node_modules", "__pycache__", ".pytest_cache"}
+bridge_code = re.compile(
+    r"(mt5server(?:\.exe)?|rpyc(?:\.utils\.server)?|"
+    r"ThreadedServer|OneShotServer|MT5_LINUX_PORT|"
+    r"MT5_PORT|18812|wine[^\n]{0,120}(?:terminal|meta.?trader))",
+    re.IGNORECASE,
+)
+mt5_name = re.compile(r"(?:mt5|metatrader)", re.IGNORECASE)
+generic_agent_names = {
+    "launch.py", "launcher.py", "__main__.py", "start.py", "start_agent.py",
+    "run.py", "run_agent.py", "server.py", "main.py", "agent.py",
+}
+
+seen = set()
+for scan_root in search_roots:
+    if not scan_root.is_dir():
         continue
-      fi
-      printf '%s' "$candidate"
-      return 0
-    done < <(
-      find -L "$dir" -maxdepth 5 -type f \
-        ! -path "$ROOT/.git/*" \
-        ! -path "$ROOT/.venv/*" \
-        ! -path "$ROOT/data/*" \
-        ! -path "$ROOT/node_modules/*" \
-        ! -path "*/__pycache__/*" \
-        \(
-          -iname '*mt5*launch*.sh' -o -iname '*launch*mt5*.sh' -o \
-          -iname '*mt5*start*.sh' -o -iname '*start*mt5*.sh' -o \
-          -iname '*mt5*bridge*.sh' -o -iname '*mt5*server*.sh' -o -iname '*mt5*.sh' -o \
-          -iname '*mt5*launch*.py' -o -iname '*launch*mt5*.py' -o \
-          -iname '*mt5*start*.py' -o -iname '*start*mt5*.py' -o -iname '*mt5*agent*.py' -o \
-          -iname '*mt5*launch*.ps1' -o -iname '*launch*mt5*.ps1' -o -iname '*mt5*agent*.ps1' -o \
-          \( -path "$ROOT/mt5_agent/*" -a \( -iname 'launch.py' -o -iname 'launcher.py' -o -iname 'start.py' -o -iname 'start_agent.py' -o -iname 'run.py' -o -iname 'run_agent.py' -o -iname 'server.py' -o -iname 'main.py' -o -iname 'agent.py' \) \) -o \
-          -iname 'launch.sh' -o -iname 'start.sh' -o -iname 'run.sh'
-        \) -print0 2>/dev/null | sort -z
-    )
-  done
-  return 1
+    for current, dirnames, filenames in os.walk(scan_root):
+        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+        current_path = Path(current)
+        try:
+            depth = len(current_path.relative_to(scan_root).parts)
+        except ValueError:
+            dirnames[:] = []
+            continue
+        if depth >= 5:
+            dirnames[:] = []
+
+        for filename in sorted(filenames):
+            path = (current_path / filename).resolve()
+            if path in seen or path == (root / "launch.sh").resolve():
+                continue
+            seen.add(path)
+
+            suffix = path.suffix.lower()
+            if suffix not in {".sh", ".py", ".ps1"}:
+                continue
+            if suffix == ".ps1" and shutil.which("pwsh") is None:
+                continue
+
+            lower_name = filename.lower()
+            in_mt5_agent = (root / "mt5_agent") in path.parents
+            if suffix == ".py":
+                if not (mt5_name.search(filename) or (in_mt5_agent and lower_name in generic_agent_names)):
+                    continue
+            elif suffix == ".sh":
+                if not (mt5_name.search(filename) or (in_mt5_agent and lower_name in {"launch.sh", "start.sh", "run.sh"})):
+                    continue
+            elif suffix == ".ps1":
+                if not mt5_name.search(filename):
+                    continue
+
+            try:
+                if path.stat().st_size > 512_000:
+                    continue
+                source = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if bridge_code.search(source):
+                print(path)
+                raise SystemExit(0)
+
+raise SystemExit(1)
+PY
 }
 
 start_project_mt5_launcher() {
