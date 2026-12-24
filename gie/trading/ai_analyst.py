@@ -86,6 +86,24 @@ def record_activity(journal, event: dict[str, Any]) -> None:
             rows.append(item)
             journal.set_state("ai_activity", rows[-200:])
             journal.set_state("ai_last_activity", item)
+
+            # Mirror automated trader updates into the conversation itself so
+            # the account owner can review a single chronological chat history.
+            # Chat replies are already persisted by the API route and are skipped.
+            if str(event.get("category") or "") != "ACCOUNT_OWNER_CHAT":
+                messages = journal.get_state("ai_chat_history", [])
+                if not isinstance(messages, list):
+                    messages = []
+                title = str(event.get("title") or "Trader update")
+                body = str(event.get("message") or "")
+                messages.append({
+                    "role": "assistant",
+                    "content": f"{title}\\n{body}"[:3500],
+                    "at": item["at"],
+                    "event": True,
+                    "category": str(event.get("category") or "UPDATE"),
+                })
+                journal.set_state("ai_chat_history", messages[-60:])
     except Exception:
         log.exception("Could not persist AI trader activity")
 
