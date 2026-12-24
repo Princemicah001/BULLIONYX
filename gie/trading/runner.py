@@ -251,6 +251,11 @@ class AutonomousTrader:
                     resolved_sym = sym
                 active_setup_types = active_by_symbol.get(resolved_sym, set()) | active_by_symbol.get(sym, set())
 
+
+                if self.settings.ai_trader_enabled and active_setup_types:
+                    # One AI-directed XAUUSD exposure at a time. Manage the open
+                    # position first; do not add another setup/scalp leg.
+                    continue
                 for st in self._active_types():
                     if len(open_positions) >= max_pos:
                         break
@@ -417,6 +422,14 @@ class AutonomousTrader:
         self.status.mode = self.mode
         self.status.started_at = datetime.now(timezone.utc).isoformat()
         results: list[dict[str, Any]] = []
+        self.journal.set_state("ai_session_status", {
+            "active": True,
+            "started_at": self.status.started_at,
+            "symbol": "XAUUSD",
+            "mode": "groq_ai_primary" if self.settings.ai_trader_enabled else self.mode,
+            "auto_execute": self.auto_execute,
+            "managed_by": "dashboard_runner",
+        })
         try:
             cycles = 0
             while not self._stop_event.is_set():
@@ -447,6 +460,14 @@ class AutonomousTrader:
                 except asyncio.TimeoutError:
                     continue
         finally:
+            prior_session = self.journal.get_state("ai_session_status", {})
+            if isinstance(prior_session, dict):
+                prior_session.update({
+                    "active": False,
+                    "finished_at": datetime.now(timezone.utc).isoformat(),
+                    "last_runner_status": self.status.to_dict(),
+                })
+                self.journal.set_state("ai_session_status", prior_session)
             self.status.running = False
             self.status.broker_connected = False
             try:
