@@ -340,8 +340,15 @@ class GroqKeyPool:
                     return response
 
                 except GroqCapacityError as exc:
-                    retry_delays.append(float(exc.retry_after_seconds or 60.0))
+                    retry_after = max(1.0, float(exc.retry_after_seconds or 60.0))
+                    retry_delays.append(retry_after)
                     last_error = exc
+                    with self._lock:
+                        health["cooldown_until"] = max(
+                            health["cooldown_until"],
+                            time.time() + retry_after,
+                        )
+                        health["last_error"] = "Local account quota budget reached"
                     continue
 
                 except Exception as exc:
