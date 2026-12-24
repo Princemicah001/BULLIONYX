@@ -292,6 +292,7 @@ async def main(hours: float, poll_seconds: float) -> int:
     no_trade = 0
     executions = 0
     errors = 0
+    consecutive_outer_errors = 0
     started = utc_now()
     deadline = time.monotonic() + hours * 3600
     initial_balance = None
@@ -406,6 +407,15 @@ async def main(hours: float, poll_seconds: float) -> int:
                     await broker.connect()
                 result = await runner.run_cycle()
                 cycles += 1
+                if result.get("status") == "halted" or result.get("halted"):
+                    write_jsonl(events_path, {
+                        "event": "risk_or_emergency_halt",
+                        "at": utc_now().isoformat(),
+                        "result": result,
+                    })
+                    LOG.error("Runner halted by a safety gate: %s", result)
+                    break
+                consecutive_outer_errors = 0
                 cycle_proposals = result.get("proposals", [])
                 proposals += len(cycle_proposals)
                 no_trade += sum(1 for p in cycle_proposals if p.get("direction") == "no_trade")
@@ -439,13 +449,15 @@ async def main(hours: float, poll_seconds: float) -> int:
                     )
             except Exception as exc:
                 errors += 1
+                consecutive_outer_errors += 1
                 write_jsonl(events_path, {
                     "event": "runner_error",
                     "at": utc_now().isoformat(),
                     "error": f"{type(exc).__name__}: {exc}",
                 })
                 LOG.exception("Session cycle failed")
-                if runner.status.consecutive_errors >= 8:
+                if runner.status.consecutive_errors >= 8 or consecutive_outer_errors >= 8:
+                    LOG.critical("Stopping after repeated errors; session will reconcile and close its own positions.")
                     break
 
             remaining = deadline - time.monotonic()
