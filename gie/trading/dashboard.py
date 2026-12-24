@@ -625,8 +625,15 @@ async def runner_status():
     runner = await get_runner()
     status = runner.status.to_dict()
     task = runner._task
-    status["running"] = bool(task is not None and not task.done() and runner.status.running)
+    status["running"] = bool(task is not None and not task.done())
     session = get_journal().get_state("ai_session_status", {})
+    if isinstance(session, dict) and session.get("active") and not status["running"]:
+        session.update({
+            "active": False,
+            "recovered_at": datetime.now(timezone.utc).isoformat(),
+            "last_status": "Recovered stale session after dashboard restart",
+        })
+        get_journal().set_state("ai_session_status", session)
     status["session"] = session if isinstance(session, dict) else {}
     status["entry_scanning_paused"] = bool(get_journal().get_state("ai_pause_entries", False))
     status["emergency_shutdown"] = bool(
@@ -1031,6 +1038,18 @@ async def _ai_operational_context() -> dict[str, Any]:
     except Exception as exc:
         live["error"] = f"{type(exc).__name__}: {exc}"
     session = journal.get_state("ai_session_status", {})
+    background_runner_alive = bool(
+        _runner is not None
+        and _runner._task is not None
+        and not _runner._task.done()
+    )
+    if isinstance(session, dict) and session.get("active") and not background_runner_alive:
+        session.update({
+            "active": False,
+            "recovered_at": datetime.now(timezone.utc).isoformat(),
+            "last_status": "Recovered stale session after dashboard restart",
+        })
+        journal.set_state("ai_session_status", session)
     recent_trades = [{
         "trade_id": r.trade_id,
         "symbol": r.symbol,
@@ -1060,6 +1079,7 @@ async def _ai_operational_context() -> dict[str, Any]:
         "groq_pool": groq_pool_status,
         "preflight": journal.get_state("ai_preflight", {}),
         "session": session,
+        "autonomous_runner_running": background_runner_alive,
         "entry_scanning_paused": bool(journal.get_state("ai_pause_entries", False)),
         "entry_pause_reason": journal.get_state("ai_risk_pause_reason", None),
         "runner_error_pause": bool(journal.get_state("ai_runner_error_pause", False)),
