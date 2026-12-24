@@ -132,8 +132,6 @@ async def _require_safe_demo_writes() -> Broker:
         raise HTTPException(status_code=403, detail="Only MT5 demo accounts are permitted.")
     if settings.allow_live_trading:
         raise HTTPException(status_code=403, detail="Execution blocked: ALLOW_LIVE_TRADING must be false.")
-    if not settings.require_human_approval:
-        raise HTTPException(status_code=403, detail="Execution blocked: REQUIRE_HUMAN_APPROVAL must be true.")
     expected_server = str(settings.mt5_server or "").strip()
     if not expected_server:
         raise HTTPException(status_code=403, detail="Execution blocked: MT5_SERVER must identify the intended MT5 demo server.")
@@ -347,7 +345,6 @@ async def connection_status():
         "execution_safety_verified": (
             settings.broker_type == "mt5_demo"
             and not settings.allow_live_trading
-            and settings.require_human_approval
         ),
         "live_trading_allowed_setting": bool(settings.allow_live_trading),
         "live_trading_supported_by_app": False,
