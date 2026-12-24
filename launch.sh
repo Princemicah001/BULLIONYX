@@ -77,6 +77,7 @@ START_POSTGRES="$(cfg BULLIONYX_START_POSTGRES)"; START_POSTGRES="${START_POSTGR
 WINEPREFIX_CFG="$(cfg WINEPREFIX)"
 MT5_TERMINAL_PATH="$(cfg MT5_TERMINAL_PATH)"
 MT5_SERVER_EXE="$(cfg MT5_SERVER_EXE)"
+MT5_LINUX_LAUNCHER_PATH="$(cfg MT5_LINUX_LAUNCHER_PATH)"
 DASHBOARD_HOST="$(cfg BULLIONYX_DASHBOARD_HOST)"; DASHBOARD_HOST="${DASHBOARD_HOST:-127.0.0.1}"
 DASHBOARD_PORT="$(cfg BULLIONYX_DASHBOARD_PORT)"; DASHBOARD_PORT="${DASHBOARD_PORT:-8001}"
 RAG_HOST="$(cfg BULLIONYX_RAG_HOST)"; RAG_HOST="${RAG_HOST:-127.0.0.1}"
@@ -245,14 +246,24 @@ find_mt5_terminal() {
     "$prefix/drive_c/Program Files/MetaTrader 5/terminal64.exe"
     "$prefix/drive_c/Program Files/MetaTrader 5/terminal.exe"
     "$prefix/drive_c/Program Files (x86)/MetaTrader 5/terminal.exe"
-    "$prefix/drive_c/Program Files/MetaTrader 5/terminal64.exe"
     "$HOME/MetaTrader 5/terminal64.exe"
     "$HOME/mt5/terminal64.exe"
+    "$ROOT/MetaTrader 5/terminal64.exe"
+    "$ROOT/mt5/terminal64.exe"
+    "$ROOT/mt5_terminal/terminal64.exe"
+    "$ROOT/mt5_agent/terminal64.exe"
   )
   local candidate
   for candidate in "${candidates[@]}"; do
     if [[ -f "$candidate" ]]; then printf '%s' "$candidate"; return 0; fi
   done
+
+  # Project-local installs are common with portable Wine/MT5 bundles.
+  # Avoid crawling virtual environments, Git metadata and runtime data.
+  if [[ -d "$ROOT" ]]; then
+    candidate="$(find -L "$ROOT" -type d \( -name .git -o -name .venv -o -name __pycache__ -o -name node_modules -o -name data \) -prune -o -type f \( -iname 'terminal64.exe' -o -iname 'terminal.exe' \) -print -quit 2>/dev/null || true)"
+    if [[ -n "$candidate" ]]; then printf '%s' "$candidate"; return 0; fi
+  fi
   return 1
 }
 
@@ -267,6 +278,93 @@ find_mt5_server() {
     if [[ -n "$candidate" ]]; then printf '%s' "$candidate"; return 0; fi
   done
   return 1
+}
+
+# Find a project-owned MT5 bridge launcher. Local launcher files may be
+# untracked, so discovery happens on the user's machine at runtime rather than
+# relying on a hard-coded repository manifest.
+find_mt5_project_launcher() {
+  if [[ -n "$MT5_LINUX_LAUNCHER_PATH" && -f "$MT5_LINUX_LAUNCHER_PATH" ]]; then
+    printf '%s' "$MT5_LINUX_LAUNCHER_PATH"
+    return 0
+  fi
+
+  local dir candidate
+  local search_dirs=(
+    "$ROOT/mt5_agent"
+    "$ROOT/mt5"
+    "$ROOT/mt5linux"
+    "$ROOT/scripts"
+  )
+  for dir in "${search_dirs[@]}"; do
+    [[ -d "$dir" ]] || continue
+    while IFS= read -r -d '' candidate; do
+      [[ "$candidate" == "$ROOT/launch.sh" ]] && continue
+      # Only consider scripts that look like launchers, not arbitrary agent
+      # modules or Windows provisioning scripts.
+      if ! grep -Eiq '(mt5server|mt5linux|rpyc|MetaTrader5|MT5_LINUX_PORT|18812)' "$candidate" 2>/dev/null; then
+        continue
+      fi
+      printf '%s' "$candidate"
+      return 0
+    done < <(
+      find -L "$dir" -maxdepth 5 -type f \(
+        -iname '*mt5*launch*.sh' -o -iname '*launch*mt5*.sh' -o
+        -iname '*mt5*start*.sh' -o -iname '*start*mt5*.sh' -o
+        -iname '*mt5*bridge*.sh' -o -iname '*mt5*server*.sh' -o
+        -iname '*mt5*launch*.py' -o -iname '*launch*mt5*.py' -o
+        -iname '*mt5*start*.py' -o -iname '*start*mt5*.py' -o
+        -iname '*mt5*agent*.py' -o -iname '*mt5*launch*.ps1' -o
+        -iname '*launch*mt5*.ps1' -o -iname '*mt5*agent*.ps1' -o
+        -iname 'launch.sh' -o -iname 'start.sh' -o -iname 'run.sh'
+      \) -print0 2>/dev/null | sort -z
+    )
+  done
+  return 1
+}
+
+start_project_mt5_launcher() {
+  local launcher="$1"
+  local relative="${launcher#"$ROOT"/}"
+  echo "  MT5 bridge: using project launcher ($relative)"
+
+  local -a env_args=(
+    "MT5_LINUX_HOST=$MT5_HOST"
+    "MT5_LINUX_PORT=$MT5_PORT"
+    "MT5_HOST=$MT5_HOST"
+    "MT5_PORT=$MT5_PORT"
+    "MT5_TERMINAL_PATH=$MT5_TERMINAL_PATH"
+    "MT5_SERVER_EXE=$MT5_SERVER_EXE"
+    "WINEPREFIX=$WINEPREFIX_VALUE"
+  )
+
+  case "$launcher" in
+    *.sh)
+      start_service mt5-bridge 0 0 env "${env_args[@]}" bash "$launcher" || return 1
+      ;;
+    *.py)
+      start_service mt5-bridge 0 0 env "${env_args[@]}" "$PYTHON" "$launcher" || return 1
+      ;;
+    *.ps1)
+      if ! command -v pwsh >/dev/null 2>&1; then
+        echo "Detected project PowerShell launcher but pwsh is not installed: $launcher" >&2
+        return 1
+      fi
+      start_service mt5-bridge 0 0 env "${env_args[@]}" pwsh -NoLogo -NoProfile -File "$launcher" || return 1
+      ;;
+    *)
+      echo "Unsupported MT5 launcher format: $launcher" >&2
+      return 1
+      ;;
+  esac
+
+  if ! wait_for_port "$MT5_HOST" "$MT5_PORT" 35; then
+    echo "Project MT5 launcher did not open $MT5_HOST:$MT5_PORT." >&2
+    tail -n 55 "$LOG_DIR/mt5-bridge.log" 2>/dev/null || true
+    stop_service mt5-bridge
+    return 1
+  fi
+  echo "  MT5 bridge: listening at $MT5_HOST:$MT5_PORT"
 }
 
 start_mt5_stack() {
@@ -303,8 +401,16 @@ start_mt5_stack() {
 
   server="$(find_mt5_server || true)"
   if [[ -z "$server" ]]; then
-    echo "mt5server.exe was not found and no bridge is listening on $MT5_HOST:$MT5_PORT." >&2
-    echo "Set MT5_SERVER_EXE=/absolute/path/to/mt5server.exe in .env, or start the bridge manually." >&2
+    local project_launcher
+    project_launcher="$(find_mt5_project_launcher || true)"
+    if [[ -n "$project_launcher" ]]; then
+      start_project_mt5_launcher "$project_launcher"
+      return $?
+    fi
+    echo "No MT5 bridge executable or project launcher was detected." >&2
+    echo "Searched the project MT5 directories (mt5_agent/, mt5/, mt5linux/, scripts/)." >&2
+    echo "You can set MT5_LINUX_LAUNCHER_PATH in .env to the existing project launcher." >&2
+    echo "The launcher must start the RPyC bridge and listen on $MT5_HOST:$MT5_PORT." >&2
     return 1
   fi
   if ! command -v wine >/dev/null 2>&1; then
