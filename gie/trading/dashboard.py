@@ -654,6 +654,11 @@ async def runner_start(req: RunnerStartRequest):
     if current_task is not None and not current_task.done():
         raise HTTPException(status_code=409, detail="Autonomous XAUUSD trading is already running.")
 
+    if req.symbols:
+        requested_symbols = [symbol.strip().upper() for symbol in req.symbols if symbol and symbol.strip()]
+        if any(symbol != "XAUUSD" for symbol in requested_symbols):
+            raise HTTPException(status_code=400, detail="BULLIONYX is restricted to XAUUSD only.")
+
     await _require_safe_demo_writes()
 
     if req.auto_execute:
@@ -717,7 +722,16 @@ async def runner_start(req: RunnerStartRequest):
                 if len(bars) < 60:
                     raise RuntimeError(f"Insufficient {timeframe} broker history: {len(bars)} candles.")
 
-            # Reconcile any BULLIONYX positions left open after a previous
+            # Own the shared XAUUSD execution lock before reconciling or
+            # modifying any broker position. This prevents a legacy/manual
+            # runner from racing the dashboard during startup preflight.
+            if not runner.acquire_session_lock():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Another BULLIONYX process already holds the shared XAUUSD session lock.",
+                )
+
+            # Reconcile BULLIONYX positions left open after a previous
             # dashboard stop. Do not adopt unrelated/manual positions.
             await runner.execution.monitor_positions()
             positions = await runner.broker.get_positions("XAUUSD")
@@ -783,17 +797,15 @@ async def runner_start(req: RunnerStartRequest):
                 "open_owned_positions": len(positions),
             })
         except HTTPException:
+            runner.release_session_lock()
             raise
         except Exception as exc:
+            runner.release_session_lock()
             raise HTTPException(
                 status_code=503,
                 detail=f"Autonomous XAUUSD preflight failed; engine was not started: {type(exc).__name__}: {exc}",
             ) from exc
 
-    if req.symbols:
-        requested_symbols = [symbol.strip().upper() for symbol in req.symbols if symbol and symbol.strip()]
-        if any(symbol != "XAUUSD" for symbol in requested_symbols):
-            raise HTTPException(status_code=400, detail="BULLIONYX is restricted to XAUUSD only.")
     runner.symbols = ["XAUUSD"]
     runner.symbol = "XAUUSD"
     runner.status.symbols = ["XAUUSD"]
