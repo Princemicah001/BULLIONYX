@@ -37,11 +37,11 @@ Set or confirm these values:
     AI_TRADER_ENABLED=true
     AI_MIN_CONFIDENCE=0.62
     AI_MAX_STOP_ATR=3.5
-    AI_ANALYSIS_INTERVAL_SECONDS=300
-    AI_NEWS_REFRESH_SECONDS=1800
+    AI_ANALYSIS_INTERVAL_SECONDS=3600
+    AI_NEWS_REFRESH_SECONDS=7200
     AI_NEWS_POLL_SECONDS=300
-    AI_MIN_REVIEW_INTERVAL_SECONDS=15
-    AI_POSITION_REVIEW_INTERVAL_SECONDS=60
+    AI_MIN_REVIEW_INTERVAL_SECONDS=300
+    AI_POSITION_REVIEW_INTERVAL_SECONDS=3600
     AI_EXIT_MIN_CONFIDENCE=0.80
     AI_EVENT_ATR_FRACTION=0.35
     AI_ORG_MAX_RPM=6
@@ -51,7 +51,7 @@ Set or confirm these values:
     AI_MAX_CONCURRENT_GROQ_REQUESTS=4
     AI_LLM_TIMEOUT_SECONDS=45
 
-The scheduled AI review runs every five minutes, with earlier reviews triggered by a new M5 close, material price displacement relative to ATR, spread expansion, a volatility-regime change or newly discovered gold-market headlines. A 15-second minimum review gap limits duplicate calls. GDELT article discovery is polled every five minutes; Groq browser research is refreshed at most every 30 minutes and sooner when new headlines arrive. Open XAUUSD positions receive separate structured hold/close reviews about once per minute. A local quota ledger and bounded request concurrency protect the selected account's limits.
+The default scheduled AI review is hourly, with earlier reviews triggered by a material M5 structure/momentum shift, ATR-scaled price displacement, spread expansion, volatility-regime change or newly discovered gold-market headlines. A five-minute minimum gap prevents repeated calls during fast markets. GDELT article discovery is polled every five minutes; Groq browser research is refreshed at most every two hours and sooner when new headlines arrive. Open XAUUSD positions receive separate structured hold/close reviews about once per hour, while broker-side SL/TP and deterministic trailing protection continue every runner cycle. A local request/token ledger and bounded concurrency protect the selected account's limits. Tune these intervals and quota caps only to the limits displayed in your selected Groq account.
 
 The live web-news briefing and structured trade decision are separate API requests. Groq browser search and strict JSON-schema output are not combined in one request. The autonomous launcher verifies the selected API key/model and performs live browser-search and strict-schema preflight before allowing execution. GDELT article metadata is retained as secondary discovery context, not treated as verified article content.
 
