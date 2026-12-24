@@ -275,7 +275,9 @@ find_mt5_server() {
   local dir candidate
   for dir in "$ROOT" "$HOME/mt5linux" "$HOME/Downloads" "$HOME/.local/share/mt5linux" "$HOME/.wine"; do
     [[ -d "$dir" ]] || continue
-    candidate="$(find "$dir" -type f -iname 'mt5server.exe' -print -quit 2>/dev/null || true)"
+    candidate="$(find -L "$dir" \
+      \( -type d \( -name .git -o -name node_modules -o -name data \) -prune \) -o \
+      \( -type f -iname 'mt5server.exe' -print -quit \) 2>/dev/null || true)"
     if [[ -n "$candidate" ]]; then printf '%s' "$candidate"; return 0; fi
   done
   return 1
@@ -329,7 +331,7 @@ find_mt5_project_launcher() {
           -iname '*mt5*start*.py' -o -iname '*start*mt5*.py' -o
           -iname '*mt5*agent*.py' -o -iname '*mt5*launch*.ps1' -o
           -iname '*launch*mt5*.ps1' -o -iname '*mt5*agent*.ps1' -o
-          \( -path "$ROOT/mt5_agent/*" \( -iname 'launch.py' -o -iname 'start.py' -o -iname 'run.py' -o -iname 'server.py' -o -iname 'main.py' -o -iname 'agent.py' \) \) -o
+          \( -path "$ROOT/mt5_agent/*" \( -iname 'launch.py' -o -iname 'launcher.py' -o -iname 'start.py' -o -iname 'start_agent.py' -o -iname 'run.py' -o -iname 'run_agent.py' -o -iname 'server.py' -o -iname 'main.py' -o -iname 'agent.py' \) \) -o
           -iname 'launch.sh' -o -iname 'start.sh' -o -iname 'run.sh'
         \) -print0 \) 2>/dev/null | sort -z
     )
