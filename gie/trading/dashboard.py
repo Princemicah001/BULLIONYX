@@ -1079,6 +1079,50 @@ async def ai_trader_control(req: AIControlRequest):
     raise HTTPException(status_code=400, detail="Supported actions: pause_entries, resume_entries, emergency_stop.")
 
 
+@dashboard_app.websocket("/api/v1/ai/stream")
+async def ai_activity_stream(websocket: WebSocket):
+    """Push new trader events into the owner's AI chat without polling the journal."""
+    await manager.connect(websocket)
+    journal = get_journal()
+    try:
+        existing = journal.get_state("ai_activity", [])
+        last_seen = ""
+        if isinstance(existing, list) and existing:
+            last_seen = str(existing[-1].get("at") or "")
+        last_heartbeat = 0.0
+        while True:
+            rows = journal.get_state("ai_activity", [])
+            if not isinstance(rows, list):
+                rows = []
+            for event in rows:
+                if not isinstance(event, dict):
+                    continue
+                stamp = str(event.get("at") or "")
+                if stamp and stamp > last_seen:
+                    await websocket.send_json({"type": "activity", "event": event})
+                    last_seen = stamp
+            now = asyncio.get_running_loop().time()
+            if now - last_heartbeat >= 10.0:
+                session = journal.get_state("ai_session_status", {})
+                await websocket.send_json({
+                    "type": "heartbeat",
+                    "at": datetime.now(timezone.utc).isoformat(),
+                    "session_active": bool(isinstance(session, dict) and session.get("active")),
+                    "emergency_shutdown": bool(
+                        get_settings().emergency_shutdown
+                        or journal.get_state("emergency_shutdown", False)
+                    ),
+                })
+                last_heartbeat = now
+            await asyncio.sleep(1.0)
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        log.warning("AI activity WebSocket ended: %s", exc)
+    finally:
+        manager.disconnect(websocket)
+
+
 @dashboard_app.websocket("/api/v1/stream")
 async def stream(websocket: WebSocket):
     settings = get_settings()
@@ -1127,8 +1171,14 @@ async def stream(websocket: WebSocket):
                         ],
                         "runner": runner.status.to_dict(),
                     })
+                except WebSocketDisconnect:
+                    raise
                 except Exception as exc:
-                    await websocket.send_json({"type": "error", "message": str(exc)})
+                    log.warning("Dashboard market stream update failed: %s", exc)
+                    try:
+                        await websocket.send_json({"type": "error", "message": str(exc)})
+                    except WebSocketDisconnect:
+                        raise
             await asyncio.sleep(2.0)
     except WebSocketDisconnect:
         manager.disconnect(websocket)
