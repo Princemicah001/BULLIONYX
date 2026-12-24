@@ -13,6 +13,8 @@ import fcntl
 import json
 import logging
 import os
+import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -70,6 +72,48 @@ def configure_logging(path: Path) -> None:
     for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(path, encoding="utf-8")):
         handler.setFormatter(formatter)
         root.addHandler(handler)
+
+
+def start_sleep_inhibitor() -> subprocess.Popen:
+    """Hold a systemd sleep inhibitor for the full unattended session."""
+    executable = shutil.which("systemd-inhibit")
+    if not executable:
+        raise RuntimeError(
+            "systemd-inhibit is unavailable. Install/enable systemd-logind before "
+            "an unattended five-hour run; the process must not be suspended."
+        )
+    process = subprocess.Popen(
+        [
+            executable,
+            "--what=sleep",
+            "--mode=block",
+            "--why=BULLIONYX XAUUSD demo trial is active",
+            "sleep",
+            "infinity",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    time.sleep(0.25)
+    if process.poll() is not None:
+        raise RuntimeError(
+            "Could not acquire the system sleep inhibitor. Refusing to start "
+            "an unattended session that may be suspended."
+        )
+    return process
+
+
+def stop_sleep_inhibitor(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
 
 
 def fundamental_preflight() -> dict[str, Any]:
@@ -317,8 +361,11 @@ async def main(hours: float, poll_seconds: float) -> int:
     initial_balance = None
     initial_equity = None
     external_snapshot: dict[str, Any] = {}
+    sleep_inhibitor: subprocess.Popen | None = None
 
     try:
+        sleep_inhibitor = start_sleep_inhibitor()
+        LOG.info("System sleep inhibitor acquired for the entire trial.")
         await broker.connect()
         connected_here = True
         account = await broker.get_account()
@@ -615,6 +662,7 @@ async def main(hours: float, poll_seconds: float) -> int:
         return 0
 
     finally:
+        stop_sleep_inhibitor(sleep_inhibitor)
         stop_refresh.set()
         if refresh_task and not refresh_task.done():
             refresh_task.cancel()
