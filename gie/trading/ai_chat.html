@@ -84,6 +84,9 @@
 <script>
 (function(){
   const $=function(id){return document.getElementById(id);};
+  const API_PREFIX=window.location.pathname.indexOf("/dashboard/")===0?"/dashboard":"";
+  const dashboardLink=document.querySelector('.toplinks .link');
+  if(dashboardLink)dashboardLink.href=API_PREFIX?"/dashboard":"/";
   let historyLoaded=false;
   let busy=false;
   let feedInitialized=false;
@@ -93,7 +96,7 @@
   function fmtTime(v){if(!v)return "";const d=new Date(v);return isNaN(d.getTime())?String(v):d.toLocaleString();}
   function setText(id,value){$(id).textContent=(value===null||value===undefined||value==="")?"—":String(value);}
   async function api(path,options){
-    const response=await fetch("/dashboard"+path,Object.assign({headers:{"Content-Type":"application/json"}},options||{}));
+    const response=await fetch(API_PREFIX+path,Object.assign({headers:{"Content-Type":"application/json"}},options||{}));
     const data=await response.json().catch(function(){return {};});
     if(!response.ok)throw new Error(data.detail||("HTTP "+response.status));
     return data;
