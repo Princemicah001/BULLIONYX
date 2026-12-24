@@ -678,11 +678,11 @@ async def runner_start(req: RunnerStartRequest):
         runner.status.symbol = runner.symbol
     if req.poll_seconds is not None:
         runner.poll_seconds = max(1.0, float(req.poll_seconds))
-    if req.auto_execute and not runner.acquire_session_lock():
+    if not runner.acquire_session_lock():
         runner.auto_execute = False
         raise HTTPException(
             status_code=409,
-            detail="Another autonomous XAUUSD process already holds the shared session lock.",
+            detail="Another BULLIONYX runner already holds the shared XAUUSD session lock.",
         )
     runner.start_background()
     return runner.status.to_dict()
