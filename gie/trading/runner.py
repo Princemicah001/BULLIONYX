@@ -674,7 +674,11 @@ class AutonomousTrader:
 
     async def run_forever(self, max_cycles: int | None = None) -> list[dict[str, Any]]:
         """Run autonomous cycles until stopped, safety-halted or max_cycles reached."""
-        self._stop_event.clear()
+        # Direct invocations start a fresh run. A background task clears the
+        # event before scheduling itself, so an immediate owner stop must not
+        # be overwritten when this coroutine begins.
+        if asyncio.current_task() is not self._task:
+            self._stop_event.clear()
         if not self.acquire_session_lock():
             raise BrokerError(
                 "Another BULLIONYX process already holds the shared XAUUSD session lock."
@@ -696,7 +700,7 @@ class AutonomousTrader:
             # linked to an open XAUUSD journal record.
             tracked_ids = self.journal.get_state("ai_session_trade_ids", [])
             if not isinstance(tracked_ids, list):
-                tracked_ids = []
+                self.journal.set_state("ai_session_trade_ids", [])
             self.status.consecutive_errors = 0
             self.journal.set_state("ai_session_status", {
                 "active": True,
@@ -835,6 +839,7 @@ class AutonomousTrader:
         if self._task is not None and not self._task.done():
             return
         self._stop_event.clear()
+        self.status.running = True
         self._task = asyncio.create_task(self.run_forever())
         self._task.add_done_callback(self._on_task_done)
 
