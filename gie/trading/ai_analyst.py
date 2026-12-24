@@ -239,10 +239,16 @@ class GroqKeyPool:
         self.base_url = base_url
         self.timeout = timeout
         self.budgets = list(budgets)
+        self.max_concurrent = max(1, int(max_concurrent))
         self._lock = threading.RLock()
         self._cursor = 0
-        self._global_slots = threading.BoundedSemaphore(max(1, max_concurrent))
-        self._key_slots = [threading.BoundedSemaphore(1) for _ in self.keys]
+        self._global_slots = threading.BoundedSemaphore(self.max_concurrent)
+        # Two concurrent requests are allowed for the single account. The
+        # SQLite request/token ledger is the shared authority for every task.
+        self._key_slots = [
+            threading.BoundedSemaphore(max(1, min(2, self.max_concurrent)))
+            for _ in self.keys
+        ]
         self._clients: dict[int, OpenAI] = {}
         self._health = [
             {
@@ -585,7 +591,7 @@ class GroqKeyPool:
             "provider": "groq",
             "account_count": len(self.keys),
             "healthy_accounts": sum(1 for item in keys if item["state"] == "ready"),
-            "max_concurrent_requests": self._global_slots._initial_value,
+            "max_concurrent_requests": self.max_concurrent,
             "accounts": keys,
             "quota_scope": "one shared ledger for the single configured Groq account; provider-side organisation limits remain authoritative",
         }
