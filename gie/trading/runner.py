@@ -1,8 +1,8 @@
-"""Autonomous SETUP/SCALP runner dedicated exclusively to XAUUSD.
+"""Persistent dashboard-managed autonomous trader dedicated to XAUUSD.
 
-Strictly enforces the deterministic RiskEngine on every cycle. Never bypasses
-stop-loss, daily loss, drawdown, spread, slippage, or kill-switch protections.
-MT5 execution is demo-only.
+Runs continuously until the account owner stops it or a hard safety gate halts
+it. Every entry remains subject to deterministic risk and demo-only controls.
+Stopping automation never sends a market close merely because the process stops.
 """
 
 from __future__ import annotations
@@ -691,7 +691,13 @@ class AutonomousTrader:
                 gdelt_task = asyncio.create_task(self._refresh_gdelt_loop())
             self.journal.set_state("ai_stop_session", False)
             self.journal.set_state("ai_runner_error_pause", False)
-            self.journal.set_state("ai_session_trade_ids", [])
+            # Preserve prior BULLIONYX-owned positions across a dashboard
+            # restart. The dashboard start gate only adopts positions already
+            # linked to an open XAUUSD journal record.
+            tracked_ids = self.journal.get_state("ai_session_trade_ids", [])
+            if not isinstance(tracked_ids, list):
+                tracked_ids = []
+            self.status.consecutive_errors = 0
             self.journal.set_state("ai_session_status", {
                 "active": True,
                 "started_at": self.status.started_at,
@@ -768,62 +774,38 @@ class AutonomousTrader:
                 except Exception:
                     log.exception("GDELT background task failed during shutdown")
 
+            # Stopping the autonomous engine does not liquidate trades.
+            # Every BULLIONYX order is submitted with a broker-side stop-loss;
+            # any open positions remain at MT5 with their existing SL/TP. Active
+            # AI review/trailing management resumes only when the engine is
+            # started again.
             try:
-                should_close_session = (
-                    bool(self.journal.get_state("ai_stop_session", False))
-                    and not bool(self.journal.get_state("emergency_shutdown", False))
-                    and not bool(self.settings.emergency_shutdown)
-                    and self.auto_execute
-                )
-                if should_close_session:
-                    tracked_ids = self.journal.get_state("ai_session_trade_ids", [])
-                    for trade_id in tracked_ids if isinstance(tracked_ids, list) else []:
-                        try:
-                            record = await self.journal.get_by_id(str(trade_id))
-                            if record and record.status == TradeStatus.OPEN and str(record.symbol).upper().replace("/", "").startswith("XAUUSD"):
-                                closed_record = await self.execution.close_position(
-                                    record.trade_id,
-                                    reason="account_owner_stopped_session",
+                if self.auto_execute and await self.broker.is_connected():
+                    open_positions = await self.broker.get_positions("XAUUSD")
+                    if open_positions:
+                        unprotected = [
+                            str(position.ticket)
+                            for position in open_positions
+                            if position.sl is None
+                        ]
+                        record_activity(self.journal, {
+                            "category": "AUTONOMOUS_STOP",
+                            "title": "Autonomous engine stopped; XAUUSD positions remain open",
+                            "message": (
+                                f"{len(open_positions)} XAUUSD position(s) remain open at the broker. "
+                                "No forced close was submitted. Existing broker-side SL/TP remain in place; "
+                                "AI reviews and trailing management are paused until automation restarts."
+                                + (
+                                    f" WARNING: positions without a broker-side stop-loss: {', '.join(unprotected)}."
+                                    if unprotected else ""
                                 )
-                                if closed_record and closed_record.status == TradeStatus.CLOSED:
-                                    record_activity(self.journal, {
-                                        "category": "SESSION_EXIT",
-                                        "title": "Session-owned XAUUSD position closed on owner stop",
-                                        "message": (
-                                            f"Trade {closed_record.trade_id} closed during orderly shutdown; "
-                                            f"exit={closed_record.close_price}; realised P/L={closed_record.pnl_usd}."
-                                        ),
-                                        "trade_id": closed_record.trade_id,
-                                        "pnl_usd": closed_record.pnl_usd,
-                                        "status": "closed",
-                                    })
-                                else:
-                                    record_activity(self.journal, {
-                                        "category": "SESSION_EXIT_WARNING",
-                                        "title": "Session-owned XAUUSD position was not confirmed closed",
-                                        "message": (
-                                            f"Trade {trade_id} remains unresolved after the stop request. "
-                                            "Inspect MT5 directly."
-                                        ),
-                                        "trade_id": str(trade_id),
-                                        "status": "warning",
-                                    })
-                        except Exception as close_exc:
-                            log.exception("Could not close session-owned position %s during graceful stop", trade_id)
-                            try:
-                                record_activity(self.journal, {
-                                    "category": "SESSION_EXIT_WARNING",
-                                    "title": "Session-owned position remains open after stop request",
-                                    "message": (
-                                        f"Trade {trade_id}: {type(close_exc).__name__}: {close_exc}. "
-                                        "Inspect MT5 immediately."
-                                    ),
-                                    "status": "warning",
-                                })
-                            except Exception:
-                                log.exception("Could not persist session-exit warning")
+                            ),
+                            "status": "warning" if unprotected else "stopped",
+                            "open_position_tickets": [str(position.ticket) for position in open_positions],
+                            "unprotected_tickets": unprotected,
+                        })
             except Exception:
-                log.exception("Graceful session position reconciliation failed")
+                log.exception("Could not verify remaining broker positions during autonomous shutdown")
 
             try:
                 prior_session = self.journal.get_state("ai_session_status", {})
@@ -865,5 +847,5 @@ class AutonomousTrader:
                 self.status.last_error = str(exc)
 
     def stop(self) -> None:
+        """Request a clean stop after the current analysis/execution cycle."""
         self._stop_event.set()
-        self.status.running = False
