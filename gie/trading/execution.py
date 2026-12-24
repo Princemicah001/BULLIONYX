@@ -8,11 +8,12 @@ management, scalp max-hold exits, and manual closures.
 from __future__ import annotations
 
 import logging
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from ..config import get_settings
-from .broker import Broker, BrokerError
+from .broker import Broker, BrokerError, MT5Broker
 from .journal import TradeJournal
 from .risk import RiskEngine
 from .types import (
@@ -55,6 +56,54 @@ class ExecutionEngine:
             or self.journal.get_state("emergency_shutdown", False)
         )
 
+    async def _demo_write_block_reason(self) -> str | None:
+        """Return a fail-closed reason before any non-mock broker mutation."""
+        if self.settings.broker_type == "mock":
+            return None
+        if self.settings.broker_type != "mt5_demo":
+            return "Only MT5 demo execution is permitted; live broker execution is disabled."
+        if self.settings.allow_live_trading:
+            return "ALLOW_LIVE_TRADING must be false."
+        if not self.settings.require_human_approval:
+            return "REQUIRE_HUMAN_APPROVAL must be true."
+        enabled = os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower()
+        if enabled not in {"1", "true", "yes", "on"}:
+            return "BULLIONYX_ENABLE_DEMO_TRADING is disabled."
+        expected_server = str(self.settings.mt5_server or "").strip()
+        if not expected_server:
+            return "MT5_SERVER must identify the intended Exness demo server."
+        if not isinstance(self.broker, MT5Broker) or not bool(getattr(self.broker, "demo_only", False)):
+            return "Active broker is not an MT5 demo-only broker."
+        try:
+            if not await self.broker.is_connected():
+                await self.broker.connect()
+            if not await self.broker.is_connected():
+                return "MT5 terminal heartbeat failed."
+            account = await self.broker.get_account()
+        except Exception as exc:
+            return f"MT5 demo account verification failed: {type(exc).__name__}: {exc}"
+        actual_server = str(account.server or "").strip()
+        if actual_server.casefold() != expected_server.casefold():
+            return (
+                f"MT5 account server mismatch: expected {expected_server!r}, "
+                f"received {actual_server!r}."
+            )
+        return None
+
+    async def _reject_execution(
+        self,
+        proposal: TradeProposal,
+        reason: str,
+        status: TradeStatus = TradeStatus.REJECTED_RISK,
+    ) -> TradeRecord:
+        proposal.status = status
+        proposal.rejection_reason = reason
+        self.journal.save_proposal(proposal)
+        record = self._make_record(proposal, status=status, rejection_reason=reason)
+        await self.journal.write(record)
+        log.warning("Execution blocked for proposal %s: %s", proposal.proposal_id, reason)
+        return record
+
     # ------------------------------------------------------------------
     # Proposal approval workflow (persisted in journal)
     # ------------------------------------------------------------------
@@ -70,7 +119,7 @@ class ExecutionEngine:
         if (
             not self.settings.require_human_approval
             and self.is_auto_mode()
-            and self.settings.broker_type != "mt5_live"
+            and self.settings.broker_type == "mock"
         ):
             proposal.status = TradeStatus.APPROVED
             proposal.approved_by = "system_auto"
@@ -162,6 +211,18 @@ class ExecutionEngine:
             )
             await self.journal.write(record)
             return record
+
+        if self.settings.broker_type != "mock":
+            approver = str(proposal.approved_by or "").strip().lower()
+            if not approver or approver == "system_auto" or approver.startswith("autonomous_"):
+                return await self._reject_execution(
+                    proposal,
+                    "Explicit human approval is required; autonomous/system approval is not accepted.",
+                    status=TradeStatus.REJECTED_HUMAN,
+                )
+            safety_reason = await self._demo_write_block_reason()
+            if safety_reason:
+                return await self._reject_execution(proposal, safety_reason)
 
         if not self.broker:
             record = self._make_record(proposal, status=TradeStatus.FAILED, rejection_reason="No broker connected")
