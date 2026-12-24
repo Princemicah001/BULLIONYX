@@ -198,16 +198,10 @@ class DecisionEngine:
                 live_ask=price.ask,
             )
 
-        # --- Step 3: Fundamental assessment (lightweight for scalps) ---
-        if cfg.setup_type == SetupType.SETUP:
-            fundamental = await self._assess_fundamental(trade_symbol, account, price)
-        else:
-            fundamental = FundamentalAssessment(
-                net_bias="neutral",
-                confidence=0.0,
-                news_risk="low",
-                timestamp=datetime.now(timezone.utc),
-            )
+        # --- Step 3: Fundamental assessment for both SETUP and SCALP ---
+        # Every entry type receives the same stored macro/CFTC/news assessment;
+        # technical signals are not evaluated in isolation.
+        fundamental = await self._assess_fundamental(trade_symbol, account, price)
 
         # --- Step 4: Build TradeProposal with exact broker-normalized lot sizing ---
         proposal_id = f"prop-{uuid.uuid4().hex[:12]}"
@@ -265,11 +259,11 @@ class DecisionEngine:
                 risk_reward_ratio = round(abs(take_profit - entry_price) / stop_distance, 2)
 
         conflicting = self._identify_conflicts(signal, fundamental)
-        if cfg.setup_type == SetupType.SETUP and fundamental.net_bias != "neutral":
+        if fundamental.net_bias != "neutral":
             if (direction == TradeDirection.BUY and fundamental.net_bias == "bearish") or (
                 direction == TradeDirection.SELL and fundamental.net_bias == "bullish"
             ):
-                # Slight confidence haircut when macro strongly disagrees (risk engine still governs)
+                # Penalize every entry type when macro bias conflicts with its technical direction.
                 signal.confidence = round(max(0.0, signal.confidence * 0.85), 3)
 
         reasoning_parts = [signal.reasoning]
