@@ -50,11 +50,11 @@ truthy() {
 MT5_HOST="$(cfg MT5_LINUX_HOST)"; MT5_HOST="${MT5_HOST:-127.0.0.1}"
 MT5_PORT="$(cfg MT5_LINUX_PORT)"; MT5_PORT="${MT5_PORT:-18812}"
 DB_HOST="$("$PYTHON" - "$ROOT/.env" <<'PY'
-import sys
+import os, sys
 from urllib.parse import urlparse
 try:
     from dotenv import dotenv_values
-    raw = (sys.argv and __import__("os").environ.get("DATABASE_URL")) or (dotenv_values(sys.argv[1]).get("DATABASE_URL") or "postgresql://localhost:5434/gie")
+    raw = os.environ.get("DATABASE_URL") or dotenv_values(sys.argv[1]).get("DATABASE_URL") or "postgresql://localhost:5434/gie"
     parsed = urlparse(raw)
     print(parsed.hostname or "127.0.0.1")
 except Exception:
@@ -62,11 +62,11 @@ except Exception:
 PY
 )"
 DB_PORT="$("$PYTHON" - "$ROOT/.env" <<'PY'
-import sys
+import os, sys
 from urllib.parse import urlparse
 try:
     from dotenv import dotenv_values
-    raw = (sys.argv and __import__("os").environ.get("DATABASE_URL")) or (dotenv_values(sys.argv[1]).get("DATABASE_URL") or "postgresql://localhost:5434/gie")
+    raw = os.environ.get("DATABASE_URL") or dotenv_values(sys.argv[1]).get("DATABASE_URL") or "postgresql://localhost:5434/gie"
     parsed = urlparse(raw)
     print(parsed.port or 5432)
 except Exception:
@@ -157,6 +157,11 @@ start_database() {
     return 0
   fi
   if [[ "$DB_HOST" == "localhost" || "$DB_HOST" == "127.0.0.1" || "$DB_HOST" == "::1" ]]; then
+    if [[ "$DB_PORT" != "5434" ]]; then
+      echo "Docker Compose exposes BULLIONYX PostgreSQL on host port 5434, but DATABASE_URL points to $DB_PORT." >&2
+      echo "Start your configured PostgreSQL instance or change DATABASE_URL to the Compose port." >&2
+      return 1
+    fi
     if ! truthy "$START_POSTGRES"; then
       echo "PostgreSQL is not listening and BULLIONYX_START_POSTGRES=false." >&2
       return 1
