@@ -1,7 +1,7 @@
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     mt5_password: str | None = None
     mt5_server: str | None = None  # exact MT5 demo server name from the active account
     mt5_symbol: str = "XAUUSD"
-    mt5_symbols: list[str] = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY"]
+    mt5_symbols: list[str] = ["XAUUSD"]
 
     # mt5linux (Wine + RPyC bridge on Linux) connection settings
     mt5linux_host: str = Field(
@@ -128,6 +128,13 @@ class Settings(BaseSettings):
     backtest_commission_per_lot: float = 7.0     # USD per lot round turn
     backtest_slippage_points: float = 1.0
     backtest_spread_points: float = 20.0         # realistic XAUUSD spread in points ($0.20)
+
+    @model_validator(mode="after")
+    def enforce_xauusd_only(self):
+        """This BULLIONYX trading build is exclusively dedicated to XAUUSD."""
+        self.mt5_symbol = "XAUUSD"
+        self.mt5_symbols = ["XAUUSD"]
+        return self
 
     @property
     def raw_dir(self) -> Path:
