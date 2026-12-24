@@ -1306,6 +1306,12 @@ class AITradingAnalyst:
             self._set("ai_entry_review_monitor", {
                 "last_review_at": current_time.isoformat(),
                 "bar_key": bar_key,
+                "m5_trend": m5_summary.get("trend_hint"),
+                "m5_close": current_m5_close,
+                "m5_rsi14": current_m5_rsi,
+                "m5_macd_histogram": current_m5_macd_hist,
+                "m5_range_20_high": current_m5_range_high,
+                "m5_range_20_low": current_m5_range_low,
                 "mid": mid_now,
                 "spread_points": spread_now,
                 "atr14_usd": atr_now,
@@ -1322,8 +1328,62 @@ class AITradingAnalyst:
         previous_mid = float(monitor.get("mid") or 0.0)
         previous_spread = float(monitor.get("spread_points") or 0.0)
         previous_atr = float(monitor.get("atr14_usd") or 0.0)
+        previous_m5_trend = str(monitor.get("m5_trend") or "neutral")
+        previous_m5_close = float(monitor.get("m5_close") or 0.0)
+        previous_m5_rsi = monitor.get("m5_rsi14")
+        previous_m5_macd_hist = monitor.get("m5_macd_histogram")
+        previous_m5_range_high = float(monitor.get("m5_range_20_high") or 0.0)
+        previous_m5_range_low = float(monitor.get("m5_range_20_low") or 0.0)
         mid_now = float(price.mid)
         spread_now = float(price.spread_points)
+        current_m5_close = float(m5_summary.get("last_close") or 0.0)
+        current_m5_rsi = m5_summary.get("rsi14")
+        current_m5_macd_hist = (m5_summary.get("macd_12_26_9") or {}).get("histogram")
+        current_m5_range_high = float(m5_summary.get("range_20_high") or 0.0)
+        current_m5_range_low = float(m5_summary.get("range_20_low") or 0.0)
+        current_m5_shape = m5_summary.get("last_candle_shape") or {}
+        current_m5_tick_volume_ratio = float(m5_summary.get("tick_volume_ratio_vs_prior_20") or 0.0)
+
+        def crossed_level(previous, current, level):
+            try:
+                return previous is not None and current is not None and (
+                    (float(previous) < level <= float(current))
+                    or (float(previous) > level >= float(current))
+                )
+            except (TypeError, ValueError):
+                return False
+
+        trend_shift = bool(
+            previous_m5_trend in {"bullish", "bearish"}
+            and m5_summary.get("trend_hint") in {"bullish", "bearish"}
+            and previous_m5_trend != m5_summary.get("trend_hint")
+        )
+        momentum_shift = bool(
+            previous_m5_macd_hist is not None
+            and current_m5_macd_hist is not None
+            and (
+                (float(previous_m5_macd_hist) < 0 <= float(current_m5_macd_hist))
+                or (float(previous_m5_macd_hist) > 0 >= float(current_m5_macd_hist))
+            )
+        )
+        rsi_shift = crossed_level(previous_m5_rsi, current_m5_rsi, 50.0)
+        range_break = bool(
+            previous_m5_range_high > 0 and current_m5_close > previous_m5_range_high
+        ) or bool(
+            previous_m5_range_low > 0 and 0 < current_m5_close < previous_m5_range_low
+        )
+        displacement_candle = bool(
+            atr_now > 0
+            and float(current_m5_shape.get("body_to_range") or 0.0) >= 0.70
+            and current_m5_tick_volume_ratio >= 1.5
+            and abs(current_m5_close - previous_m5_close) >= atr_now * 0.5
+            if previous_m5_close > 0 else False
+        )
+        new_bar_structure_event = bool(
+            bar_key
+            and bar_key != monitor.get("bar_key")
+            and (trend_shift or momentum_shift or rsi_shift or range_break or displacement_candle)
+        )
         move_threshold = max(
             float(getattr(spec, "point", 0.01)) * 30.0,
             atr_now * float(getattr(self.settings, "ai_event_atr_fraction", 0.35)),
@@ -1331,7 +1391,6 @@ class AITradingAnalyst:
         price_event = bool(previous_mid > 0 and abs(mid_now - previous_mid) >= move_threshold)
         spread_event = bool(previous_spread > 0 and spread_now >= max(previous_spread * 1.7, previous_spread + 8.0))
         volatility_event = bool(previous_atr > 0 and atr_now > 0 and abs(atr_now - previous_atr) / previous_atr >= 0.40)
-        new_bar = bool(bar_key and bar_key != monitor.get("bar_key"))
         periodic_due = seconds_since_review >= periodic_interval
         first_review = not (isinstance(cache, dict) and cache.get("decision"))
         news_cache = self._state("ai_news_cache", {})
@@ -1346,7 +1405,7 @@ class AITradingAnalyst:
             not in old_news_signatures
             for row in fresh_news_rows if isinstance(row, dict)
         )
-        event_trigger = new_bar or price_event or spread_event or volatility_event or news_event
+        event_trigger = new_bar_structure_event or price_event or spread_event or volatility_event or news_event
         should_review = first_review or periodic_due or event_trigger
         if isinstance(cache, dict) and cache.get("decision") and not should_review:
             result = dict(cache["decision"])
@@ -1360,7 +1419,7 @@ class AITradingAnalyst:
             return result
         review_trigger_reasons = []
         if first_review: review_trigger_reasons.append("initial_market_scan")
-        if new_bar: review_trigger_reasons.append("new_M5_close")
+        if new_bar_structure_event: review_trigger_reasons.append("new_M5_close_with_structure_shift")
         if price_event: review_trigger_reasons.append("material_price_displacement")
         if spread_event: review_trigger_reasons.append("spread_expansion")
         if volatility_event: review_trigger_reasons.append("ATR_regime_change")
