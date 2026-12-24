@@ -8,6 +8,7 @@ MT5 execution is demo-only.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import logging
 import os
 from dataclasses import dataclass, field
@@ -117,12 +118,38 @@ class AutonomousTrader:
         self._task: asyncio.Task | None = None
         self._last_eval: dict[tuple[str, SetupType], datetime] = {}
         self._pair_cursor: int = 0
+        self._session_lock_handle = None
         self.status = RunnerStatus(
             mode=self.mode,
             symbol=self.symbol,
             symbols=list(self.symbols),
             auto_execute=self.auto_execute,
         )
+
+    def acquire_session_lock(self) -> bool:
+        """Acquire the machine-wide autonomous XAUUSD session lock."""
+        if self._session_lock_handle is not None:
+            return True
+        lock_path = self.settings.data_dir / "overnight" / "xauusd_ai_session.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = lock_path.open("a+")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            return False
+        self._session_lock_handle = handle
+        return True
+
+    def release_session_lock(self) -> None:
+        handle = self._session_lock_handle
+        self._session_lock_handle = None
+        if handle is None:
+            return
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
 
     def _active_types(self) -> list[SetupType]:
         # The AI analyst makes one unified decision per review cycle and selects
@@ -540,6 +567,10 @@ class AutonomousTrader:
     async def run_forever(self, max_cycles: int | None = None) -> list[dict[str, Any]]:
         """Run autonomous cycles until stopped or max_cycles reached."""
         self._stop_event.clear()
+        if not self.acquire_session_lock():
+            raise BrokerError(
+                "Another autonomous XAUUSD process already holds the shared session lock."
+            )
         self.status.running = True
         self.status.auto_execute = self.auto_execute
         self.status.mode = self.mode
@@ -643,6 +674,7 @@ class AutonomousTrader:
                 self.journal.set_state("ai_session_status", prior_session)
             self.status.running = False
             self.status.broker_connected = False
+            self.release_session_lock()
             try:
                 if await self.broker.is_connected():
                     await self.broker.disconnect()
