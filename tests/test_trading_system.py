@@ -49,6 +49,7 @@ from gie.trading.types import (
 def _make_settings(**overrides) -> Settings:
     defaults = dict(
         _env_file=None,
+        ai_trader_enabled=False,  # isolate legacy deterministic strategy tests
         broker_type="mock",
         mt5_symbol="XAUUSD",
         journal_backend="sqlite",
