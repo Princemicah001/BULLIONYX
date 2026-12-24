@@ -80,6 +80,14 @@ The existing trading dashboard remains at:
 
     http://127.0.0.1:8000/dashboard
 
+If you only need the trader console, it can also run independently of the research API:
+
+    uvicorn gie.trading.dashboard:dashboard_app --host 127.0.0.1 --port 8001
+
+Then open:
+
+    http://127.0.0.1:8001/ai
+
 Keep the console on your computer. The dashboard/chat endpoints currently do not provide user authentication; do not expose this service through a public tunnel, reverse proxy or public DNS. The AI page offers optional browser desktop alerts. Click Enable alerts and leave the local page open to receive notifications while it is in the background.
 
 You can ask the trader questions such as:
