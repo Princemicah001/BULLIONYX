@@ -1227,26 +1227,43 @@ class AITradingAnalyst:
     def _search_supported(self) -> bool:
         return self.model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}
 
-    def _gdelt_headlines(self, limit: int = 12) -> list[dict[str, Any]]:
+    def _verified_headlines(self, limit: int = 12) -> list[dict[str, Any]]:
+        """Return recent headlines from allowlisted primary-source RSS feeds only."""
         try:
             from ..db import connect
             with connect() as conn:
                 rows = conn.execute(
-                    """SELECT title,url,source_domain,published_at,tone FROM market_news
-                       WHERE provider='gdelt' AND published_at >= NOW() - INTERVAL '72 hours'
+                    """SELECT title,url,source_domain,published_at,metadata FROM market_news
+                       WHERE provider LIKE 'rss:%'
+                         AND published_at >= NOW() - INTERVAL '72 hours'
+                         AND published_at <= NOW() + INTERVAL '10 minutes'
+                         AND source_domain IN ('federalreserve.gov','www.federalreserve.gov',
+                           'bls.gov','www.bls.gov','bea.gov','www.bea.gov','apps.bea.gov')
                        ORDER BY published_at DESC LIMIT %s""", (limit,)
                 ).fetchall()
-            return [{"title":r["title"],"url":r["url"],"source":r["source_domain"],
-                     "published_at":str(r["published_at"]),"tone":r["tone"]} for r in rows]
+            result = []
+            for row in rows:
+                metadata = row.get("metadata") or {}
+                if isinstance(metadata, str):
+                    try: metadata = json.loads(metadata)
+                    except Exception: metadata = {}
+                result.append({
+                    "title": row["title"], "url": row["url"],
+                    "source": row["source_domain"],
+                    "published_at": str(row["published_at"]),
+                    "summary": str(metadata.get("summary") or "")[:1200],
+                    "source_tier": "official_primary",
+                })
+            return result
         except Exception as exc:
-            log.debug("Stored GDELT metadata unavailable: %s", exc)
+            log.warning("Verified official RSS headlines unavailable: %s", exc)
             return []
 
     async def refresh_news(self, force: bool = False) -> dict[str, Any]:
         interval = int(getattr(self.settings, "ai_news_refresh_seconds", 1800))
         cached = self._state("ai_news_cache", {})
         cached_at = _as_utc(cached.get("retrieved_at")) if isinstance(cached,dict) else None
-        headlines = await asyncio.to_thread(self._gdelt_headlines)
+        headlines = await asyncio.to_thread(self._verified_headlines)
         cached_headlines = cached.get("headlines", []) if isinstance(cached, dict) else []
         old_signatures = {
             (str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("published_at") or ""))
@@ -1274,15 +1291,19 @@ class AITradingAnalyst:
             self._set("ai_news_cache",payload)
             return payload
         prompt = (
-            "Search for the most material confirmed XAUUSD/spot-gold drivers published "
-            "in the last 24 hours. Return at most 3 items. Prefer official sources "
-            "(Federal Reserve, US Treasury, BLS, BEA and central banks) and reputable "
-            "financial publishers. For each item give publisher, exact publication "
-            "date/time when available, direct URL, a one-sentence factual summary and "
-            "a one-sentence possible gold transmission mechanism. Mark uncertainty. "
-            "Include the next high-impact US event only when its schedule is verified. "
-            "If no material item is found, say so. No trade signal or price prediction. "
-            "Keep the complete briefing under 220 words."
+            "Research current XAUUSD/spot-gold macro drivers. Prioritize official "
+            "Federal Reserve, BLS and BEA releases, then reputable financial publishers. "
+            "Treat the supplied official RSS headlines as verified publication records, "
+            "not as proof of the contents of an article. Open the primary source before "
+            "stating figures, decisions or policy outcomes. Never infer an article's "
+            "publication date from a future event date. Reject any source dated after "
+            "the current system date; never cite old archive stories as current news. "
+            "For each item give publisher, exact publication date/time, direct URL, "
+            "a factual summary supported by the opened source and a clearly uncertain "
+            "possible gold transmission mechanism. If sources cannot be verified, say so. "
+            "No trade signal or price prediction. Keep under 220 words.\n\n"
+            "Verified official RSS headlines (discovery only):\n" +
+            json.dumps(headlines[:12], ensure_ascii=False, default=str)
         )
         try:
             def call():
@@ -1338,7 +1359,8 @@ class AITradingAnalyst:
         if news.get("status") != "ok" or news.get("provider") != "groq_browser_search":
             raise RuntimeError(
                 "Live Groq browser search did not pass. The unattended session requires "
-                "verified web research; GDELT headline metadata alone is not an acceptable substitute."
+                "verified current research; official RSS headlines are discovery metadata "
+                "and cannot substitute for source-verified article content."
             )
         # Exercise the exact decision schema used during live analysis.
         # Without market data, the only acceptable preflight output is NO_TRADE.
@@ -1571,7 +1593,7 @@ class AITradingAnalyst:
             (str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("published_at") or ""))
             for row in old_news_rows if isinstance(row, dict)
         }
-        fresh_news_rows = await asyncio.to_thread(self._gdelt_headlines, 6)
+        fresh_news_rows = await asyncio.to_thread(self._verified_headlines, 6)
         news_event = any(
             (str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("published_at") or ""))
             not in old_news_signatures
