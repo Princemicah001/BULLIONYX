@@ -485,7 +485,13 @@ class DecisionEngine:
                 orders=pending_orders,
                 spread_points=price.spread_points,
                 daily_loss_usd=daily_loss,
-                news_blackout_active=(fundamental.news_risk == "high" and signal.setup_type == SetupType.SCALP),
+                news_blackout_active=(
+                    fundamental.news_risk == "high"
+                    and (
+                        settings.ai_trader_enabled
+                        or signal.setup_type == SetupType.SCALP
+                    )
+                ),
                 spec=spec,
                 peak_equity=peak_eq,
             )
