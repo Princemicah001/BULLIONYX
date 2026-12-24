@@ -1685,6 +1685,7 @@ def create_broker(
             request_timeout_seconds=float(settings.mt5_request_timeout_seconds),
             connect_timeout_seconds=float(settings.mt5_connect_timeout_seconds),
             heartbeat_timeout_seconds=float(settings.mt5_heartbeat_timeout_seconds),
+            initialize_timeout_ms=int(settings.mt5_initialize_timeout_ms),
             process_isolated=bool(settings.mt5_process_isolation),
         )
     raise ValueError(f"Unsupported broker type: {bt}")
