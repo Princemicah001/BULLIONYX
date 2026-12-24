@@ -414,6 +414,57 @@ let tvChart = null;
 let tvCandleSeries = null;
 let tvChartHasData = false;
 let tvResizeObserver = null;
+let latestCandles = [];
+
+function cssToken(name, fallback='') {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
+function applyChartTheme() {
+  if (!tvChart || !window.LightweightCharts) return;
+  const LWC = window.LightweightCharts;
+  const bg = cssToken('--chart-bg', '#0b0f14');
+  const text = cssToken('--chart-text', '#8997a7');
+  const grid = cssToken('--chart-grid', '#1d2732');
+  const border = cssToken('--chart-border', '#25313e');
+  const up = cssToken('--chart-up', '#26a69a');
+  const down = cssToken('--chart-down', '#e76868');
+  tvChart.applyOptions({
+    layout: {
+      background: { type: LWC.ColorType.Solid, color: bg },
+      textColor: text
+    },
+    grid: {
+      vertLines: { color: grid },
+      horzLines: { color: grid }
+    },
+    crosshair: {
+      vertLine: { color: cssToken('--muted', text), labelBackgroundColor: cssToken('--panel-raised', '#151f2a') },
+      horzLine: { color: cssToken('--muted', text), labelBackgroundColor: cssToken('--panel-raised', '#151f2a') }
+    },
+    rightPriceScale: { borderColor: border },
+    timeScale: { borderColor: border }
+  });
+  if (tvCandleSeries) {
+    tvCandleSeries.applyOptions({
+      upColor: up, borderUpColor: up, wickUpColor: up,
+      downColor: down, borderDownColor: down, wickDownColor: down
+    });
+  }
+}
+
+function applyTheme(theme, persist=true) {
+  const allowed = ['dark', 'light', 'evening', 'morning'];
+  const next = allowed.includes(theme) ? theme : 'dark';
+  document.documentElement.dataset.theme = next;
+  const select = document.getElementById('themeSelect');
+  if (select) select.value = next;
+  if (persist) {
+    try { localStorage.setItem('bullionyx-theme', next); } catch (e) { /* storage may be unavailable */ }
+  }
+  applyChartTheme();
+  if (latestCandles.length > 1 && !tvCandleSeries) drawChart(latestCandles);
+}
 
 function initTradingViewChart() {
   const host = document.getElementById('tvChart');
@@ -428,24 +479,24 @@ function initTradingViewChart() {
     width: Math.max(320, host.clientWidth || 900),
     height: Math.max(280, host.clientHeight || 360),
     layout: {
-      background: { type: LWC.ColorType.Solid, color: '#0b0e11' },
-      textColor: '#9aa6b5',
+      background: { type: LWC.ColorType.Solid, color: cssToken('--chart-bg', '#0b0f14') },
+      textColor: cssToken('--chart-text', '#8997a7'),
       fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
       fontSize: 11,
       attributionLogo: true
     },
     grid: {
-      vertLines: { color: '#18212b' },
-      horzLines: { color: '#18212b' }
+      vertLines: { color: cssToken('--chart-grid', '#1d2732') },
+      horzLines: { color: cssToken('--chart-grid', '#1d2732') }
     },
     crosshair: {
       mode: LWC.CrosshairMode.Normal,
-      vertLine: { color: '#68788d', width: 1, style: LWC.LineStyle.Dashed, labelBackgroundColor: '#263445' },
-      horzLine: { color: '#68788d', width: 1, style: LWC.LineStyle.Dashed, labelBackgroundColor: '#263445' }
+      vertLine: { color: cssToken('--muted', '#8997a7'), width: 1, style: LWC.LineStyle.Dashed, labelBackgroundColor: cssToken('--panel-raised', '#151f2a') },
+      horzLine: { color: cssToken('--muted', '#8997a7'), width: 1, style: LWC.LineStyle.Dashed, labelBackgroundColor: cssToken('--panel-raised', '#151f2a') }
     },
-    rightPriceScale: { borderColor: '#26313d', scaleMargins: { top: 0.08, bottom: 0.08 } },
+    rightPriceScale: { borderColor: cssToken('--chart-border', '#25313e'), scaleMargins: { top: 0.08, bottom: 0.08 } },
     timeScale: {
-      borderColor: '#26313d',
+      borderColor: cssToken('--chart-border', '#25313e'),
       timeVisible: true,
       secondsVisible: false,
       rightOffset: 5,
@@ -456,17 +507,18 @@ function initTradingViewChart() {
     handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true }
   });
   tvCandleSeries = tvChart.addSeries(LWC.CandlestickSeries, {
-    upColor: '#26a69a',
-    downColor: '#ef5350',
-    borderUpColor: '#26a69a',
-    borderDownColor: '#ef5350',
-    wickUpColor: '#26a69a',
-    wickDownColor: '#ef5350',
+    upColor: cssToken('--chart-up', '#26a69a'),
+    downColor: cssToken('--chart-down', '#e76868'),
+    borderUpColor: cssToken('--chart-up', '#26a69a'),
+    borderDownColor: cssToken('--chart-down', '#e76868'),
+    wickUpColor: cssToken('--chart-up', '#26a69a'),
+    wickDownColor: cssToken('--chart-down', '#e76868'),
     priceLineVisible: true,
     lastValueVisible: true
   });
   host.style.display = 'block';
   if (fallback) fallback.style.display = 'none';
+  applyChartTheme();
   if ('ResizeObserver' in window) {
     tvResizeObserver = new ResizeObserver(entries => {
       const box = entries[0] && entries[0].contentRect;
@@ -482,6 +534,7 @@ function initTradingViewChart() {
 
 function drawChart(candles) {
   if (!Array.isArray(candles) || candles.length < 2) return;
+  latestCandles = candles;
   if (tvCandleSeries) {
     const rows = candles.map(c => ({
       time: Math.floor(new Date(c.t).getTime() / 1000),
@@ -509,7 +562,8 @@ function drawChart(candles) {
   const range = Math.max(0.01, maxP - minP);
   const y = p => 14 + ((maxP - p) / range) * (H - 36);
   const step = (W - 76) / candles.length;
-  ctx.strokeStyle = '#18212b'; ctx.lineWidth = 1; ctx.fillStyle = '#9aa6b5'; ctx.font = '11px monospace';
+  ctx.strokeStyle = cssToken('--chart-grid', '#1d2732'); ctx.lineWidth = 1;
+  ctx.fillStyle = cssToken('--chart-text', '#8997a7'); ctx.font = '11px monospace';
   for (let n = 0; n <= 4; n++) {
     const p = minP + (range * n) / 4, yy = y(p);
     ctx.beginPath(); ctx.moveTo(8, yy); ctx.lineTo(W - 64, yy); ctx.stroke();
@@ -517,7 +571,7 @@ function drawChart(candles) {
   }
   candles.forEach((c, idx) => {
     const x = 8 + idx * step + step * .5, up = Number(c.c) >= Number(c.o);
-    ctx.strokeStyle = ctx.fillStyle = up ? '#26a69a' : '#ef5350';
+    ctx.strokeStyle = ctx.fillStyle = up ? cssToken('--chart-up', '#26a69a') : cssToken('--chart-down', '#e76868');
     ctx.beginPath(); ctx.moveTo(x, y(Number(c.h))); ctx.lineTo(x, y(Number(c.l))); ctx.stroke();
     const top = Math.min(y(Number(c.o)), y(Number(c.c)));
     ctx.fillRect(x - Math.max(2, step * .62) / 2, top, Math.max(2, step * .62), Math.max(1.5, Math.abs(y(Number(c.c)) - y(Number(c.o)))));
@@ -527,8 +581,9 @@ async function loadCandles() {
   const tf = document.getElementById('tfSelect').value;
   try {
     const data = await api(`/candles?timeframe=${encodeURIComponent(tf)}&count=100`);
+    latestCandles = data.candles || [];
     document.getElementById('chartTitle').textContent = `${data.symbol} — ${data.timeframe} Live Chart`;
-    drawChart(data.candles);
+    drawChart(latestCandles);
   } catch (e) { console.debug(e); }
 }
 function renderRunner(r) {
@@ -707,6 +762,11 @@ function connectWS() {
   ws.onclose = () => { setConnected(false); setTimeout(connectWS, 3000); };
 }
 document.addEventListener('DOMContentLoaded', () => {
+  let savedTheme = 'dark';
+  try { savedTheme = localStorage.getItem('bullionyx-theme') || 'dark'; } catch (e) { /* storage may be unavailable */ }
+  applyTheme(savedTheme, false);
+  const themeSelect = document.getElementById('themeSelect');
+  if (themeSelect) themeSelect.addEventListener('change', event => applyTheme(event.target.value));
   initTradingViewChart();
   refreshAll(); loadCandles(); connectWS();
   setInterval(refreshAll, 5000);
