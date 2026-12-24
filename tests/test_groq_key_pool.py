@@ -130,3 +130,23 @@ def test_legacy_single_key_remains_a_fallback():
     )
 
     assert collect_groq_api_keys(settings) == ["legacy-account-key"]
+
+
+
+def test_probe_cools_down_only_the_rate_limited_groq_account(tmp_path):
+    pool = _pool(tmp_path, count=4)
+    clients = [
+        FakeClient(),
+        FakeClient(error=FakeCompletionError(429)),
+        FakeClient(),
+        FakeClient(),
+    ]
+    pool._client = lambda index: clients[index]
+
+    checks = pool.probe_accounts("openai/gpt-oss-20b")
+
+    assert [item["status"] for item in checks] == [
+        "ready", "rate_limited", "ready", "ready"
+    ]
+    states = [item["state"] for item in pool.status()["accounts"]]
+    assert states == ["ready", "cooldown", "ready", "ready"]
