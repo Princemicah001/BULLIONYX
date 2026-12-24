@@ -190,12 +190,12 @@ def test_compact_market_context_fits_conservative_groq_tpm_budget():
         ANALYST_SYSTEM, prompt, TRADE_DECISION_MAX_COMPLETION_TOKENS
     )
 
-    assert len(compact["timeframes"]["M5"]["recent_closed_ohlcv"]) == 4
-    assert len(compact["timeframes"]["H1"]["recent_closed_ohlcv"]) == 2
-    assert len(compact["raw_macro_observations"]) == 8
-    assert len(compact["recent_news"]["headlines"]) == 4
-    assert len(compact["recent_news"]["briefing"]) <= 1600
-    assert len(compact["retrieved_research"][0]["passage"]) <= 360
-    assert len(compact["owner_guidance"]) == 5
+    assert len(compact["timeframes"]["M5"]["recent_closed_ohlcv"]) == 3
+    assert len(compact["timeframes"]["H1"]["recent_closed_ohlcv"]) == 1
+    assert len(compact["raw_macro_observations"]) == 6
+    assert len(compact["recent_news"]["headlines"]) == 3
+    assert len(compact["recent_news"]["briefing"]) <= 1000
+    assert len(compact["retrieved_research"][0]["passage"]) <= 300
+    assert len(compact["owner_guidance"]) == 3
     assert estimated <= 6500, f"Compacted prompt estimate {estimated} exceeds 6500 TPM"
 
