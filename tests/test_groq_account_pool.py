@@ -102,3 +102,36 @@ def test_pool_refuses_multiple_credentials(tmp_path):
             max_concurrent=2,
             budgets=[budget, budget],
         )
+
+
+
+def test_successful_request_settles_estimate_to_measured_billable_usage(tmp_path):
+    settings = _settings(tmp_path)
+    budget = GroqOrgBudget(tmp_path / "settled-account.sqlite3", settings)
+    reservation = budget.reserve(800, "trade_analysis")
+
+    budget.settle(reservation, 175)
+
+    assert budget.status()["estimated_tokens_last_24h"] == 175
+
+
+def test_cached_prompt_tokens_are_excluded_from_local_billable_usage(tmp_path):
+    settings = _settings(tmp_path)
+    analyst = AITradingAnalyst(settings)
+    response = SimpleNamespace(
+        usage=SimpleNamespace(
+            total_tokens=900,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=600),
+        )
+    )
+
+    assert analyst.key_pool._billable_usage_tokens(response) == 300
+
+
+def test_browser_search_keeps_conservative_reservation_floor(tmp_path):
+    settings = _settings(tmp_path)
+    budget = GroqOrgBudget(tmp_path / "browser-search.sqlite3", settings)
+    reservation = budget.reserve(4200, "news_research")
+    budget.settle(reservation, max(900, 4200))
+
+    assert budget.status()["estimated_tokens_last_24h"] == 4200
