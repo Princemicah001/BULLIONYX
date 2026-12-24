@@ -1594,15 +1594,30 @@ class AITradingAnalyst:
                 "minimum_model_conviction":float(self.settings.ai_min_confidence),
                 "maximum_stop_atr":float(self.settings.ai_max_stop_atr)},
         }
+        decision_context = compact_decision_context(context)
         prompt = (
             "Make exactly one current XAUUSD decision: BUY, SELL or NO_TRADE. A directional "
             "decision is a market proposal at the current ask/bid. Give positive USD/oz "
             "stop_distance_usd and target_distance_usd; do not return lot size. Use NO_TRADE "
             "when no valid entry exists now and state the precise trigger being awaited. "
-            "Use the evidence and all timeframe summaries below. Do not invent missing inputs.\n"
-            + json.dumps(context,ensure_ascii=False,default=str,separators=(",",":"))
+            "Use the evidence and all timeframe summaries below. Do not invent missing inputs.\\n"
+            + json.dumps(decision_context,ensure_ascii=False,default=str,separators=(",",":"))
         )
+        estimated_tokens = estimate_groq_request_tokens(
+            ANALYST_SYSTEM, prompt, TRADE_DECISION_MAX_COMPLETION_TOKENS
+        )
+        configured_tpm = int(getattr(self.settings, "ai_org_max_tpm", 6500))
+        if self.key_pool and self.key_pool.budgets:
+            configured_tpm = self.key_pool.budgets[0].max_tpm
         try:
+            if estimated_tokens > configured_tpm:
+                raise GroqCapacityError(
+                    f"Compacted XAUUSD decision still needs approximately {estimated_tokens} tokens, "
+                    f"above the configured local TPM budget of {configured_tpm}. "
+                    "No request was sent and no trade can be proposed.",
+                    60.0,
+                )
+
             def call():
                 return self._call_groq(
                     lambda client: client.chat.completions.create(
@@ -1610,13 +1625,13 @@ class AITradingAnalyst:
                         messages=[{"role":"system","content":ANALYST_SYSTEM},{"role":"user","content":prompt}],
                         response_format={"type":"json_schema","json_schema":{
                             "name":"xauusd_trade_decision","strict":True,"schema":DECISION_SCHEMA}},
-                        max_completion_tokens=1200,
+                        max_completion_tokens=TRADE_DECISION_MAX_COMPLETION_TOKENS,
                         extra_body={"reasoning_effort":"low","include_reasoning":False},
                     ),
-                    estimated_tokens=max(1400, (len(ANALYST_SYSTEM) + len(prompt) + 1200 * 4) // 4),
+                    estimated_tokens=estimated_tokens,
                     task="trade_analysis",
                 )
-            response = await asyncio.to_thread(call)
+                        response = await asyncio.to_thread(call)
             result = json.loads(response.choices[0].message.content or "{}")
             result.update({"_generated_at":utc_now().isoformat(),"_model":self.model,
                            "_bar_key":bar_key,"_cache_hit":False})
