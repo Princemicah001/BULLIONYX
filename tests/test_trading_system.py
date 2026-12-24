@@ -643,7 +643,11 @@ def test_mt5_demo_runner_cannot_enable_autonomous_execution(monkeypatch):
 
 def test_mt5_demo_runner_requires_explicit_autonomy_opt_in(monkeypatch, tmp_path):
     monkeypatch.setenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "true")
-    settings=_make_settings(broker_type="mt5_demo",mt5_server="Demo-Server")
+    settings=_make_settings(
+        broker_type="mt5_demo",
+        mt5_server="Demo-Server",
+        require_human_approval=False,
+    )
     runner = AutonomousTrader(
         broker=MockBroker(),
         journal=TradeJournal(backend="sqlite",sqlite_path=tmp_path/"autonomy.db"),
