@@ -242,8 +242,11 @@ async def main(hours: float, poll_seconds: float) -> int:
         raise RuntimeError("This runner is restricted to XAUUSD only.")
     if not settings.ai_trader_enabled:
         raise RuntimeError("AI_TRADER_ENABLED must be true; the fixed-rule-only runner is not permitted for this session.")
-    if not settings.llm_api_key.strip():
-        raise RuntimeError("LLM_API_KEY is missing. Configure Groq before starting the five-hour session.")
+    if not AITradingAnalyst(settings).configured:
+        raise RuntimeError(
+            "No usable Groq credentials found. Configure GROQ_API_KEY_1..4 "
+            "(or the legacy LLM_API_KEY) before starting."
+        )
     if os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "").lower() not in {"1", "true", "yes", "on"}:
         raise RuntimeError("BULLIONYX_ENABLE_DEMO_TRADING=true is required.")
     if os.getenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "").lower() not in {"1", "true", "yes", "on"}:
