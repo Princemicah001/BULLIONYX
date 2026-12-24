@@ -11,6 +11,7 @@ from .config import get_settings
 from .db import init_db, stats, list_documents
 from .embeddings import embeddings_configured
 from .rag import answer, retrieve
+from .trading.ai_analyst import collect_groq_api_keys
 from .trading import dashboard as trading_dashboard
 
 @asynccontextmanager
@@ -61,7 +62,7 @@ def health():
     try:
         corpus = stats()
         settings = get_settings()
-        llm_configured = bool(settings.llm_api_key.strip() and settings.llm_model.strip())
+        llm_configured = bool(collect_groq_api_keys(settings) and settings.llm_model.strip() and settings.llm_provider == "groq")
         return {
             "status": "ok",
             "service": "gie-rag",
