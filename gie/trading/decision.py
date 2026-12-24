@@ -138,6 +138,9 @@ class DecisionEngine:
     ) -> TradeProposal:
         settings = self.settings
         trade_symbol = symbol or self.strategy.config.symbol or settings.mt5_symbol
+        if str(trade_symbol).strip().upper() != "XAUUSD":
+            raise ValueError("BULLIONYX is XAUUSD-only; other trading symbols are blocked.")
+        trade_symbol = "XAUUSD"
         strat = self._build_strategy_for(setup_type, timeframe, trade_symbol)
         cfg = strat.config
 
