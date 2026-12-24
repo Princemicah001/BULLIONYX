@@ -41,8 +41,8 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_base_url: str = "https://api.groq.com/openai/v1"
     llm_model: str = "openai/gpt-oss-20b"
-    # Additional Groq project keys. All keys within one organisation still
-    # share the organisation-level quotas.
+    # Additional Groq account keys. Credentials in the same organisation
+    # still share any organisation-level quota ceilings.
     groq_api_keys: list[str] = Field(
         default_factory=list,
         validation_alias=AliasChoices("GROQ_API_KEYS", "LLM_API_KEYS"),
