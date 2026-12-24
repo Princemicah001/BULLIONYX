@@ -509,13 +509,41 @@ DECISION_SCHEMA = {
     ],
 }
 
+POSITION_REVIEW_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "action": {"type": "string", "enum": ["hold", "close"]},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "thesis_invalidated": {"type": "boolean"},
+        "reason": {"type": "string"},
+        "exit_trigger": {"type": "string"},
+        "risk_if_held": {"type": "string"},
+        "supporting_factors": {"type": "array", "items": {"type": "string"}},
+        "opposing_factors": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": [
+        "action", "confidence", "thesis_invalidated", "reason",
+        "exit_trigger", "risk_if_held", "supporting_factors",
+        "opposing_factors",
+    ],
+}
+
 ANALYST_SYSTEM = """You are BULLIONYX, the assigned XAUUSD spot-gold trader.
 Analyse the live MT5 broker feed, multi-timeframe structure, macro context,
 recent news and retrieved research. Be proactive, but never manufacture trades.
 
-Analyse M5, M15, H1 and H4; assess trend/range, momentum, volatility, key
-levels, breakouts/retests, pullbacks, liquidity sweeps, failed breaks, session,
-spread, catalysts, scheduled events and gold's sensitivity to USD/real yields.
+Analyse M1 (when available), M5, M15, H1 and H4; assess trend/range,
+momentum, volatility, key levels, breakouts/retests, pullbacks, liquidity sweeps,
+failed breaks, session, spread, catalysts, scheduled events and gold's sensitivity
+to USD/real yields. Apply professional price-action and technical-analysis
+vocabulary where evidence supports it: HH/HL/LH/LL swing structure, BOS/CHOCH,
+equal highs/lows and liquidity pools, stop runs/sweeps, displacement, fair-value
+gaps (FVG), order blocks, supply/demand zones, premium/discount, Fibonacci
+retracements, VWAP, EMA structure, RSI/MACD divergence, ADX trend strength,
+Bollinger compression/expansion, ATR regime and tick-volume confirmation.
+Do not claim an order block, FVG, divergence, liquidity sweep or pattern unless
+the supplied candles actually support it. Distinguish confirmed structure from
+a possible scenario.
 A BUY or SELL means an immediate market proposal at the broker ask/bid. Give
 positive stop and target distances in USD per ounce, not lot size or volume.
 Use a defined invalidation and ensure reward/risk meets the supplied minimum.
@@ -999,6 +1027,191 @@ class AITradingAnalyst:
             self._set("ai_latest_analysis", result)
             record_activity(self.journal,{"category":"DATA_WARNING","title":"NO ENTRY — AI analysis unavailable",
                 "message":result["thesis"],"status":"error","model":self.model})
+            return result
+
+    async def review_open_position(
+        self,
+        position: Any,
+        record: Any,
+        price: Any,
+        spec: Any,
+        candles: dict[str, list[Any]],
+        fundamental: Any,
+    ) -> dict[str, Any]:
+        """Ask the LLM to hold or propose closing a journal-owned position.
+
+        Close recommendations require explicit thesis invalidation and a high
+        confidence floor. The caller still verifies session ownership and uses
+        the guarded execution adapter for the actual close.
+        """
+        ticket = str(getattr(position, "ticket", ""))
+        now = utc_now()
+        key = f"ai_position_review:{ticket}"
+        prior = self._state(key, {})
+        last_review = _as_utc(prior.get("reviewed_at")) if isinstance(prior, dict) else None
+        interval = max(30, int(getattr(self.settings, "ai_position_review_interval_seconds", 60)))
+        if last_review and (now - last_review).total_seconds() < interval:
+            return {
+                "action": "not_due",
+                "reviewed_at": prior.get("reviewed_at"),
+                "cached": True,
+            }
+
+        summaries = {
+            tf: summarize_candles(rows, tf)
+            for tf, rows in candles.items()
+            if tf in {"M1", "M5", "M15", "H1", "H4"}
+        }
+        context = {
+            "instrument": "XAUUSD",
+            "reviewed_at": now.isoformat(),
+            "live_quote": {
+                "bid": float(price.bid),
+                "ask": float(price.ask),
+                "mid": float(price.mid),
+                "spread_points": float(price.spread_points),
+                "timestamp": _as_utc(price.timestamp).isoformat() if _as_utc(price.timestamp) else None,
+                "stale": bool(price.is_stale(self.settings.max_tick_age_seconds)),
+            },
+            "position": {
+                "ticket": ticket,
+                "direction": str(getattr(position, "type", record.direction.value)).lower(),
+                "volume": float(getattr(position, "volume", record.position_size_lots)),
+                "entry": float(getattr(position, "price_open", record.entry_price or 0)),
+                "current_price": float(getattr(position, "price_current", price.mid)),
+                "current_sl": getattr(position, "sl", record.stop_loss),
+                "current_tp": getattr(position, "tp", record.take_profit),
+                "floating_pnl_usd": float(getattr(position, "profit", 0.0)),
+                "opened_at": record.filled_at.isoformat() if record.filled_at else None,
+                "original_thesis": str((record.metadata or {}).get("reasoning") or
+                                       (record.metadata or {}).get("invalidation") or ""),
+                "setup_type": (record.metadata or {}).get("setup_type"),
+                "initial_risk_distance": (record.metadata or {}).get("initial_risk_distance"),
+            },
+            "timeframes": summaries,
+            "news": self._state("ai_news_cache", {}),
+            "macro": {
+                "real_yields": fundamental.real_yields,
+                "dollar_strength": fundamental.dollar_strength,
+                "fed_policy": fundamental.fed_policy,
+                "net_bias": fundamental.net_bias,
+                "news_risk": fundamental.news_risk,
+                "supporting": fundamental.supporting_factors,
+                "opposing": fundamental.opposing_factors,
+            },
+            "policy": {
+                "close_requires_confidence": float(getattr(self.settings, "ai_exit_min_confidence", 0.80)),
+                "never_remove_stop_loss": True,
+                "model_cannot_modify_broker_order": True,
+            },
+        }
+        system = """You are the position-management analyst for a professional XAUUSD trader.
+Review an already-open position. Choose HOLD or CLOSE only.
+Recommend CLOSE only when the original trade thesis is materially invalidated,
+a clear structural reversal has occurred, a confirmed catalyst changes the
+trade premise, or the risk/reward has deteriorated in a way that justifies exit.
+Do not close merely because of normal noise, a routine pullback, small floating
+loss, or temporary spread widening. A close recommendation must set
+thesis_invalidated=true and provide a specific observable exit trigger.
+If the evidence is mixed, stale or insufficient, choose HOLD.
+You cannot modify SL/TP, volume or broker settings. Existing broker-side SL/TP
+and deterministic break-even/trailing logic remain active. Do not invent data.
+Return only the strict JSON schema."""
+        prompt = (
+            "Review this XAUUSD position using the broker quote, closed candles, "
+            "original trade details, macro and news context. Decide HOLD or CLOSE. "
+            "A CLOSE recommendation does not itself close anything; the deterministic "
+            "execution layer will apply an additional confidence/ownership check.\n"
+            + json.dumps(context, ensure_ascii=False, default=str, separators=(",", ":"))
+        )
+        try:
+            def request():
+                return self._call_groq(
+                    lambda client: client.chat.completions.create(
+                        model=self.model,
+                        messages=[
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": prompt},
+                        ],
+                        response_format={"type": "json_schema", "json_schema": {
+                            "name": "xauusd_position_review",
+                            "strict": True,
+                            "schema": POSITION_REVIEW_SCHEMA,
+                        }},
+                        max_completion_tokens=700,
+                        extra_body={"reasoning_effort": "low", "include_reasoning": False},
+                    ),
+                    estimated_tokens=max(1200, (len(system) + len(prompt) + 700 * 4) // 3),
+                    task="position_review",
+                )
+            response = await asyncio.to_thread(request)
+            result = json.loads(response.choices[0].message.content or "{}")
+            if result.get("action") not in {"hold", "close"}:
+                raise ValueError("Groq returned an unsupported position action.")
+            confidence = float(result.get("confidence") or 0)
+            if not (0 <= confidence <= 1):
+                raise ValueError("Position review confidence is outside 0–1.")
+            result.update({
+                "ticket": ticket,
+                "reviewed_at": now.isoformat(),
+                "model": self.model,
+                "timeframes": summaries,
+            })
+            if result["action"] == "close":
+                minimum = float(getattr(self.settings, "ai_exit_min_confidence", 0.80))
+                if not result.get("thesis_invalidated") or confidence < minimum:
+                    result["execution_eligible"] = False
+                    result["execution_block_reason"] = (
+                        "Close recommendation did not meet thesis-invalidation and confidence requirements."
+                    )
+                else:
+                    result["execution_eligible"] = True
+            else:
+                result["execution_eligible"] = False
+            self._set(key, result)
+            self._set("ai_latest_position_review", result)
+            record_activity(self.journal, {
+                "category": "POSITION_REVIEW",
+                "title": (
+                    f"AI position review: CLOSE proposed · XAUUSD {ticket}"
+                    if result["action"] == "close"
+                    else f"AI position review: HOLD · XAUUSD {ticket}"
+                ),
+                "message": (
+                    f"{result.get('reason')} Exit trigger: {result.get('exit_trigger')} "
+                    f"Risk if held: {result.get('risk_if_held')} "
+                    f"Confidence={confidence:.2f}; thesis_invalidated={result.get('thesis_invalidated')}."
+                ),
+                "ticket": ticket,
+                "action": result["action"],
+                "confidence": confidence,
+                "execution_eligible": result.get("execution_eligible", False),
+                "status": "reviewed",
+            })
+            return result
+        except Exception as exc:
+            log.exception("XAUUSD position review failed for ticket=%s", ticket)
+            result = {
+                "action": "hold",
+                "confidence": 0.0,
+                "thesis_invalidated": False,
+                "reason": f"Position review unavailable: {type(exc).__name__}: {exc}",
+                "exit_trigger": "No AI-confirmed exit trigger.",
+                "risk_if_held": "Continue broker-side SL/TP and deterministic trailing management.",
+                "supporting_factors": [],
+                "opposing_factors": [],
+                "ticket": ticket,
+                "reviewed_at": now.isoformat(),
+                "execution_eligible": False,
+                "error": str(exc)[:500],
+            }
+            self._set(key, result)
+            record_activity(self.journal, {
+                "category": "DATA_WARNING",
+                "title": f"Position review unavailable · XAUUSD {ticket}",
+                "message": result["reason"],
+                "status": "warning",
+            })
             return result
 
     @staticmethod
