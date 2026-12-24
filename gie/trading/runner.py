@@ -187,6 +187,25 @@ class AutonomousTrader:
             if self.auto_execute:
                 closed = await self.execution.monitor_positions()
                 cycle_summary["closed_or_updated"] = [r.trade_id for r in closed]
+                for record in closed:
+                    is_closed = record.status == TradeStatus.CLOSED
+                    record_activity(self.journal, {
+                        "category": "POSITION_CLOSED" if is_closed else "POSITION_MANAGEMENT",
+                        "title": (
+                            f"XAUUSD position closed · {record.direction.value.upper()}"
+                            if is_closed else "XAUUSD position management update"
+                        ),
+                        "message": (
+                            f"Trade {record.trade_id}: status={record.status.value}; "
+                            f"PnL={record.pnl_usd}; exit={record.close_price}; "
+                            f"reason={record.exit_reason or record.rejection_reason or 'broker management update'}."
+                        ),
+                        "trade_id": record.trade_id,
+                        "status": record.status.value,
+                        "pnl_usd": record.pnl_usd,
+                        "exit_price": record.close_price,
+                        "exit_reason": record.exit_reason,
+                    })
             else:
                 cycle_summary["position_management"] = "skipped_read_only_dry_run"
 
