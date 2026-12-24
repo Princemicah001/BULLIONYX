@@ -473,6 +473,27 @@ body{ background:var(--app-bg); color:var(--text); font-family:-apple-system,Bli
   .copy-btn{ min-height:28px; padding:4px 8px; }
 }
 @media(prefers-reduced-motion:reduce){ *,*::before,*::after{ transition:none !important; animation:none !important; scroll-behavior:auto !important; } }
+
+/* Rich Markdown replies — compact typography and readable structure. */
+.ai-rich{color:var(--text);line-height:1.58;overflow-wrap:anywhere}
+.ai-rich p{margin:0 0 10px}
+.ai-rich p:last-child{margin-bottom:0}
+.ai-rich h1,.ai-rich h2,.ai-rich h3{color:var(--text);font-weight:700;letter-spacing:-.025em;line-height:1.3;margin:15px 0 7px}
+.ai-rich h1{font-size:17px}.ai-rich h2{font-size:15px}.ai-rich h3{font-size:13px}
+.ai-rich ul,.ai-rich ol{margin:5px 0 11px;padding-left:21px}
+.ai-rich li{padding-left:2px;margin:4px 0}
+.ai-rich blockquote{margin:8px 0 12px;padding:8px 12px;border-left:2px solid var(--accent);background:var(--fill-quaternary);border-radius:0 9px 9px 0;color:var(--muted)}
+.ai-rich .md-divider{border:0;border-top:1px solid var(--line);margin:13px 0}
+.ai-rich .md-code{margin:8px 0 12px;padding:11px 13px;overflow:auto;border:1px solid var(--card-border);border-radius:10px;background:var(--panel-raised);font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre}
+.ai-rich .md-table-wrap{max-width:100%;overflow-x:auto;margin:8px 0 12px;border:1px solid var(--card-border);border-radius:10px}
+.ai-rich .md-table{width:100%;border-collapse:collapse;font-size:11.5px;min-width:280px}
+.ai-rich .md-table th{background:var(--fill-quaternary);font-size:10px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);text-align:left}
+.ai-rich .md-table th,.ai-rich .md-table td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.ai-rich .md-table tr:last-child td{border-bottom:0}
+.ai-rich strong{font-weight:700;color:var(--text)}
+.ai-rich .inline-code{font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--fill-secondary);padding:2px 5px;border-radius:5px}
+.ai-rich a{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+
 </style>
 </head>
 <body>
@@ -711,29 +732,118 @@ function svgConfidenceRing(pct, color='var(--accent)'){
    ══════════════════════════════════════════════════════════════════════════ */
 function renderInlineMarkdown(text){
   let out = esc(text);
-  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => `<a class="inline-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`);
-  out = out.replace(/(^|[^">])(https?:\/\/[^\s<]+)/g, (m, pre, url) => `${pre}<a class="inline-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`);
-  out = out.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+  // Only permit ordinary web links. Model output is untrusted text.
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, url) =>
+    '<a class="inline-link" href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
+  out = out.replace(/(^|[^">])(https?:\/\/[^\s<]+)/g, (m, pre, url) =>
+    pre + '<a class="inline-link" href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + '</a>');
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/__([^_]+)__/g, '<strong>$1</strong>');
   out = out.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  out = out.replace(/\x60([^\x60]+)\x60/g, '<code class="inline-code">$1</code>');
   return out;
 }
+function splitMarkdownTableRow(line){
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
+}
+function isMarkdownTableRule(line){
+  const cells = splitMarkdownTableRow(line);
+  return cells.length > 0 && cells.every(cell => /^:?-{3,}:?$/.test(cell.replace(/\s/g, '')));
+}
 function renderTextBlock(block){
-  const lines = String(block.content || '').split('\n');
-  let html = '', inList = false;
-  for (const raw of lines){
-    const line = raw.trim();
-    if (!line){ if (inList){ html += '</ul>'; inList = false; } continue; }
-    if (line.startsWith('- ') || line.startsWith('• ')){
-      if (!inList){ html += '<ul style="margin:6px 0 8px;padding-left:18px;list-style:disc;color:var(--text)">'; inList = true; }
-      html += `<li style="margin:3px 0">${renderInlineMarkdown(line.slice(2))}</li>`;
-    } else {
-      if (inList){ html += '</ul>'; inList = false; }
-      html += `<p>${renderInlineMarkdown(line)}</p>`;
+  const lines = String(block.content || '').replace(/\r\n?/g, '\n').split('\n');
+  const htmlParts = [];
+  let i = 0;
+
+  while (i < lines.length){
+    const line = lines[i].trim();
+    if (!line){ i++; continue; }
+
+    if (line.startsWith('```')){
+      const language = line.slice(3).trim().split(/\s+/)[0] || 'text';
+      const code = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) code.push(lines[i++]);
+      if (i < lines.length) i++;
+      htmlParts.push('<pre class="md-code"><code class="language-' + esc(language) + '">' +
+        esc(code.join('\n')) + '</code></pre>');
+      continue;
     }
+
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading){
+      const level = heading[1].length;
+      htmlParts.push('<h' + level + '>' + renderInlineMarkdown(heading[2]) + '</h' + level + '>');
+      i++;
+      continue;
+    }
+
+    if (/^(---+|\*\*\*+|___+)$/.test(line)){
+      htmlParts.push('<hr class="md-divider">');
+      i++;
+      continue;
+    }
+
+    if (line.startsWith('>')){
+      const quote = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')){
+        quote.push(lines[i].trim().replace(/^>\s?/, ''));
+        i++;
+      }
+      htmlParts.push('<blockquote>' + quote.map(renderInlineMarkdown).join('<br>') + '</blockquote>');
+      continue;
+    }
+
+    if (line.includes('|') && i + 1 < lines.length && isMarkdownTableRule(lines[i + 1].trim())){
+      const headers = splitMarkdownTableRow(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim()){
+        rows.push(splitMarkdownTableRow(lines[i]));
+        i++;
+      }
+      htmlParts.push('<div class="md-table-wrap"><table class="md-table"><thead><tr>' +
+        headers.map(cell => '<th>' + renderInlineMarkdown(cell) + '</th>').join('') +
+        '</tr></thead><tbody>' +
+        rows.map(row => '<tr>' + headers.map((_, index) =>
+          '<td>' + renderInlineMarkdown(row[index] || '') + '</td>').join('') + '</tr>').join('') +
+        '</tbody></table></div>');
+      continue;
+    }
+
+    const unordered = line.match(/^[-*•]\s+(.+)$/);
+    const ordered = line.match(/^\d+[.)]\s+(.+)$/);
+    if (unordered || ordered){
+      const orderedList = Boolean(ordered);
+      const tag = orderedList ? 'ol' : 'ul';
+      const items = [];
+      while (i < lines.length){
+        const current = lines[i].trim();
+        const match = orderedList ? current.match(/^\d+[.)]\s+(.+)$/) : current.match(/^[-*•]\s+(.+)$/);
+        if (!match) break;
+        items.push('<li>' + renderInlineMarkdown(match[1]) + '</li>');
+        i++;
+      }
+      htmlParts.push('<' + tag + ' class="md-list">' + items.join('') + '</' + tag + '>');
+      continue;
+    }
+
+    const paragraph = [line];
+    i++;
+    while (i < lines.length){
+      const next = lines[i].trim();
+      if (!next || next.startsWith('```') || /^(#{1,3})\s+/.test(next) ||
+          next.startsWith('>') || /^[-*•]\s+/.test(next) || /^\d+[.)]\s+/.test(next) ||
+          /^(---+|\*\*\*+|___+)$/.test(next)) break;
+      if (next.includes('|') && i + 1 < lines.length && isMarkdownTableRule(lines[i + 1].trim())) break;
+      paragraph.push(next);
+      i++;
+    }
+    htmlParts.push('<p>' + renderInlineMarkdown(paragraph.join(' ')) + '</p>');
   }
-  if (inList) html += '</ul>';
-  return `<div class="blk">${html}</div>`;
+
+  return '<div class="blk ai-rich">' + htmlParts.join('') + '</div>';
 }
 function renderForexBlock(b){
   const up = (b.changePct ?? 0) >= 0;
@@ -927,7 +1037,8 @@ async function streamMessage(msg){
         scrollToBottomSmooth();
         await new Promise(r => setTimeout(r, 12));
       }
-      p.innerHTML = renderInlineMarkdown(text);
+      // Replace the temporary typewriter paragraph with the full safe Markdown layout.
+      holder.outerHTML = renderTextBlock(block);
     } else {
       const html = renderBlock(block);
       el._blocks.insertAdjacentHTML('beforeend', html);
@@ -947,15 +1058,40 @@ async function streamMessage(msg){
 function normalizeBackendResponse(data){
   if (!data) return [{ type:'text', content:'(empty response)' }];
 
+  // Some deployments/proxies return JSON as a string, and some LLM responses
+  // accidentally contain a serialized JSON object inside the answer field.
+  // Unwrap known envelopes before rendering so the chat never prints API JSON.
+  const parseJsonObject = value => {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    if (!(trimmed.startsWith('{') || trimmed.startsWith('['))) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (e) { return null; }
+  };
+
+  if (typeof data === 'string'){
+    const parsed = parseJsonObject(data);
+    if (parsed) return normalizeBackendResponse(parsed);
+    return [{ type:'text', content:data }];
+  }
+
   // Already in block format
   if (Array.isArray(data.blocks)) return data.blocks;
 
-  // Plain text reply (matches ai_chat.html's simple pattern)
-  if (typeof data === 'string') return [{ type:'text', content: data }];
-  if (typeof data.answer === 'string') return [{ type:'text', content: data.answer }];
-  if (typeof data.reply === 'string') return [{ type:'text', content: data.reply }];
-  if (typeof data.message === 'string') return [{ type:'text', content: data.message }];
-  if (typeof data.text === 'string') return [{ type:'text', content: data.text }];
+  // Unwrap nested API/model envelopes, with a recursion guard.
+  if (typeof data.answer === 'string'){
+    const parsed = parseJsonObject(data.answer);
+    if (parsed && (parsed.answer || parsed.reply || parsed.message || parsed.summary ||
+        parsed.sections || parsed.events || parsed.news || parsed.status)){
+      return normalizeBackendResponse(parsed);
+    }
+    return [{ type:'text', content:data.answer }];
+  }
+  if (typeof data.reply === 'string') return normalizeBackendResponse(data.reply);
+  if (typeof data.message === 'string') return normalizeBackendResponse(data.message);
+  if (typeof data.text === 'string') return normalizeBackendResponse(data.text);
 
   // Rich object — try to map known shapes
   const blocks = [];
