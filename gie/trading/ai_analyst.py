@@ -1358,8 +1358,19 @@ class AITradingAnalyst:
                 "status": "warning",
             })
             return result
+        now_utc = utc_now()
+        utc_hour = now_utc.hour + now_utc.minute / 60.0
+        session_context = {
+            "utc_hour": round(utc_hour, 2),
+            "asia_session_approx": 0.0 <= utc_hour < 9.0,
+            "london_session_approx": 7.0 <= utc_hour < 16.0,
+            "new_york_session_approx": 12.0 <= utc_hour < 21.0,
+            "london_new_york_overlap_approx": 12.0 <= utc_hour < 16.0,
+            "note": "Approximate UTC windows only; London/New York daylight-saving shifts change their UTC boundaries. Confirm scheduled holidays/market closures separately.",
+        }
         context = {
-            "instrument":"XAUUSD","timestamp_utc":utc_now().isoformat(),
+            "instrument":"XAUUSD","timestamp_utc":now_utc.isoformat(),
+            "session_context_utc_approx":session_context,
             "broker_quote":{"bid":float(price.bid),"ask":float(price.ask),"mid":float(price.mid),
                 "spread_points":float(price.spread_points),"spread_price":float(price.spread_price),
                 "quote_timestamp":_as_utc(price.timestamp).isoformat() if _as_utc(price.timestamp) else None,
@@ -1476,9 +1487,18 @@ class AITradingAnalyst:
             for tf, rows in candles.items()
             if tf in {"M1", "M5", "M15", "H1", "H4", "D1"}
         }
+        utc_hour = now.hour + now.minute / 60.0
         context = {
             "instrument": "XAUUSD",
             "reviewed_at": now.isoformat(),
+            "session_context_utc_approx": {
+                "utc_hour": round(utc_hour, 2),
+                "asia_session_approx": 0.0 <= utc_hour < 9.0,
+                "london_session_approx": 7.0 <= utc_hour < 16.0,
+                "new_york_session_approx": 12.0 <= utc_hour < 21.0,
+                "london_new_york_overlap_approx": 12.0 <= utc_hour < 16.0,
+                "note": "Approximate UTC windows; daylight-saving shifts change the exact session boundaries.",
+            },
             "live_quote": {
                 "bid": float(price.bid),
                 "ask": float(price.ask),
