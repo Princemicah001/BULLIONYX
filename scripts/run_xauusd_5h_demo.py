@@ -278,7 +278,7 @@ async def close_session_positions(runner: AutonomousTrader, journal: TradeJourna
             })
 
 
-async def main(hours: float, poll_seconds: float) -> int:
+async def main(hours: float, poll_seconds: float, preflight_only: bool = False) -> int:
     settings = get_settings()
     if settings.broker_type != "mt5_demo":
         raise RuntimeError("BROKER_TYPE must be mt5_demo.")
@@ -460,6 +460,26 @@ async def main(hours: float, poll_seconds: float) -> int:
             },
         }
         write_jsonl(events_path, preflight)
+        if preflight_only:
+            write_jsonl(events_path, {
+                "event": "preflight_only_passed",
+                "at": utc_now().isoformat(),
+                "account_server": account.server,
+                "symbol": "XAUUSD",
+                "ai_preflight": ai_preflight,
+                "terminal": terminal,
+                "quote": preflight["quote"],
+                "candles": candle_counts,
+                "groq_pool": analyst.pool_status(),
+                "note": "No trade was submitted in preflight-only mode.",
+            })
+            LOG.info(
+                "PRE-FLIGHT PASSED. Verified MT5 demo identity, terminal permissions, "
+                "XAUUSD market data, four Groq account/model probes, browser research "
+                "and structured trade-decision output. No trade was submitted."
+            )
+            return 0
+
         LOG.info("Autonomous XAUUSD demo trader starting. Account=%s equity=%.2f duration=%s", account.server, account.equity, f"{hours:.2f}h" if hours > 0 else "until owner stop")
         LOG.info("Terminal Algo Trading confirmed. XAUUSD candles=%s. Fundamentals=%s",
                  candle_counts, sorted(external_snapshot["fresh_fred"]))
@@ -705,9 +725,16 @@ if __name__ == "__main__":
         help="Optional automatic stop after this many hours. Default 0 means run indefinitely until stopped.",
     )
     parser.add_argument("--poll-seconds", type=float, default=10.0)
+    parser.add_argument(
+        "--preflight-only",
+        action="store_true",
+        help="Verify MT5, market data and all four Groq accounts without starting the trader or submitting orders.",
+    )
     args = parser.parse_args()
     if args.hours < 0 or args.hours > 168:
         raise SystemExit("--hours must be 0 (indefinite) or between 0 and 168.")
     if not (1.0 <= args.poll_seconds <= 60.0):
         raise SystemExit("--poll-seconds must be between 1 and 60.")
-    raise SystemExit(asyncio.run(main(args.hours, args.poll_seconds)))
+    if args.preflight_only and args.hours != 0:
+        raise SystemExit("--preflight-only cannot be combined with --hours.")
+    raise SystemExit(asyncio.run(main(args.hours, args.poll_seconds, args.preflight_only)))
