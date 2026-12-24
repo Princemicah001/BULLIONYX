@@ -241,7 +241,6 @@ class GroqKeyPool:
         self.budgets = list(budgets)
         self.max_concurrent = max(1, int(max_concurrent))
         self._lock = threading.RLock()
-        self._cursor = 0
         self._global_slots = threading.BoundedSemaphore(self.max_concurrent)
         # Two concurrent requests are allowed for the single account. The
         # SQLite request/token ledger is the shared authority for every task.
@@ -311,29 +310,14 @@ class GroqKeyPool:
         operation: Callable[[OpenAI], Any],
         estimated_tokens: int,
         task: str,
-        preferred_index: int | None = None,
-        strict_preferred: bool = False,
     ) -> Any:
-        if not self.keys:
-            raise RuntimeError("No Groq API keys are configured.")
+        if len(self.keys) != 1:
+            raise RuntimeError("Exactly one Groq account credential is required.")
         if not self._global_slots.acquire(timeout=max(1.0, self.timeout)):
-            raise GroqCapacityError("All Groq request workers are busy.", 2.0)
+            raise GroqCapacityError("Groq request workers are busy.", 2.0)
         try:
-            with self._lock:
-                count = len(self.keys)
-                start = (
-                    int(preferred_index)
-                    if preferred_index is not None
-                    else self._cursor % count
-                )
-                if not 0 <= start < count:
-                    raise ValueError("preferred_index is outside the configured Groq account pool.")
-                if preferred_index is None:
-                    self._cursor = (self._cursor + 1) % count
-                indices = [start] if strict_preferred else [
-                    (start + offset) % count for offset in range(count)
-                ]
-
+            # One credential, one provider account, no cross-account rotation.
+            indices = [0]
             attempted: list[int] = []
             retry_delays: list[float] = []
             last_error: Exception | None = None
@@ -391,8 +375,8 @@ class GroqKeyPool:
 
                     if status == 429:
                         retry = self._retry_after(exc) or 30.0
-                        # Cool down this account only; a distinct account can
-                        # accept the request if its own quota is still available.
+                        # Respect the configured account's provider cooldown.
+                        # Never rotate credentials to get around a rate limit.
                         budget.set_provider_cooldown(retry)
                         with self._lock:
                             health["consecutive_failures"] += 1
@@ -433,7 +417,7 @@ class GroqKeyPool:
 
             if attempted and last_error is not None and not retry_delays:
                 raise RuntimeError(
-                    f"Groq request failed across {len(attempted)} account(s): "
+                    "Groq request failed for the configured account: "
                     f"{type(last_error).__name__}: {str(last_error)[:500]}"
                 ) from last_error
 
@@ -443,7 +427,7 @@ class GroqKeyPool:
             ]
             retry = min(retry_delays) if retry_delays else (min(ready_at) - time.time() if ready_at else 60.0)
             raise GroqCapacityError(
-                "All Groq accounts are currently rate-limited, cooling down or busy. "
+                "The configured Groq account is currently rate-limited, cooling down or busy. "
                 "The request was not dropped; the caller should retry with bounded backoff.",
                 max(1.0, retry),
             ) from last_error
