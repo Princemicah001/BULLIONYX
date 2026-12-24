@@ -6,7 +6,7 @@ Stage 1 is a standalone Python project. It can be run on Windows or Linux and is
 
 ## XAUUSD autonomous demo trial
 
-The five-hour MT5 demo procedure, four-account Groq configuration, non-trading
+The five-hour MT5 demo procedure, single-account Groq configuration, non-trading
 preflight, one-shot broker execution smoke test, local trader chat and stop
 controls are documented in [XAUUSD_5H_TRIAL.md](XAUUSD_5H_TRIAL.md).
 
