@@ -545,7 +545,7 @@ class DecisionEngine:
 
     async def review_open_position(self, position, record) -> dict:
         """Gather broker-first context and request a structured AI hold/close review."""
-        if str(getattr(position, "symbol", "")).upper() != "XAUUSD":
+        if not str(getattr(position, "symbol", "")).upper().replace("/", "").startswith("XAUUSD"):
             return {"action": "hold", "execution_eligible": False, "reason": "Non-XAUUSD position blocked."}
         price = await self.broker.get_price("XAUUSD")
         spec = await self.broker.get_instrument_spec("XAUUSD")
