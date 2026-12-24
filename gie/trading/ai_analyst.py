@@ -603,9 +603,10 @@ class AITradingAnalyst:
         self.settings, self.journal = settings, journal
         self.provider = str(getattr(settings, "llm_provider", "groq") or "").strip().lower()
         self.model = str(getattr(settings, "llm_model", "openai/gpt-oss-20b"))
-        self.api_key = str(getattr(settings, "llm_api_key", "") or "").strip()
         self.base_url = str(getattr(settings, "llm_base_url", "https://api.groq.com/openai/v1")).strip()
         self.timeout = float(getattr(settings, "ai_llm_timeout_seconds", 45))
+        self.api_keys = collect_groq_api_keys(settings)
+        self.key_pool = get_groq_key_pool(settings)
 
     @property
     def configured(self) -> bool:
@@ -613,14 +614,34 @@ class AITradingAnalyst:
         return bool(
             self.provider == "groq"
             and host == "api.groq.com"
-            and self.api_key
+            and self.api_keys
             and self.model
         )
 
-    def _client(self) -> OpenAI:
+    def _call_groq(self, operation: Callable[[OpenAI], Any],
+                   estimated_tokens: int, task: str) -> Any:
         if not self.configured:
-            raise RuntimeError("Set LLM_API_KEY and LLM_MODEL in .env to enable the Groq trader.")
-        return OpenAI(api_key=self.api_key, base_url=self.base_url, timeout=self.timeout, max_retries=1)
+            raise RuntimeError(
+                "Groq is not configured. Set GROQ_API_KEY_1..4 or LLM_API_KEY and LLM_MODEL."
+            )
+        return self.key_pool.call(
+            operation=operation,
+            estimated_tokens=estimated_tokens,
+            task=task,
+        )
+
+    def pool_status(self) -> dict[str, Any]:
+        if not self.configured:
+            return {
+                "provider": "groq",
+                "key_count": len(self.api_keys),
+                "healthy_keys": 0,
+                "configured": False,
+            }
+        result = self.key_pool.status()
+        result["configured"] = True
+        result["model"] = self.model
+        return result
 
     def _state(self, key: str, default=None):
         try: return self.journal.get_state(key, default) if self.journal else default
@@ -671,15 +692,19 @@ class AITradingAnalyst:
         )
         try:
             def call():
-                return self._client().chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role":"system","content":"Research current financial news by browsing. Cite direct sources and dates; separate fact from interpretation."},
-                        {"role":"user","content":prompt},
-                    ],
-                    tools=[{"type":"browser_search"}], tool_choice="required",
-                    max_completion_tokens=2200,
-                    extra_body={"reasoning_effort":"low","include_reasoning":False},
+                return self._call_groq(
+                    lambda client: client.chat.completions.create(
+                        model=self.model,
+                        messages=[
+                            {"role":"system","content":"Research current financial news by browsing. Cite direct sources and dates; separate fact from interpretation."},
+                            {"role":"user","content":prompt},
+                        ],
+                        tools=[{"type":"browser_search"}], tool_choice="required",
+                        max_completion_tokens=1800,
+                        extra_body={"reasoning_effort":"low","include_reasoning":False},
+                    ),
+                    estimated_tokens=max(1200, (len(prompt) + 1800 * 4) // 3),
+                    task="news_research",
                 )
             response = await asyncio.to_thread(call)
             briefing = str(response.choices[0].message.content or "").strip()
@@ -713,20 +738,25 @@ class AITradingAnalyst:
         # Exercise the exact decision schema used during live analysis.
         # Without market data, the only acceptable preflight output is NO_TRADE.
         def call():
-            return self._client().chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role":"system","content":ANALYST_SYSTEM},
-                    {"role":"user","content":(
-                        "This is a schema-only preflight. No market quote, candles or "
-                        "verified event data have been supplied. Return a complete, "
-                        "schema-valid NO_TRADE response. Do not invent market facts."
-                    )},
-                ],
-                response_format={"type":"json_schema","json_schema":{
-                    "name":"xauusd_trade_decision","strict":True,"schema":DECISION_SCHEMA}},
-                max_completion_tokens=900,
-                extra_body={"reasoning_effort":"low","include_reasoning":False},
+            prompt = (
+                "This is a schema-only preflight. No market quote, candles or "
+                "verified event data have been supplied. Return a complete, "
+                "schema-valid NO_TRADE response. Do not invent market facts."
+            )
+            return self._call_groq(
+                lambda client: client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {"role":"system","content":ANALYST_SYSTEM},
+                        {"role":"user","content":prompt},
+                    ],
+                    response_format={"type":"json_schema","json_schema":{
+                        "name":"xauusd_trade_decision","strict":True,"schema":DECISION_SCHEMA}},
+                    max_completion_tokens=900,
+                    extra_body={"reasoning_effort":"low","include_reasoning":False},
+                ),
+                estimated_tokens=1800,
+                task="schema_preflight",
             )
         response = await asyncio.to_thread(call)
         result = json.loads(response.choices[0].message.content or "{}")
@@ -882,13 +912,17 @@ class AITradingAnalyst:
         )
         try:
             def call():
-                return self._client().chat.completions.create(
-                    model=self.model,
-                    messages=[{"role":"system","content":ANALYST_SYSTEM},{"role":"user","content":prompt}],
-                    response_format={"type":"json_schema","json_schema":{
-                        "name":"xauusd_trade_decision","strict":True,"schema":DECISION_SCHEMA}},
-                    max_completion_tokens=1400,
-                    extra_body={"reasoning_effort":"low","include_reasoning":False},
+                return self._call_groq(
+                    lambda client: client.chat.completions.create(
+                        model=self.model,
+                        messages=[{"role":"system","content":ANALYST_SYSTEM},{"role":"user","content":prompt}],
+                        response_format={"type":"json_schema","json_schema":{
+                            "name":"xauusd_trade_decision","strict":True,"schema":DECISION_SCHEMA}},
+                        max_completion_tokens=1200,
+                        extra_body={"reasoning_effort":"low","include_reasoning":False},
+                    ),
+                    estimated_tokens=max(1800, (len(ANALYST_SYSTEM) + len(prompt) + 1200 * 4) // 3),
+                    task="trade_analysis",
                 )
             response = await asyncio.to_thread(call)
             result = json.loads(response.choices[0].message.content or "{}")
@@ -986,10 +1020,17 @@ class AITradingAnalyst:
             if item.get("role") in {"user","assistant"} and isinstance(item.get("content"),str):
                 messages.append({"role":item["role"],"content":item["content"][:4000]})
         messages.append({"role":"user","content":message[:4000]})
+        prompt_characters = sum(
+            len(str(item.get("content") or "")) for item in messages
+        )
         def call():
-            return self._client().chat.completions.create(
-                model=self.model,messages=messages,max_completion_tokens=1100,
-                extra_body={"reasoning_effort":"low","include_reasoning":False})
+            return self._call_groq(
+                lambda client: client.chat.completions.create(
+                    model=self.model,messages=messages,max_completion_tokens=900,
+                    extra_body={"reasoning_effort":"low","include_reasoning":False}),
+                estimated_tokens=max(1200, (prompt_characters + 900 * 4) // 3),
+                task="owner_chat",
+            )
         response=await asyncio.to_thread(call)
         answer=str(response.choices[0].message.content or "").strip()
         if not answer: raise RuntimeError("Groq returned an empty chat response.")
