@@ -32,10 +32,13 @@ log = logging.getLogger("bullionyx.mcp")
 
 SERVER_INSTRUCTIONS = """
 BULLIONYX provides direct, broker-sourced MT5 demo-account tools.
-Always inspect connector_status before analysis. Use get_market_snapshot,
-get_candles, get_account, get_positions and get_pending_orders as needed.
-Use generate_trade_proposal for strategy/risk-engine analysis; do not invent
-quotes, lot sizes, broker status or fills. A proposal is not an order.
+Always inspect connector_status before analysis. Require status=connected and
+market_data_verified=true; otherwise stop and report that broker data is
+unverified. Never reuse a prior or public quote as a substitute for current MT5
+data. Use get_market_snapshot, get_candles, get_account, get_positions and
+get_pending_orders as needed. Use generate_trade_proposal for strategy/risk-engine
+analysis; do not invent quotes, lot sizes, broker status or fills. A proposal
+is not an order.
 Before an order, present the exact symbol, direction, volume, entry, SL, TP,
 estimated USD risk and proposal ID. Obtain the user's explicit approval,
 call approve_trade_proposal, then obtain explicit execution confirmation
