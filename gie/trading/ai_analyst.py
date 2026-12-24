@@ -1,7 +1,6 @@
 """Groq-backed XAUUSD analyst. The model proposes only; deterministic code controls execution."""
 from __future__ import annotations
 import asyncio, hashlib, json, logging, sqlite3, threading, time
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,11 +43,11 @@ def collect_groq_api_keys(settings) -> list[str]:
     return out
 
 class GroqOrgBudget:
-    """Cross-process sliding-window budget shared by every key in this installation.
+    """Cross-process sliding-window budget for the one configured Groq account.
 
-    Groq documents rate limits at organisation level. A small SQLite ledger
-    coordinates requests from the terminal runner and dashboard process on
-    the same machine, so rotating API keys cannot multiply or evade quotas.
+    A SQLite ledger coordinates the terminal runner and dashboard process
+    on this machine so concurrent tasks share one conservative request/token
+    budget and respect provider-side account limits.
     """
 
     def __init__(self, database_path: Path, settings):
@@ -223,20 +222,18 @@ class GroqOrgBudget:
 
 
 class GroqKeyPool:
-    """Round-robin pool: one independently rate-limited budget per Groq account.
+    """Quota-aware client wrapper for exactly one configured Groq account.
 
-    This is appropriate only when each supplied key belongs to a distinct
-    Groq organisation/account. Projects in one organisation may still share
-    organisation-wide input/output token limits, so keys from the same org
-    must use a shared account identifier in configuration.
+    The name is retained for compatibility with existing callers. Credentials
+    are never rotated across accounts or organisations. Concurrent tasks share
+    one SQLite quota ledger, one provider cooldown and bounded worker slots.
     """
 
     def __init__(self, keys: list[str], base_url: str, timeout: float,
                  max_concurrent: int, budgets: list[GroqOrgBudget]):
-        if len(keys) > 1:
+        if len(keys) != 1:
             raise ValueError(
-                "BULLIONYX does not pool API keys across different Groq accounts or organisations. "
-                "Select exactly one active Groq account for this deployment."
+                "BULLIONYX requires exactly one active Groq account credential per deployment."
             )
         self.keys = list(keys)
         self.base_url = base_url
@@ -448,111 +445,122 @@ class GroqKeyPool:
         finally:
             self._global_slots.release()
 
-    def probe_accounts(self, model: str) -> list[dict[str, Any]]:
-        """Verify every configured credential can call the selected model.
-
-        Each account is probed independently and concurrently. Credentials are
-        never included in the returned diagnostics or logs.
-        """
-        if not self.keys:
-            raise RuntimeError("No Groq API credentials are configured.")
-
-        def probe(index: int) -> dict[str, Any]:
-            label = f"account_{index + 1}"
-            acquired_global = self._global_slots.acquire(timeout=max(1.0, self.timeout))
-            if not acquired_global:
-                return {"account": label, "status": "busy", "error": "Global Groq worker limit reached."}
-            acquired_key = False
-            reservation = None
-            budget = self.budgets[index]
-            health = self._health[index]
-            try:
-                acquired_key = self._key_slots[index].acquire(timeout=max(1.0, self.timeout))
-                if not acquired_key:
-                    return {"account": label, "status": "busy", "error": "Credential worker is busy."}
-                if health["disabled"]:
-                    # Re-test credentials on a new startup; an earlier process
-                    # may have temporarily disabled this key after an auth error.
-                    with self._lock:
-                        health["disabled"] = False
-                        health["cooldown_until"] = 0.0
-                reservation = budget.reserve(400, "account_model_preflight")
-                response = self._client(index).chat.completions.create(
-                    model=model,
-                    messages=[{
-                        "role": "user",
-                        "content": "Credential and model availability check. Reply with the single word READY.",
-                    }],
-                    max_completion_tokens=256,
-                    extra_body={"reasoning_effort": "low", "include_reasoning": False},
-                )
-                choices = getattr(response, "choices", None) or []
-                text_value = str(getattr(getattr(choices[0], "message", None), "content", "") or "").strip() if choices else ""
-                if not text_value:
-                    raise RuntimeError("The selected model returned an empty completion.")
+    def probe_account(self, model: str) -> dict[str, Any]:
+        """Verify the one configured credential can call the selected model."""
+        if len(self.keys) != 1:
+            raise RuntimeError(
+                "Exactly one Groq account credential is required for preflight."
+            )
+        index = 0
+        label = "configured_account"
+        acquired_global = self._global_slots.acquire(
+            timeout=max(1.0, self.timeout)
+        )
+        if not acquired_global:
+            return {
+                "credential": label,
+                "status": "busy",
+                "error": "Global Groq worker limit reached.",
+            }
+        acquired_key = False
+        reservation = None
+        budget = self.budgets[index]
+        health = self._health[index]
+        try:
+            acquired_key = self._key_slots[index].acquire(
+                timeout=max(1.0, self.timeout)
+            )
+            if not acquired_key:
+                return {
+                    "credential": label,
+                    "status": "busy",
+                    "error": "Groq request worker is busy.",
+                }
+            if health["disabled"]:
                 with self._lock:
-                    health["consecutive_failures"] = 0
-                    health["cooldown_until"] = 0.0
                     health["disabled"] = False
-                    health["last_error"] = None
-                    health["last_success_at"] = datetime.now(timezone.utc).isoformat()
-                return {"account": label, "status": "ready", "model": model, "response_received": True}
-            except GroqCapacityError as exc:
-                retry = max(1.0, float(exc.retry_after_seconds or 60.0))
-                with self._lock:
+                    health["cooldown_until"] = 0.0
+            reservation = budget.reserve(400, "single_account_model_preflight")
+            response = self._client(index).chat.completions.create(
+                model=model,
+                messages=[{
+                    "role": "user",
+                    "content": "Credential and model availability check. Reply with the single word READY.",
+                }],
+                max_completion_tokens=256,
+                extra_body={"reasoning_effort": "low", "include_reasoning": False},
+            )
+            choices = getattr(response, "choices", None) or []
+            text_value = (
+                str(getattr(getattr(choices[0], "message", None), "content", "") or "").strip()
+                if choices else ""
+            )
+            if not text_value:
+                raise RuntimeError("The selected model returned an empty completion.")
+            with self._lock:
+                health["consecutive_failures"] = 0
+                health["cooldown_until"] = 0.0
+                health["disabled"] = False
+                health["last_error"] = None
+                health["last_success_at"] = datetime.now(timezone.utc).isoformat()
+            return {
+                "credential": label,
+                "status": "ready",
+                "model": model,
+                "response_received": True,
+            }
+        except GroqCapacityError as exc:
+            retry = max(1.0, float(exc.retry_after_seconds or 60.0))
+            with self._lock:
+                health["cooldown_until"] = time.time() + retry
+                health["last_error"] = "Local account quota budget reached during preflight"
+            return {
+                "credential": label,
+                "status": "rate_limited",
+                "retry_after_seconds": round(retry, 1),
+                "error": "The configured account cannot currently accept a model request.",
+            }
+        except Exception as exc:
+            status = self._status_code(exc)
+            if reservation:
+                budget.release(reservation)
+            with self._lock:
+                health["consecutive_failures"] += 1
+                if status in (401, 403):
+                    health["disabled"] = True
+                    health["cooldown_until"] = time.time() + 3600.0
+                    health["last_error"] = f"HTTP {status} authentication/permission failure"
+                elif status == 429:
+                    retry = self._retry_after(exc) or 30.0
+                    budget.set_provider_cooldown(retry)
                     health["cooldown_until"] = time.time() + retry
-                    health["last_error"] = "Local account quota budget reached during preflight"
-                return {
-                    "account": label, "status": "rate_limited",
-                    "retry_after_seconds": round(retry, 1),
-                    "error": "This account cannot currently accept a model request.",
-                }
-            except Exception as exc:
-                status = self._status_code(exc)
-                if reservation:
-                    budget.release(reservation)
-                with self._lock:
-                    health["consecutive_failures"] += 1
-                    if status in (401, 403):
-                        health["disabled"] = True
-                        health["cooldown_until"] = time.time() + 3600.0
-                        health["last_error"] = f"HTTP {status} authentication/permission failure"
-                    elif status == 429:
-                        retry = self._retry_after(exc) or 30.0
-                        budget.set_provider_cooldown(retry)
-                        health["cooldown_until"] = time.time() + retry
-                        health["last_error"] = "HTTP 429 account rate limit"
-                    else:
-                        health["last_error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
-                        health["cooldown_until"] = time.time() + min(
-                            60.0, 2.0 ** min(health["consecutive_failures"], 5)
-                        )
-                return {
-                    "account": label,
-                    "status": (
-                        "authentication_failed" if status in (401, 403)
-                        else "rate_limited" if status == 429
-                        else "provider_unavailable" if status is not None and status >= 500
-                        else "error"
-                    ),
-                    "http_status": status,
-                    "error": (
-                        f"HTTP {status} authentication/permission failure."
-                        if status in (401, 403)
-                        else f"HTTP {status} account rate limit."
-                        if status == 429
-                        else f"{type(exc).__name__}: {str(exc)[:180]}"
-                    ),
-                }
-            finally:
-                if acquired_key:
-                    self._key_slots[index].release()
-                self._global_slots.release()
-
-        workers = min(len(self.keys), max(1, self._global_slots._initial_value))
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="groq-preflight") as executor:
-            results = list(executor.map(probe, range(len(self.keys))))
-        return results
+                    health["last_error"] = "HTTP 429 account rate limit"
+                else:
+                    health["last_error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
+                    health["cooldown_until"] = time.time() + min(
+                        60.0, 2.0 ** min(health["consecutive_failures"], 5)
+                    )
+            return {
+                "credential": label,
+                "status": (
+                    "authentication_failed" if status in (401, 403)
+                    else "rate_limited" if status == 429
+                    else "provider_unavailable" if status is not None and status >= 500
+                    else "error"
+                ),
+                "http_status": status,
+                "error": (
+                    f"HTTP {status} authentication/permission failure."
+                    if status in (401, 403)
+                    else f"HTTP {status} account rate limit."
+                    if status == 429
+                    else f"{type(exc).__name__}: {str(exc)[:180]}"
+                ),
+            }
+        finally:
+            if acquired_key:
+                self._key_slots[index].release()
+            self._global_slots.release()
 
     def status(self) -> dict[str, Any]:
         now = time.time()
@@ -579,7 +587,7 @@ class GroqKeyPool:
             "healthy_accounts": sum(1 for item in keys if item["state"] == "ready"),
             "max_concurrent_requests": self._global_slots._initial_value,
             "accounts": keys,
-            "quota_scope": "one independent ledger per configured credential/account; verify that credentials belong to distinct Groq organisations",
+            "quota_scope": "one shared ledger for the single configured Groq account; provider-side organisation limits remain authoritative",
         }
 
 
@@ -1161,20 +1169,13 @@ class AITradingAnalyst:
             raise RuntimeError(
                 "Groq key/model missing; configure exactly one GROQ_API_KEY (or legacy LLM_API_KEY) and LLM_MODEL."
             )
-        account_checks = await asyncio.to_thread(
-            self.key_pool.probe_accounts, self.model
+        account_check = await asyncio.to_thread(
+            self.key_pool.probe_account, self.model
         )
-        failed_accounts = [
-            item for item in account_checks if item.get("status") != "ready"
-        ]
-        if failed_accounts:
-            summary = "; ".join(
-                f"{item.get('account')}: {item.get('status')} ({item.get('error')})"
-                for item in failed_accounts
-            )
+        if account_check.get("status") != "ready":
             raise RuntimeError(
-                "Groq account/model preflight failed. All four accounts must be "
-                f"available before the unattended trial: {summary}"
+                "The configured Groq account/model preflight failed: "
+                f"{account_check.get('status')} ({account_check.get('error')})."
             )
         news = await self.refresh_news(force=True)
         if news.get("status") != "ok" or news.get("provider") != "groq_browser_search":
@@ -1213,8 +1214,8 @@ class AITradingAnalyst:
         if result.get("action") != "no_trade":
             raise RuntimeError("Groq schema preflight must return NO_TRADE when no market data is supplied.")
         payload = {"status":"ready","provider":"groq","model":self.model,
-                   "verified_account_count":len(account_checks),
-                   "account_checks":account_checks,
+                   "verified_account_count":1,
+                   "account_check":account_check,
                    "structured_output":"live_trade_schema_verified",
                    "browser_search":news.get("status"),
                    "news_retrieved_at":news.get("retrieved_at")}
