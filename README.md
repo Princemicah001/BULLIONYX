@@ -2,7 +2,7 @@
 
 **Research acquisition, source scoring, document curation, conversational routing, vector/lexical retrieval and evidence-grounded RAG for XAU/USD research.**
 
-Stage 1 is a standalone Python project. It can be run on Windows or Linux and is designed to become the research layer of the wider Gold Intelligence Engine. It does not place trades and has no broker credentials or order-execution code.
+The research/RAG subsystem is the Stage 1 foundation of BULLIONYX. This repository also includes the XAUUSD market-intelligence layer, MT5 demo broker integration, AI trader, deterministic risk/execution engine, local dashboard and autonomous demo runner. The trading subsystem is demo-only; live trading is disabled.
 
 ## XAUUSD autonomous demo engine
 
