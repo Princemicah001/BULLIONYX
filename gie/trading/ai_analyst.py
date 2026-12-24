@@ -1190,6 +1190,9 @@ class AITradingAnalyst:
         )
         if (
             not force
+            and isinstance(cached, dict)
+            and cached.get("provider") == "groq_browser_search"
+            and cached.get("status") == "ok"
             and cached_at
             and (utc_now()-cached_at).total_seconds() < interval
             and not new_headline_detected
@@ -1202,13 +1205,15 @@ class AITradingAnalyst:
             self._set("ai_news_cache",payload)
             return payload
         prompt = (
-            "Browse for material XAUUSD/spot-gold drivers published in the last 24 hours: "
-            "gold, US dollar, real and nominal yields, Federal Reserve, Treasury, inflation, "
-            "central banks, geopolitics and scheduled high-impact US releases. Separate "
-            "confirmed news from opinion. For material items give publisher, publication "
-            "date/time if visible, direct URL, possible gold transmission mechanism, "
-            "uncertainty and upcoming scheduled events. State what is new. Do not issue "
-            "a trade signal, invent a price or treat speculation as fact. Concise trader briefing."
+            "Search for the most material confirmed XAUUSD/spot-gold drivers published "
+            "in the last 24 hours. Return at most 3 items. Prefer official sources "
+            "(Federal Reserve, US Treasury, BLS, BEA and central banks) and reputable "
+            "financial publishers. For each item give publisher, exact publication "
+            "date/time when available, direct URL, a one-sentence factual summary and "
+            "a one-sentence possible gold transmission mechanism. Mark uncertainty. "
+            "Include the next high-impact US event only when its schedule is verified. "
+            "If no material item is found, say so. No trade signal or price prediction. "
+            "Keep the complete briefing under 220 words."
         )
         try:
             def call():
@@ -1220,10 +1225,12 @@ class AITradingAnalyst:
                             {"role":"user","content":prompt},
                         ],
                         tools=[{"type":"browser_search"}], tool_choice="required",
-                        max_completion_tokens=1800,
+                        max_completion_tokens=700,
                         extra_body={"reasoning_effort":"low","include_reasoning":False},
                     ),
-                    estimated_tokens=max(1000, (len(prompt) + 1800 * 4) // 4),
+                    # Browser Search can use multiple server-side model/tool stages.
+                    # Reserve conservatively instead of counting only the final text.
+                    estimated_tokens=4200,
                     task="news_research",
                 )
             response = await asyncio.to_thread(call)
@@ -1254,15 +1261,11 @@ class AITradingAnalyst:
             raise RuntimeError(
                 "Groq key/model missing; configure exactly one GROQ_API_KEY (or legacy LLM_API_KEY) and LLM_MODEL."
             )
-        account_check = await asyncio.to_thread(
-            self.key_pool.probe_account, self.model
-        )
-        if account_check.get("status") != "ready":
-            raise RuntimeError(
-                "The configured Groq account/model preflight failed: "
-                f"{account_check.get('status')} ({account_check.get('error')})."
-            )
-        news = await self.refresh_news(force=True)
+        # The structured-output request below verifies the credential and model.
+        # Avoid a separate ping: it consumes the same organization-wide TPM budget.
+        account_check = {"status": "pending_structured_output_validation"}
+        # Reuse a fresh, previously verified browser-search result where possible.
+        news = await self.refresh_news(force=False)
         if news.get("status") != "ok" or news.get("provider") != "groq_browser_search":
             raise RuntimeError(
                 "Live Groq browser search did not pass. The unattended session requires "
@@ -1291,13 +1294,35 @@ class AITradingAnalyst:
                 estimated_tokens=1800,
                 task="schema_preflight",
             )
-        response = await asyncio.to_thread(call)
+        response = None
+        for attempt in range(2):
+            try:
+                response = await asyncio.to_thread(call)
+                break
+            except GroqCapacityError as exc:
+                if attempt == 1:
+                    raise
+                delay = min(
+                    65.0,
+                    max(8.0, float(exc.retry_after_seconds or 60.0)) + 1.0,
+                )
+                log.warning(
+                    "Groq schema preflight is rate-limited; one bounded retry in %.1fs",
+                    delay,
+                )
+                await asyncio.sleep(delay)
+        if response is None:
+            raise RuntimeError("Groq schema preflight returned no response.")
         result = json.loads(response.choices[0].message.content or "{}")
         missing = set(DECISION_SCHEMA["required"]) - set(result)
         if missing:
             raise RuntimeError(f"Groq omitted required decision fields: {sorted(missing)}")
         if result.get("action") != "no_trade":
             raise RuntimeError("Groq schema preflight must return NO_TRADE when no market data is supplied.")
+        account_check = {
+            "status": "ready",
+            "verification": "structured_output_schema_request",
+        }
         payload = {"status":"ready","provider":"groq","model":self.model,
                    "verified_account_count":1,
                    "account_check":account_check,
