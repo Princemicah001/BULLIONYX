@@ -492,8 +492,11 @@ class ExecutionEngine:
                     continue
 
                 # Breakeven & ATR trailing stop protection
+                prior_sl = record.stop_loss
                 await self._manage_trailing_stop(pos, record)
                 await self.journal.update(record)
+                if record.stop_loss != prior_sl:
+                    updated_or_closed.append(record)
 
             # Reconcile trades closed on the broker side (SL/TP/manual terminal close)
             still_missing = [
