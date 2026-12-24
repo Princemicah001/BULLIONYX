@@ -621,7 +621,7 @@ async def test_mt5_demo_execution_rejects_unsafe_settings_even_when_called_direc
 
 
 def test_mt5_demo_runner_cannot_enable_autonomous_execution():
-    settings=_make_settings(broker_type="mt5_demo",mt5_server="Exness-MT5DemoX")
+    settings=_make_settings(broker_type="mt5_demo",mt5_server="Demo-Server")
     with pytest.raises(BrokerError,match="Autonomous execution is disabled"):
         AutonomousTrader(
             broker=MockBroker(),
@@ -629,4 +629,17 @@ def test_mt5_demo_runner_cannot_enable_autonomous_execution():
             auto_execute=True,
             settings=settings,
         )
+
+
+def test_mt5_demo_runner_requires_explicit_autonomy_opt_in(monkeypatch, tmp_path):
+    monkeypatch.setenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "true")
+    settings=_make_settings(broker_type="mt5_demo",mt5_server="Demo-Server")
+    runner = AutonomousTrader(
+        broker=MockBroker(),
+        journal=TradeJournal(backend="sqlite",sqlite_path=tmp_path/"autonomy.db"),
+        auto_execute=True,
+        settings=settings,
+    )
+    assert runner.auto_execute is True
+    assert runner.status.auto_execute is True
 
