@@ -51,6 +51,14 @@ class Settings(BaseSettings):
     rag_context_char_limit: int = 14000
     rag_llm_timeout_seconds: int = 60
 
+    # Groq-powered XAUUSD trader and account-owner console
+    ai_trader_enabled: bool = True
+    ai_min_confidence: float = 0.62
+    ai_max_stop_atr: float = 3.5
+    ai_analysis_interval_seconds: int = 300
+    ai_news_refresh_seconds: int = 1800
+    ai_llm_timeout_seconds: int = 45
+
     # --- BULLIONYX trading system settings (Stages 3-7) ---
     broker_type: str = "mock"  # mock | mt5_demo | mt5_live
     mt5_path: str | None = None
