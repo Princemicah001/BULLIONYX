@@ -515,6 +515,7 @@ def test_dashboard_api_full_lifecycle(tmp_path, monkeypatch, request):
     # This integration test intentionally injects MockBroker. Isolate it from
     # a developer's local .env, which may correctly select a real MT5 demo account.
     monkeypatch.setenv("BROKER_TYPE", "mock")
+    monkeypatch.setenv("AI_TRADER_ENABLED", "false")
     from gie.config import get_settings
     get_settings.cache_clear()
     request.addfinalizer(get_settings.cache_clear)
