@@ -438,11 +438,11 @@ start_mt5_stack() {
   echo "BULLIONYX: preparing MetaTrader 5..."
   local terminal server
   terminal="$(find_mt5_terminal || true)"
+  if [[ -n "$terminal" ]]; then MT5_TERMINAL_PATH="$terminal"; fi
   if pgrep -fi 'terminal64\.exe|terminal\.exe' >/dev/null 2>&1; then
     echo "  MT5 terminal: an instance is already running"
   else
     if [[ -n "$terminal" ]]; then
-      MT5_TERMINAL_PATH="$terminal"
       if ! command -v wine >/dev/null 2>&1; then
         echo "Wine is required to launch $terminal; install Wine or start MT5 manually." >&2
         return 1
