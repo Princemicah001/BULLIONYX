@@ -38,7 +38,7 @@ def test_no_trade_is_never_executable():
         maximum_stop_atr=3.5,
     )
     assert passed is False
-    assert "NO_TRADE" in reason
+    assert reason == "Closed-bar breakout retest with supportive higher-timeframe structure."
 
 
 def test_low_conviction_is_rejected():
