@@ -292,8 +292,8 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
         raise RuntimeError("AI_TRADER_ENABLED must be true; the fixed-rule-only runner is not permitted for this session.")
     if not AITradingAnalyst(settings).configured:
         raise RuntimeError(
-            "No usable Groq credentials found. Configure GROQ_API_KEY_1..4 "
-            "(or the legacy LLM_API_KEY) before starting."
+            "Configure exactly one GROQ_API_KEY (or the legacy LLM_API_KEY). "
+            "Multiple Groq account credentials are not pooled by BULLIONYX."
         )
     if os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "").lower() not in {"1", "true", "yes", "on"}:
         raise RuntimeError("BULLIONYX_ENABLE_DEMO_TRADING=true is required.")
@@ -475,7 +475,7 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
             })
             LOG.info(
                 "PRE-FLIGHT PASSED. Verified MT5 demo identity, terminal permissions, "
-                "XAUUSD market data, four Groq account/model probes, browser research "
+                "XAUUSD market data, the selected Groq account/model, browser research "
                 "and structured trade-decision output. No trade was submitted."
             )
             return 0
@@ -728,7 +728,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--preflight-only",
         action="store_true",
-        help="Verify MT5, market data and all four Groq accounts without starting the trader or submitting orders.",
+        help="Verify MT5, market data and the selected Groq account without starting the trader or submitting orders.",
     )
     args = parser.parse_args()
     if args.hours < 0 or args.hours > 168:
