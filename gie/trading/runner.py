@@ -272,8 +272,50 @@ class AutonomousTrader:
 
 
                 if self.settings.ai_trader_enabled and active_setup_types:
-                    # One AI-directed XAUUSD exposure at a time. Manage the open
-                    # position first; do not add another setup/scalp leg.
+                    # The LLM may review only positions created by this AI session.
+                    # Broker-side SL/TP and local BE/trailing management continue
+                    # every cycle; a model close recommendation is separately
+                    # validated and sent through the guarded close adapter.
+                    tracked_ids = set(self.journal.get_state("ai_session_trade_ids", []) or [])
+                    for position in open_positions:
+                        if str(position.symbol).upper() != "XAUUSD":
+                            continue
+                        if not tracked_ids:
+                            continue
+                        record = await self.journal.find_by_position(str(position.ticket))
+                        if not record or record.status != TradeStatus.OPEN or record.trade_id not in tracked_ids:
+                            continue
+                        try:
+                            review = await self.decision.review_open_position(position, record)
+                            if review.get("action") == "close" and review.get("execution_eligible") is True:
+                                closed_record = await self.execution.close_position(
+                                    record.trade_id,
+                                    reason="ai_thesis_invalidated",
+                                )
+                                if closed_record and closed_record.status == TradeStatus.CLOSED:
+                                    record_activity(self.journal, {
+                                        "category": "AI_EXIT_EXECUTED",
+                                        "title": "AI-directed XAUUSD exit confirmed",
+                                        "message": (
+                                            f"Position {position.ticket} closed after a structured AI review. "
+                                            f"Reason={review.get('reason')}; exit trigger={review.get('exit_trigger')}; "
+                                            f"confidence={review.get('confidence'):.2f}; "
+                                            f"realised P/L={closed_record.pnl_usd}."
+                                        ),
+                                        "trade_id": closed_record.trade_id,
+                                        "ticket": str(position.ticket),
+                                        "pnl_usd": closed_record.pnl_usd,
+                                        "exit_price": closed_record.close_price,
+                                        "status": "closed",
+                                    })
+                        except Exception as review_exc:
+                            log.warning(
+                                "AI position review failed for XAUUSD ticket=%s: %s",
+                                position.ticket,
+                                review_exc,
+                                exc_info=True,
+                            )
+                    # Do not layer a second trade while an AI-managed position remains open.
                     continue
                 for st in self._active_types():
                     if len(open_positions) >= max_pos:
@@ -392,6 +434,12 @@ class AutonomousTrader:
                             cycle_summary["executions"].append(exec_info)
                             if rec.status == TradeStatus.OPEN:
                                 self.status.trades_executed += 1
+                                tracked_ids = self.journal.get_state("ai_session_trade_ids", [])
+                                if not isinstance(tracked_ids, list):
+                                    tracked_ids = []
+                                if rec.trade_id not in tracked_ids:
+                                    tracked_ids.append(rec.trade_id)
+                                self.journal.set_state("ai_session_trade_ids", tracked_ids[-200:])
                                 record_activity(self.journal, {
                                     "category": "EXECUTION",
                                     "title": f"{rec.direction.value.upper()} XAUUSD position OPENED",
@@ -470,6 +518,8 @@ class AutonomousTrader:
         self.status.mode = self.mode
         self.status.started_at = datetime.now(timezone.utc).isoformat()
         results: list[dict[str, Any]] = []
+        self.journal.set_state("ai_stop_session", False)
+        self.journal.set_state("ai_session_trade_ids", [])
         self.journal.set_state("ai_session_status", {
             "active": True,
             "started_at": self.status.started_at,
@@ -508,6 +558,44 @@ class AutonomousTrader:
                 except asyncio.TimeoutError:
                     continue
         finally:
+            # A graceful owner stop closes only positions explicitly recorded
+            # as opened by this session. Emergency stop never submits new closes.
+            should_close_session = (
+                bool(self.journal.get_state("ai_stop_session", False))
+                and not bool(self.journal.get_state("emergency_shutdown", False))
+                and not bool(self.settings.emergency_shutdown)
+                and self.auto_execute
+            )
+            if should_close_session:
+                tracked_ids = self.journal.get_state("ai_session_trade_ids", [])
+                for trade_id in tracked_ids if isinstance(tracked_ids, list) else []:
+                    try:
+                        record = await self.journal.get_by_id(str(trade_id))
+                        if record and record.status == TradeStatus.OPEN and record.symbol == "XAUUSD":
+                            closed_record = await self.execution.close_position(
+                                record.trade_id,
+                                reason="account_owner_stopped_session",
+                            )
+                            if closed_record and closed_record.status == TradeStatus.CLOSED:
+                                record_activity(self.journal, {
+                                    "category": "SESSION_EXIT",
+                                    "title": "Session-owned XAUUSD position closed on owner stop",
+                                    "message": (
+                                        f"Trade {closed_record.trade_id} was closed during orderly shutdown; "
+                                        f"exit={closed_record.close_price}; realised P/L={closed_record.pnl_usd}."
+                                    ),
+                                    "trade_id": closed_record.trade_id,
+                                    "pnl_usd": closed_record.pnl_usd,
+                                    "status": "closed",
+                                })
+                    except Exception as close_exc:
+                        log.exception("Could not close session-owned position %s during graceful stop", trade_id)
+                        record_activity(self.journal, {
+                            "category": "SESSION_EXIT_WARNING",
+                            "title": "Session-owned position remains open after stop request",
+                            "message": f"Trade {trade_id}: {type(close_exc).__name__}: {close_exc}. Inspect MT5 immediately.",
+                            "status": "warning",
+                        })
             prior_session = self.journal.get_state("ai_session_status", {})
             if isinstance(prior_session, dict):
                 prior_session.update({
