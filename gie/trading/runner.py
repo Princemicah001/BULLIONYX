@@ -639,6 +639,7 @@ class AutonomousTrader:
             if self.settings.ai_trader_enabled:
                 gdelt_task = asyncio.create_task(self._refresh_gdelt_loop())
             self.journal.set_state("ai_stop_session", False)
+            self.journal.set_state("ai_runner_error_pause", False)
             self.journal.set_state("ai_session_trade_ids", [])
             self.journal.set_state("ai_session_status", {
                 "active": True,
@@ -666,7 +667,24 @@ class AutonomousTrader:
                     result = {"status": "error", "error": self.status.last_error}
 
                 results.append(result)
+                if len(results) > 200:
+                    del results[:-200]
                 cycles += 1
+                if self.status.consecutive_errors >= 8:
+                    if not self.journal.get_state("ai_runner_error_pause", False):
+                        self.journal.set_state("ai_runner_error_pause", True)
+                        self.journal.set_state("ai_pause_entries", True)
+                        record_activity(self.journal, {
+                            "category": "RUNNER_HEALTH",
+                            "title": "New entries paused after repeated runner errors",
+                            "message": (
+                                f"{self.status.consecutive_errors} consecutive runner errors occurred. "
+                                "The process is backing off and retrying connectivity, but no new entry "
+                                "will be opened until an account owner resumes scanning after checking the cause."
+                            ),
+                            "status": "warning",
+                            "last_error": self.status.last_error,
+                        })
                 if result.get("status") == "halted" or result.get("halted"):
                     self.status.last_error = str(
                         result.get("reason") or result.get("halted")
