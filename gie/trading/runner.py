@@ -141,7 +141,7 @@ class AutonomousTrader:
         if last is None:
             return True
         cooldown = (
-            self.settings.ai_analysis_interval_seconds
+            self.settings.ai_min_review_interval_seconds
             if self.settings.ai_trader_enabled
             else self.settings.scalp_cooldown_seconds
             if setup_type == SetupType.SCALP
