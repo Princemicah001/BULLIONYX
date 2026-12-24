@@ -363,6 +363,7 @@ async def connector_status() -> dict[str, Any]:
         "quote_verified": False,
         "candles_verified": False,
         "market_data_verified": False,
+        "terminal_algo_trading_verified": False,
         "ai_trader_enabled": bool(settings.ai_trader_enabled),
         "ai_trader_configured": False,
         "groq_pool": {},
@@ -436,6 +437,22 @@ async def connector_status() -> dict[str, Any]:
             })
             return result
         result["account_server_verified"] = True
+
+        terminal = await broker.get_terminal_status()
+        result["terminal_algo_trading_verified"] = bool(
+            terminal.get("connected")
+            and terminal.get("trade_allowed")
+            and not terminal.get("tradeapi_disabled")
+        )
+        result["terminal"] = {
+            "connected": bool(terminal.get("connected")),
+            "trade_allowed": bool(terminal.get("trade_allowed")),
+            "tradeapi_disabled": bool(terminal.get("tradeapi_disabled")),
+        }
+        if not result["terminal_algo_trading_verified"]:
+            raise RuntimeError(
+                "MT5 terminal Algo Trading/API permission is disabled or unverified."
+            )
 
         symbol = _allowed_symbol(settings.mt5_symbol)
         price = await broker.get_price(symbol)
