@@ -1146,7 +1146,7 @@ class AITradingAnalyst:
         news = await self.refresh_news(force=True)
         if news.get("status") != "ok" or news.get("provider") != "groq_browser_search":
             raise RuntimeError(
-                "Live Groq browser search did not pass. The five-hour session requires "
+                "Live Groq browser search did not pass. The unattended session requires "
                 "verified web research; GDELT headline metadata alone is not an acceptable substitute."
             )
         # Exercise the exact decision schema used during live analysis.
