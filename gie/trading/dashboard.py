@@ -323,18 +323,39 @@ async def connection_status():
         "bridge_host": settings.mt5linux_host if settings.broker_type.startswith("mt5") else None,
         "bridge_port": settings.mt5linux_port if settings.broker_type.startswith("mt5") else None,
         "demo_only": settings.broker_type == "mt5_demo",
-        "live_trading_allowed": bool(settings.allow_live_trading),
+        "expected_demo_server": settings.mt5_server,
+        "account_server_verified": False,
+        "market_data_verified": False,
+        "execution_safety_verified": (
+            settings.broker_type == "mt5_demo"
+            and not settings.allow_live_trading
+            and settings.require_human_approval
+        ),
+        "live_trading_allowed_setting": bool(settings.allow_live_trading),
+        "live_trading_supported_by_app": False,
         "human_approval_required": bool(settings.require_human_approval),
+        "demo_writes_enabled": os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower() in {"1", "true", "yes", "on"},
+        "trading_ready": False,
         "last_error": _broker_last_error,
     }
     if not connected:
         return result
     try:
         await _require_expected_demo_server(broker)
+        result["account_server_verified"] = settings.broker_type == "mt5_demo"
         account = await broker.get_account()
         quote = await broker.get_price(settings.mt5_symbol)
         spec = await broker.get_instrument_spec(settings.mt5_symbol)
         bars = await broker.get_candles(settings.mt5_symbol, timeframe="M1", count=2)
+        quote_fresh = not quote.is_stale(settings.max_tick_age_seconds)
+        result["market_data_verified"] = bool(quote_fresh and bars)
+        result["trading_ready"] = bool(
+            result["market_data_verified"]
+            and result["account_server_verified"]
+            and result["execution_safety_verified"]
+            and result["demo_writes_enabled"]
+            and not settings.emergency_shutdown
+        )
         result.update({
             "demo_mode_verified": settings.broker_type == "mt5_demo",
             "account": {
