@@ -19,6 +19,7 @@ from .broker import Broker, BrokerError, create_broker
 from .decision import DecisionEngine
 from .execution import ExecutionEngine
 from .journal import TradeJournal
+from .ai_analyst import record_activity
 from .types import SetupType, TradeDirection, TradeStatus
 
 log = logging.getLogger(__name__)
@@ -124,6 +125,11 @@ class AutonomousTrader:
         )
 
     def _active_types(self) -> list[SetupType]:
+        # The AI analyst makes one unified decision per review cycle and selects
+        # the resulting setup/timeframe itself. Do not run parallel fixed-rule
+        # scalp + setup filters against the same market snapshot.
+        if self.settings.ai_trader_enabled:
+            return [SetupType.SETUP]
         if self.mode == "setup":
             return [SetupType.SETUP]
         if self.mode == "scalp":
@@ -135,7 +141,9 @@ class AutonomousTrader:
         if last is None:
             return True
         cooldown = (
-            self.settings.scalp_cooldown_seconds
+            self.settings.ai_analysis_interval_seconds
+            if self.settings.ai_trader_enabled
+            else self.settings.scalp_cooldown_seconds
             if setup_type == SetupType.SCALP
             else self.settings.setup_cooldown_seconds
         )
@@ -198,6 +206,16 @@ class AutonomousTrader:
             if not can_trade:
                 self.status.last_error = halt_reason
                 cycle_summary["halted"] = halt_reason
+                return cycle_summary
+
+            # A user pause blocks new entries but deliberately keeps this
+            # cycle's position monitoring, SL/TP reconciliation and trailing
+            # management active.
+            if self.journal.get_state("ai_pause_entries", False):
+                self.status.cycles_completed += 1
+                self.status.last_cycle_at = now.isoformat()
+                cycle_summary["entry_scanning"] = "paused_by_account_owner"
+                cycle_summary["position_management"] = "still_active"
                 return cycle_summary
 
             # 3. Rotate pair scan order so all pairs get fair evaluation
@@ -350,11 +368,34 @@ class AutonomousTrader:
                             cycle_summary["executions"].append(exec_info)
                             if rec.status == TradeStatus.OPEN:
                                 self.status.trades_executed += 1
+                                record_activity(self.journal, {
+                                    "category": "EXECUTION",
+                                    "title": f"{rec.direction.value.upper()} XAUUSD position OPENED",
+                                    "message": (
+                                        f"Confirmed broker position opened at {rec.entry_price}; "
+                                        f"volume={rec.position_size_lots}; SL={rec.stop_loss}; "
+                                        f"TP={rec.take_profit}; trade_id={rec.trade_id}."
+                                    ),
+                                    "trade_id": rec.trade_id,
+                                    "direction": rec.direction.value,
+                                    "entry": rec.entry_price,
+                                    "stop_loss": rec.stop_loss,
+                                    "take_profit": rec.take_profit,
+                                    "volume": rec.position_size_lots,
+                                    "status": "open",
+                                })
                                 active_setup_types.add(st.value)
                                 open_positions = await self.broker.get_positions()
                                 account = await self.broker.get_account()
                             elif rec.status in (TradeStatus.REJECTED_RISK, TradeStatus.FAILED):
                                 self.status.trades_rejected += 1
+                                record_activity(self.journal, {
+                                    "category": "EXECUTION_BLOCKED",
+                                    "title": "Trade proposal was not opened",
+                                    "message": str(rec.rejection_reason or rec.status.value),
+                                    "trade_id": rec.trade_id,
+                                    "status": rec.status.value,
+                                })
 
             self.status.cycles_completed += 1
             self.status.consecutive_errors = 0
