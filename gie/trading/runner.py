@@ -250,8 +250,28 @@ class AutonomousTrader:
                 peak_equity=peak_eq,
             )
             if not can_trade:
+                # A realised daily-loss or equity-drawdown threshold blocks
+                # new entries, but the runner remains alive to monitor and
+                # protect any existing session-owned position.
+                prior_reason = self.journal.get_state("ai_risk_pause_reason", None)
+                self.journal.set_state("ai_pause_entries", True)
+                self.journal.set_state("ai_risk_pause_reason", halt_reason)
                 self.status.last_error = halt_reason
-                cycle_summary["halted"] = halt_reason
+                cycle_summary["entry_scanning"] = "paused_by_risk_limit"
+                cycle_summary["risk_pause_reason"] = halt_reason
+                cycle_summary["position_management"] = "still_active"
+                if prior_reason != halt_reason:
+                    record_activity(self.journal, {
+                        "category": "RISK_CONTROL",
+                        "title": "New entries paused by daily-loss/drawdown protection",
+                        "message": (
+                            f"{halt_reason} Existing XAUUSD positions continue to be monitored; "
+                            "broker-side SL/TP, deterministic trailing logic and eligible AI exit reviews remain active."
+                        ),
+                        "status": "paused",
+                    })
+                self.status.cycles_completed += 1
+                self.status.last_cycle_at = now.isoformat()
                 return cycle_summary
 
             # A user pause blocks new entries but deliberately keeps this
