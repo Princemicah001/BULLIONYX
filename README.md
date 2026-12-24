@@ -6,27 +6,35 @@ The research/RAG subsystem is the Stage 1 foundation of BULLIONYX. This reposito
 
 ## XAUUSD autonomous demo engine
 
-The five-hour MT5 demo procedure, single-account Groq configuration, preflight,
-broker smoke test, local trader chat, risk controls and final reports are
-documented in [XAUUSD_5H_TRIAL.md](XAUUSD_5H_TRIAL.md).
+The persistent MT5 demo engine, single-account Groq configuration, dashboard
+controls, risk gates, position ownership and operating procedures are
+documented in [AUTONOMOUS_TRADING.md](AUTONOMOUS_TRADING.md).
 
-### One-command launch (Linux + Wine)
+### One-command platform launch (Linux + Wine)
 
 After setting the MT5 paths in `.env` where automatic discovery is not enough,
-make the launcher executable once and start the entire local stack:
+make the launcher executable once and start the local platform:
 
 ```bash
 chmod +x launch.sh
-./launch.sh start --hours 5
+./launch.sh
 ```
 
-The launcher starts/checks PostgreSQL, calls the project's
-`scripts/mt5_bridge.py` manager to launch/reuse the MetaTrader 5 terminal and
-local RPyC bridge, starts the research API and trading dashboard, runs the
-non-trading preflight, then starts the autonomous XAUUSD demo trader. The MT5
-manager uses the project's documented Wine prefix (`~/.mt5`) by default and
-installs its pinned bridge server dependency only when it is missing. MCP starts
-only when explicitly enabled and OAuth credentials are configured.
+The launcher starts/checks PostgreSQL, starts or reuses the MetaTrader 5 terminal
+and local RPyC bridge through `scripts/mt5_bridge.py`, then starts the research
+API and dashboard. It does **not** start trading automatically. Open the
+dashboard and explicitly select **Start AutoTrading** after reviewing the
+account and risk state. The dashboard performs the live MT5, market-data and
+Groq preflight before enabling autonomous order execution.
+
+Autonomous trading runs continuously in the dashboard service until you stop it.
+Closing the browser does not stop it. Stopping/restarting the dashboard service
+does stop the in-process runner; existing positions are not force-closed and
+remain at MT5 with their broker-side SL/TP. Start it again from the dashboard
+after service recovery. The MT5 manager uses the project's documented Wine
+prefix (`~/.mt5`) by default and installs its pinned bridge dependency only
+when it is missing. MCP starts only when explicitly enabled and OAuth
+credentials are configured.
 
 Set `MT5_TERMINAL_EXE`, `MT5_SERVER_EXE`, or `WINEPREFIX` in `.env` only
 when using a non-default installation. The legacy `MT5_TERMINAL_PATH` value
@@ -48,10 +56,11 @@ Useful controls:
 ./launch.sh stop
 ```
 
-The orderly stop asks the trader to finish its session cleanup before stopping
-the local services. The MT5 desktop terminal is left open so remaining account
-positions can be inspected. Keep the dashboard bound to localhost; do not
-expose its unauthenticated REST/websocket interface through a public tunnel.
+The orderly stop asks the dashboard-owned autonomous engine to stop after its
+current cycle, then stops local services. It does not send forced market closes;
+open positions remain at the broker with their existing SL/TP. The MT5 desktop
+terminal is left open for inspection. Keep the dashboard bound to localhost;
+do not expose its unauthenticated REST/websocket interface through a public tunnel.
 
 For a non-trading preflight only, without starting the session:
 
