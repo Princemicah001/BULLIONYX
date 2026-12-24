@@ -1,6 +1,7 @@
 """Groq-backed XAUUSD analyst. The model proposes only; deterministic code controls execution."""
 from __future__ import annotations
 import asyncio, hashlib, json, logging, sqlite3, threading, time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -58,8 +59,13 @@ class GroqOrgBudget:
         self.max_tpd = max(1000, int(getattr(settings, "ai_org_max_tpd", 180000)))
         self._initialise()
 
+    @contextmanager
     def _connect(self):
-        return sqlite3.connect(str(self.database_path), timeout=8.0, isolation_level=None)
+        conn = sqlite3.connect(str(self.database_path), timeout=8.0, isolation_level=None)
+        try:
+            yield conn
+        finally:
+            conn.close()
 
     def _initialise(self):
         with self._connect() as conn:
@@ -372,6 +378,7 @@ class GroqKeyPool:
                                 60.0, 2.0 ** min(health["consecutive_failures"], 5)
                             )
                             health["last_error"] = f"HTTP {status}: {detail}"
+                        retry_delays.append(min(60.0, 2.0 ** min(health["consecutive_failures"], 5)))
                         continue
 
                     if any(word in type(exc).__name__.lower() for word in ("timeout", "connection", "network")):
@@ -382,6 +389,7 @@ class GroqKeyPool:
                                 30.0, 2.0 ** min(health["consecutive_failures"], 4)
                             )
                             health["last_error"] = detail
+                        retry_delays.append(min(30.0, 2.0 ** min(health["consecutive_failures"], 4)))
                         continue
 
                     budget.release(reservation)
