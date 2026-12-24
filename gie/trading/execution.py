@@ -71,7 +71,7 @@ class ExecutionEngine:
             return "BULLIONYX_ENABLE_DEMO_TRADING is disabled."
         expected_server = str(self.settings.mt5_server or "").strip()
         if not expected_server:
-            return "MT5_SERVER must identify the intended Exness demo server."
+            return "MT5_SERVER must identify the intended MT5 demo server."
         if not isinstance(self.broker, MT5Broker) or not bool(getattr(self.broker, "demo_only", False)):
             return "Active broker is not an MT5 demo-only broker."
         try:
@@ -214,10 +214,27 @@ class ExecutionEngine:
 
         if self.settings.broker_type != "mock":
             approver = str(proposal.approved_by or "").strip().lower()
-            if not approver or approver == "system_auto" or approver.startswith("autonomous_"):
+            if approver.startswith("autonomous_"):
+                autonomy_record = self.journal.get_state(
+                    f"autonomous_execution_authorized:{proposal.proposal_id}", False
+                )
+                autonomy_enabled = os.getenv(
+                    "BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "false"
+                ).strip().lower() in {"1", "true", "yes", "on"}
+                if (
+                    self.settings.broker_type != "mt5_demo"
+                    or not autonomy_enabled
+                    or not autonomy_record
+                ):
+                    return await self._reject_execution(
+                        proposal,
+                        "Autonomous execution requires an explicitly enabled MT5 demo runner authorization.",
+                        status=TradeStatus.REJECTED_HUMAN,
+                    )
+            elif not approver or approver == "system_auto":
                 return await self._reject_execution(
                     proposal,
-                    "Explicit human approval is required; autonomous/system approval is not accepted.",
+                    "Explicit human approval is required outside the authorized autonomous demo runner.",
                     status=TradeStatus.REJECTED_HUMAN,
                 )
             safety_reason = await self._demo_write_block_reason()
