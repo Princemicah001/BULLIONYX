@@ -28,12 +28,12 @@ BROKER_TYPE=mt5_demo
 MT5_SERVER=MetaQuotes-Demo
 MT5_SYMBOL=XAUUSD
 ALLOW_LIVE_TRADING=false
-REQUIRE_HUMAN_APPROVAL=true
+REQUIRE_HUMAN_APPROVAL=false
 BULLIONYX_ENABLE_DEMO_TRADING=true
 BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true
 ```
 
-**Keep `REQUIRE_HUMAN_APPROVAL=true`. Do not change it to `false` to enable unattended mode.** The isolated MT5 demo runner has a separate explicit opt-in (`BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true`) and records its own session authorization. The global human-approval safeguard remains enabled for all other execution paths.
+**Set `REQUIRE_HUMAN_APPROVAL=false` for this deployment.** This setting disables per-order human approval. Autonomous execution is still restricted to the isolated MT5 demo runner and requires both `BULLIONYX_ENABLE_DEMO_TRADING=true` and `BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true`. Each autonomous proposal must carry the runner's per-proposal journal authorization. The broker must be MT5 demo-only, the actual server must exactly match `MT5_SERVER`, terminal Algo Trading must be enabled, and `ALLOW_LIVE_TRADING=false` is mandatory. Deterministic risk, spread, slippage, stop-loss, drawdown and emergency-stop gates remain active.
 
 Do not configure `GROQ_API_KEY_1..4`, `GROQ_API_KEYS`, or several different `LLM_API_KEY_n` values in this deployment. The application rejects multiple-account pooling. Groq's published acceptable-use policy prohibits orchestrating multiple accounts or organisations to exceed published limits. Use one account's permitted quota, keep requests inside the shared local budget, and upgrade/request higher limits through the provider if the workload needs more capacity.
 
