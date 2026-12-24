@@ -18,7 +18,7 @@ If the LLM fails, the market data is incomplete, its proposal fails plan validat
 
 ## Groq configuration
 
-Use the four keys from your four separate Groq accounts. For the pool to provide four independent organisation budgets, each key must belong to a genuinely separate Groq organisation/account. Different projects under one organisation are not four independent organisation ceilings: project request limits remain bounded by the organisation, and some token limits are organisation-wide. See the official [Groq rate-limit documentation](https://console.groq.com/docs/rate-limits) and [project documentation](https://console.groq.com/docs/projects).
+Use exactly one Groq API key for this BULLIONYX deployment. Groq's Acceptable Use Policy prohibits registering multiple accounts or orchestrating usage across organisations to get around published rate limits. Project RPM/RPD limits can be configured within one organisation, but organisation-wide token ceilings still apply. See the official [Groq rate-limit documentation](https://console.groq.com/docs/rate-limits), [project documentation](https://console.groq.com/docs/projects) and [Acceptable Use Policy](https://console.groq.com/docs/legal/ai-policy).
 
 Never put keys in GitHub, a chat message, screenshots or this repository.
 
@@ -30,10 +30,7 @@ In the project directory, edit the local .env file:
 Set or confirm these values:
 
     LLM_PROVIDER=groq
-    GROQ_API_KEY_1=YOUR_FIRST_ACCOUNT_KEY
-    GROQ_API_KEY_2=YOUR_SECOND_ACCOUNT_KEY
-    GROQ_API_KEY_3=YOUR_THIRD_ACCOUNT_KEY
-    GROQ_API_KEY_4=YOUR_FOURTH_ACCOUNT_KEY
+    GROQ_API_KEY=YOUR_SELECTED_ACCOUNT_KEY
     LLM_BASE_URL=https://api.groq.com/openai/v1
     LLM_MODEL=openai/gpt-oss-20b
 
@@ -54,9 +51,9 @@ Set or confirm these values:
     AI_MAX_CONCURRENT_GROQ_REQUESTS=4
     AI_LLM_TIMEOUT_SECONDS=45
 
-The scheduled AI review runs every five minutes, with earlier reviews triggered by a new M5 close, material price displacement relative to ATR, spread expansion, a volatility-regime change or newly discovered gold-market headlines. A 15-second minimum review gap limits duplicate calls. GDELT article discovery is polled every five minutes; Groq browser research is refreshed at most every 30 minutes and sooner when new headlines arrive. Open XAUUSD positions receive separate structured hold/close reviews about once per minute. Each request is routed through the four-account pool and its per-account token budget.
+The scheduled AI review runs every five minutes, with earlier reviews triggered by a new M5 close, material price displacement relative to ATR, spread expansion, a volatility-regime change or newly discovered gold-market headlines. A 15-second minimum review gap limits duplicate calls. GDELT article discovery is polled every five minutes; Groq browser research is refreshed at most every 30 minutes and sooner when new headlines arrive. Open XAUUSD positions receive separate structured hold/close reviews about once per minute. A local quota ledger and bounded request concurrency protect the selected account's limits.
 
-The live web-news briefing and structured trade decision are separate API requests. Groq browser search and strict JSON-schema output are not combined in one request. The autonomous launcher performs a real preflight for both capabilities and refuses to start if browser search is unavailable. GDELT article metadata is retained as secondary discovery context, not treated as verified article content.
+The live web-news briefing and structured trade decision are separate API requests. Groq browser search and strict JSON-schema output are not combined in one request. The autonomous launcher verifies the selected API key/model and performs live browser-search and strict-schema preflight before allowing execution. GDELT article metadata is retained as secondary discovery context, not treated as verified article content.
 
 ## MT5 demo prerequisites
 
@@ -103,7 +100,7 @@ Then open:
 
     http://127.0.0.1:8001/ai
 
-Keep the console on your computer. The dashboard/chat endpoints currently do not provide user authentication; do not expose this service through a public tunnel, reverse proxy or public DNS. The AI page offers optional browser desktop alerts. Click Enable alerts and leave the local page open to receive notifications while it is in the background. The Groq status label shows the number of healthy configured accounts.
+Keep the console on your computer. The dashboard/chat endpoints currently do not provide user authentication; do not expose this service through a public tunnel, reverse proxy or public DNS. The AI page offers optional browser desktop alerts. Click Enable alerts and leave the local page open to receive notifications while it is in the background. The Groq status label shows the selected account's readiness and local quota usage.
 
 You can ask the trader questions such as:
 - What have you done so far?
