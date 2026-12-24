@@ -276,6 +276,14 @@ async def main(hours: float, poll_seconds: float) -> int:
     if not isinstance(broker, MT5Broker) or not broker.demo_only:
         raise RuntimeError("A demo-only MT5 broker is required.")
     journal = TradeJournal()
+    existing_session = journal.get_state("ai_session_status", {})
+    if isinstance(existing_session, dict) and existing_session.get("active"):
+        raise RuntimeError(
+            "An autonomous XAUUSD session is already marked active in the shared journal. "
+            "Reconcile/stop that session before launching another."
+        )
+    if journal.get_state("emergency_shutdown", False):
+        raise RuntimeError("Emergency shutdown is active in the shared journal.")
     analyst = AITradingAnalyst(settings, journal=journal)
     runner = AutonomousTrader(
         broker=broker,
