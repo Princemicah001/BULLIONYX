@@ -4,20 +4,55 @@
 
 Stage 1 is a standalone Python project. It can be run on Windows or Linux and is designed to become the research layer of the wider Gold Intelligence Engine. It does not place trades and has no broker credentials or order-execution code.
 
-## XAUUSD autonomous demo trial
+## XAUUSD autonomous demo engine
 
-The five-hour MT5 demo procedure, single-account Groq configuration, non-trading
-preflight, one-shot broker execution smoke test, local trader chat and stop
-controls are documented in [XAUUSD_5H_TRIAL.md](XAUUSD_5H_TRIAL.md).
+The five-hour MT5 demo procedure, single-account Groq configuration, preflight,
+broker smoke test, local trader chat, risk controls and final reports are
+documented in [XAUUSD_5H_TRIAL.md](XAUUSD_5H_TRIAL.md).
 
-Run the non-trading preflight before any unattended session:
+### One-command launch (Linux + Wine)
+
+After setting the MT5 paths in `.env` where automatic discovery is not enough,
+make the launcher executable once and start the entire local stack:
+
+```bash
+chmod +x launch.sh
+./launch.sh start --hours 5
+```
+
+The launcher starts/checks PostgreSQL, opens the MT5 terminal and local RPyC
+bridge when their paths are configured, starts the research API and trading
+dashboard, runs the non-trading preflight, then starts the autonomous XAUUSD
+demo trader. MCP starts only when explicitly enabled and OAuth credentials are
+configured.
+
+Open:
+
+- Trading terminal: `http://127.0.0.1:8001/`
+- AI Trader chat and live engine feed: `http://127.0.0.1:8001/ai`
+- Research API docs: `http://127.0.0.1:8000/docs`
+
+Useful controls:
+
+```bash
+./launch.sh status
+./launch.sh logs trader
+./launch.sh logs dashboard
+./launch.sh stop
+```
+
+The orderly stop asks the trader to finish its session cleanup before stopping
+the local services. The MT5 desktop terminal is left open so remaining account
+positions can be inspected. Keep the dashboard bound to localhost; do not
+expose its unauthenticated REST/websocket interface through a public tunnel.
+
+For a non-trading preflight only, without starting the session:
 
 ```bash
 python scripts/run_xauusd_5h_demo.py --preflight-only
 ```
 
-Only after the preflight passes and the MT5 demo order path has been separately
-verified should the five-hour run be started:
+The direct five-hour Python command remains available for manual operation:
 
 ```bash
 python scripts/run_xauusd_5h_demo.py --hours 5 --poll-seconds 10
