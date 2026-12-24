@@ -686,6 +686,38 @@ def summarize_candles(rows: list[Any], timeframe: str, now: datetime | None = No
         elif ema20 < ema50 and closes[-1] < ema20:
             trend = "bearish"
 
+    # ADX(14) directional movement. This is a transparent rolling proxy
+    # based on MT5 OHLC, not an opaque model estimate.
+    adx_value = plus_di = minus_di = None
+    if len(closed) >= 28:
+        tr_values = []
+        plus_dm_values = []
+        minus_dm_values = []
+        for index in range(1, len(closed)):
+            up_move = highs[index] - highs[index - 1]
+            down_move = lows[index - 1] - lows[index]
+            plus_dm_values.append(up_move if up_move > down_move and up_move > 0 else 0.0)
+            minus_dm_values.append(down_move if down_move > up_move and down_move > 0 else 0.0)
+            tr_values.append(max(
+                highs[index] - lows[index],
+                abs(highs[index] - closes[index - 1]),
+                abs(lows[index] - closes[index - 1]),
+            ))
+        dx_values = []
+        for end_index in range(14, len(tr_values) + 1):
+            tr_mean = sum(tr_values[end_index - 14:end_index]) / 14
+            plus_mean = sum(plus_dm_values[end_index - 14:end_index]) / 14
+            minus_mean = sum(minus_dm_values[end_index - 14:end_index]) / 14
+            if tr_mean <= 0:
+                dx_values.append(0.0)
+                continue
+            plus, minus = 100.0 * plus_mean / tr_mean, 100.0 * minus_mean / tr_mean
+            plus_di, minus_di = plus, minus
+            denominator = plus + minus
+            dx_values.append(100.0 * abs(plus - minus) / denominator if denominator else 0.0)
+        if dx_values:
+            adx_value = sum(dx_values[-14:]) / min(14, len(dx_values))
+
     # MACD(12,26,9), using close-only EMA series.
     macd_line = []
     if len(closes) >= 35:
@@ -792,6 +824,9 @@ def summarize_candles(rows: list[Any], timeframe: str, now: datetime | None = No
         "ema20": rounded(ema20),
         "ema50": rounded(ema50),
         "rsi14": rounded(_rsi(closes), 2) if len(closes) > 14 else None,
+        "adx14": rounded(adx_value, 2),
+        "plus_di14": rounded(plus_di, 2),
+        "minus_di14": rounded(minus_di, 2),
         "macd_12_26_9": {
             "line": rounded(macd_value, 4),
             "signal": rounded(macd_signal, 4),
