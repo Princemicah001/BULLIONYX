@@ -1357,10 +1357,11 @@ document.addEventListener('DOMContentLoaded', () => {
     bootConversation(activeConv());
     closeSidebarOnMobile();
   });
-  document.getElementById('newChatBtn').addEventListener('click', async () => {
+  document.getElementById('newChatBtn').addEventListener('click', () => {
     closeSidebarOnMobile();
-    await startNewConversation();
-    document.getElementById('composer').focus();
+    const conv = activeConv();
+    if (conv && conv.messages.length) document.getElementById('clearBtn').click();
+    else document.getElementById('composer').focus();
   });
 
   const modal = document.getElementById('confirmModal');
