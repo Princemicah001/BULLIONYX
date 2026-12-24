@@ -558,31 +558,68 @@ class AutonomousTrader:
             return cycle_summary
 
     async def _refresh_gdelt_loop(self) -> None:
-        """Keep market-news discovery fresh without blocking quote/position polling."""
-        interval = max(60, int(getattr(self.settings, "ai_news_poll_seconds", 300)))
+        """Refresh news and slow macro feeds independently of the MT5 polling loop."""
+        gdelt_interval = max(60, int(getattr(self.settings, "ai_news_poll_seconds", 300)))
+        next_fred = asyncio.get_running_loop().time() + 7200.0
+        next_cftc = asyncio.get_running_loop().time() + 14400.0
+        next_twelve = asyncio.get_running_loop().time() + 1800.0
+
         while not self._stop_event.is_set():
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+                await asyncio.wait_for(self._stop_event.wait(), timeout=gdelt_interval)
                 return
             except asyncio.TimeoutError:
                 pass
-            try:
-                from ..market_intelligence import sync_gdelt_news
-                result = await sync_gdelt_news()
-                record_activity(self.journal, {
-                    "category": "MARKET_DATA",
-                    "title": "GDELT market-news discovery refreshed",
-                    "message": f"Provider result: {result.get('status', 'completed')}; stored records={result.get('records', result.get('count', 'unknown'))}.",
-                    "status": result.get("status", "completed"),
-                })
-            except Exception as exc:
-                log.warning("GDELT background refresh failed: %s", exc, exc_info=True)
-                record_activity(self.journal, {
-                    "category": "DATA_WARNING",
-                    "title": "Background market-news refresh failed",
-                    "message": f"{type(exc).__name__}: {exc}",
-                    "status": "warning",
-                })
+
+            loop_time = asyncio.get_running_loop().time()
+            tasks = [("gdelt", None)]
+            if loop_time >= next_fred:
+                tasks.append(("fred", None))
+                next_fred = loop_time + 7200.0
+            if loop_time >= next_cftc:
+                tasks.append(("cftc", None))
+                next_cftc = loop_time + 14400.0
+            if loop_time >= next_twelve:
+                tasks.append(("twelve_data", None))
+                next_twelve = loop_time + 1800.0
+
+            for provider, _ in tasks:
+                try:
+                    if provider == "gdelt":
+                        from ..market_intelligence import sync_gdelt_news
+                        result = await sync_gdelt_news()
+                    elif provider == "fred":
+                        from ..market_intelligence import sync_fred
+                        from datetime import timedelta
+                        result = await sync_fred(
+                            (datetime.now(timezone.utc) - timedelta(days=365)).date().isoformat()
+                        )
+                    elif provider == "cftc":
+                        from ..market_intelligence import sync_cftc_gold
+                        result = await sync_cftc_gold()
+                    else:
+                        from ..market_intelligence import sync_twelve_data
+                        result = await sync_twelve_data(outputsize=250)
+
+                    record_activity(self.journal, {
+                        "category": "MARKET_DATA",
+                        "title": f"{provider.upper()} intelligence feed refreshed",
+                        "message": (
+                            f"Provider result: {result.get('status', 'completed')}; "
+                            f"records={result.get('records', result.get('count', 'unknown'))}."
+                        ),
+                        "provider": provider,
+                        "status": result.get("status", "completed"),
+                    })
+                except Exception as exc:
+                    log.warning("%s background intelligence refresh failed: %s", provider, exc, exc_info=True)
+                    record_activity(self.journal, {
+                        "category": "DATA_WARNING",
+                        "title": f"{provider.upper()} background refresh failed",
+                        "message": f"{type(exc).__name__}: {exc}",
+                        "provider": provider,
+                        "status": "warning",
+                    })
 
     async def run_forever(self, max_cycles: int | None = None) -> list[dict[str, Any]]:
         """Run autonomous cycles until stopped, safety-halted or max_cycles reached."""
