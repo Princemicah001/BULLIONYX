@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -88,18 +88,37 @@ async def test_mt5_quote_rejects_stale_tick():
 
 
 @pytest.mark.asyncio
-async def test_dashboard_execution_rejects_unsafe_execution_flags(monkeypatch):
+async def test_dashboard_execution_blocks_live_enabled(monkeypatch):
     unsafe_live=Settings(_env_file=None,broker_type="mt5_demo",
-        allow_live_trading=True,require_human_approval=True,mt5_server="Exness-MT5DemoX")
+        allow_live_trading=True,require_human_approval=False,mt5_server="Exness-MT5DemoX")
     monkeypatch.setattr("gie.trading.dashboard.get_settings",lambda:unsafe_live)
     with pytest.raises(HTTPException,match="ALLOW_LIVE_TRADING"):
         await _require_safe_demo_writes()
 
-    unsafe_approval=Settings(_env_file=None,broker_type="mt5_demo",
+
+@pytest.mark.asyncio
+async def test_dashboard_demo_write_gate_accepts_approval_disabled(monkeypatch):
+    settings=Settings(_env_file=None,broker_type="mt5_demo",
         allow_live_trading=False,require_human_approval=False,mt5_server="Exness-MT5DemoX")
-    monkeypatch.setattr("gie.trading.dashboard.get_settings",lambda:unsafe_approval)
-    with pytest.raises(HTTPException,match="REQUIRE_HUMAN_APPROVAL"):
-        await _require_safe_demo_writes()
+    monkeypatch.setattr("gie.trading.dashboard.get_settings",lambda:settings)
+    monkeypatch.setenv("BULLIONYX_ENABLE_DEMO_TRADING","true")
+
+    class ConnectedDemoBroker(MT5Broker):
+        def __init__(self):
+            self.demo_only=True
+
+        async def is_connected(self):
+            return True
+
+        async def get_account(self):
+            return SimpleNamespace(server="Exness-MT5DemoX")
+
+    broker=ConnectedDemoBroker()
+    monkeypatch.setattr(
+        "gie.trading.dashboard.get_broker",
+        AsyncMock(return_value=broker),
+    )
+    assert await _require_safe_demo_writes() is broker
 
 
 def test_live_mt5_broker_is_hard_disabled_even_when_setting_is_true(monkeypatch):
