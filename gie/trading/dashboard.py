@@ -79,6 +79,7 @@ _execution: ExecutionEngine | None = None
 _runner: AutonomousTrader | None = None
 _broker_last_error: str | None = None
 _state_lock = asyncio.Lock()
+_ai_chat_lock = asyncio.Lock()
 
 
 async def get_broker() -> Broker:
@@ -265,6 +266,7 @@ class BacktestRequest(BaseModel):
 
 class AIChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
+    context_items: list[str] = Field(default_factory=list, max_length=3)
 
 
 class AIControlRequest(BaseModel):
@@ -1136,64 +1138,88 @@ async def ai_chat_history():
     return {"messages": history[-60:] if isinstance(history, list) else []}
 
 
+@dashboard_app.delete("/api/v1/ai/chat/history")
+async def clear_ai_chat_history():
+    async with _ai_chat_lock:
+        get_journal().set_state("ai_chat_history", [])
+    return {"cleared": True, "messages": []}
+
+
 @dashboard_app.post("/api/v1/ai/chat")
 async def ai_chat(req: AIChatRequest):
     message = req.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="Message cannot be blank.")
-    journal = get_journal()
-    history = journal.get_state("ai_chat_history", [])
-    if not isinstance(history, list):
-        history = []
+    allowed_context = {"market", "positions", "journal"}
+    requested_context = list(dict.fromkeys(
+        str(item).strip().lower() for item in req.context_items if str(item).strip()
+    ))
+    unsupported = sorted(set(requested_context) - allowed_context)
+    if unsupported:
+        raise HTTPException(status_code=400, detail=f"Unsupported context items: {', '.join(unsupported)}")
 
-    # Prefixes explicitly identify account-owner guidance. Advice is stored
-    # for future model reviews, but it cannot alter risk limits or place orders.
-    guidance_prefixes = ("advice:", "guidance:", "for future trades:")
-    is_guidance = message.lower().startswith(guidance_prefixes)
-    if is_guidance:
-        guidance_text = message.split(":", 1)[-1].strip()
-        if guidance_text:
-            guidance = journal.get_state("ai_user_guidance", [])
-            if not isinstance(guidance, list):
-                guidance = []
-            guidance.append({
-                "at": datetime.now(timezone.utc).isoformat(),
-                "advice": guidance_text[:2000],
-            })
-            journal.set_state("ai_user_guidance", guidance[-30:])
-            record_activity(journal, {
-                "category": "OWNER_GUIDANCE",
-                "title": "Account-owner strategy guidance received",
-                "message": guidance_text[:1200],
-                "status": "saved_for_future_reviews",
-            })
+    async with _ai_chat_lock:
+        journal = get_journal()
+        history = journal.get_state("ai_chat_history", [])
+        if not isinstance(history, list):
+            history = []
+        guidance_prefixes = ("advice:", "guidance:", "for future trades:")
+        is_guidance = message.lower().startswith(guidance_prefixes)
+        if is_guidance:
+            guidance_text = message.split(":", 1)[-1].strip()
+            if guidance_text:
+                guidance = journal.get_state("ai_user_guidance", [])
+                if not isinstance(guidance, list):
+                    guidance = []
+                guidance.append({"at": datetime.now(timezone.utc).isoformat(), "advice": guidance_text[:2000]})
+                journal.set_state("ai_user_guidance", guidance[-30:])
+                record_activity(journal, {
+                    "category": "OWNER_GUIDANCE",
+                    "title": "Account-owner strategy guidance received",
+                    "message": guidance_text[:1200],
+                    "status": "saved_for_future_reviews",
+                })
 
-    context = await _ai_operational_context()
-    analyst = AITradingAnalyst(get_settings(), journal=journal)
-    try:
-        answer = await analyst.chat(message, history, context)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"AI chat unavailable: {type(exc).__name__}: {exc}") from exc
+        context = await _ai_operational_context()
+        live = context.get("live") or {}
+        selected: dict[str, Any] = {}
+        if "market" in requested_context:
+            selected["market_snapshot"] = {
+                "instrument": "XAUUSD",
+                "quote": live.get("quote") or {},
+                "latest_analysis": context.get("latest_analysis") or {},
+            }
+        if "positions" in requested_context:
+            selected["open_positions"] = (live.get("positions") or [])[:20]
+        if "journal" in requested_context:
+            selected["recent_trades"] = (context.get("recent_trades") or [])[:10]
+            selected["recent_activity"] = (context.get("activity_log") or [])[-12:]
+        if selected:
+            context["selected_context"] = selected
 
-    # Re-read after record_activity() so an ADVICE event logged above is
-    # retained in the same persistent conversation history.
-    history = journal.get_state("ai_chat_history", [])
-    if not isinstance(history, list):
-        history = []
-    now = datetime.now(timezone.utc).isoformat()
-    history.extend([
-        {"role": "user", "content": message, "at": now},
-        {"role": "assistant", "content": answer, "at": now},
-    ])
-    journal.set_state("ai_chat_history", history[-60:])
-    record_activity(journal, {
-        "category": "ACCOUNT_OWNER_CHAT",
-        "title": "Trader responded to account owner",
-        "message": answer[:1000],
-        "status": "answered",
-        "guidance": is_guidance,
-    })
-    return {"answer": answer, "at": now, "guidance_saved": is_guidance}
+        analyst = AITradingAnalyst(get_settings(), journal=journal)
+        try:
+            answer = await analyst.chat(message, history, context)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"AI chat unavailable: {type(exc).__name__}: {exc}") from exc
+
+        history = journal.get_state("ai_chat_history", [])
+        if not isinstance(history, list):
+            history = []
+        now = datetime.now(timezone.utc).isoformat()
+        history.extend([
+            {"role": "user", "content": message, "at": now},
+            {"role": "assistant", "content": answer, "at": now},
+        ])
+        journal.set_state("ai_chat_history", history[-60:])
+        record_activity(journal, {
+            "category": "ACCOUNT_OWNER_CHAT",
+            "title": "Trader responded to account owner",
+            "message": answer[:1000],
+            "status": "answered",
+            "guidance": is_guidance,
+        })
+        return {"answer": answer, "at": now, "guidance_saved": is_guidance, "context_items": requested_context}
 
 
 @dashboard_app.post("/api/v1/ai/control")

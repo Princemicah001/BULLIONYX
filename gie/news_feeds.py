@@ -43,7 +43,7 @@ OFFICIAL_FEEDS: dict[str, dict[str, str]] = {
         "publisher": "U.S. Bureau of Economic Analysis",
     },
 }
-MAX_AGE = timedelta(days=10)
+MAX_AGE = timedelta(days=45)  # monthly macro releases remain useful as reference data
 MAX_FUTURE_SKEW = timedelta(minutes=10)
 MAX_ENTRIES_PER_FEED = 40
 _RETRYABLE = {408, 425, 429, 500, 502, 503, 504}
@@ -112,15 +112,16 @@ def parse_official_feed(
                 "summary": summary[:1200],
                 "source_tier": "official_primary",
                 "feed_id": source_id,
-                "date_validation": "published_at_within_10m_future_skew_and_10d_age",
+                "date_validation": "published_at_within_10m_future_skew_and_45d_macro_reference_window",
             },
         })
     return records
 
 
-async def _get_feed(client: httpx.AsyncClient, url: str) -> bytes:
+async def _get_feed(client: httpx.AsyncClient, url: str, attempts: int = 3) -> bytes:
     last_error: Exception | None = None
-    for attempt in range(3):
+    attempts = max(1, min(int(attempts), 3))
+    for attempt in range(attempts):
         try:
             response = await client.get(url)
             if response.status_code in _RETRYABLE:
@@ -129,7 +130,7 @@ async def _get_feed(client: httpx.AsyncClient, url: str) -> bytes:
                     delay = min(30.0, max(1.0, float(retry_after))) if retry_after else min(20.0, 2 ** attempt + random.random())
                 except ValueError:
                     delay = min(20.0, 2 ** attempt + random.random())
-                if attempt < 2:
+                if attempt < attempts - 1:
                     await asyncio.sleep(delay)
                     continue
             response.raise_for_status()
@@ -141,7 +142,7 @@ async def _get_feed(client: httpx.AsyncClient, url: str) -> bytes:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status not in _RETRYABLE and not isinstance(exc, httpx.TransportError):
                 break
-            if attempt < 2:
+            if attempt < attempts - 1:
                 await asyncio.sleep(min(20.0, 2 ** attempt + random.random()))
     raise RuntimeError(f"Feed fetch failed after bounded retries: {type(last_error).__name__}: {last_error}") from last_error
 
@@ -151,7 +152,7 @@ async def sync_official_news() -> dict[str, Any]:
     from .market_intelligence import _upsert_news
 
     settings = get_settings()
-    timeout = httpx.Timeout(connect=8.0, read=12.0, write=8.0, pool=5.0)
+    timeout = httpx.Timeout(connect=6.0, read=8.0, write=6.0, pool=4.0)
     headers = {
         "User-Agent": settings.user_agent or "BULLIONYX/1.0 (+official macro RSS reader)",
         "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5",
@@ -161,7 +162,7 @@ async def sync_official_news() -> dict[str, Any]:
     async def fetch_one(source_id: str, source: dict[str, str], client: httpx.AsyncClient):
         async with semaphore:
             try:
-                payload = await _get_feed(client, source["url"])
+                payload = await _get_feed(client, source["url"], attempts=2 if source_id == "bea_releases" else 3)
                 records = parse_official_feed(payload, source_id, source)
                 return source_id, records, None
             except Exception as exc:
@@ -184,8 +185,13 @@ async def sync_official_news() -> dict[str, Any]:
             "error": error,
         }
     stored = await asyncio.to_thread(_upsert_news, all_records) if all_records else 0
-    ok_count = sum(1 for item in sources.values() if item["status"] in {"ok", "empty"})
-    status = "ok" if ok_count == len(sources) else ("degraded" if ok_count else "unavailable")
+    successful_sources = sum(1 for item in sources.values() if item["status"] != "error")
+    if successful_sources == len(sources):
+        status = "ok" if all_records else "empty"
+    elif successful_sources or all_records:
+        status = "degraded"
+    else:
+        status = "unavailable"
     return {
         "status": status,
         "provider": "official_primary_rss",
@@ -194,5 +200,5 @@ async def sync_official_news() -> dict[str, Any]:
         "articles_received": len(all_records),
         "articles_stored": stored,
         "retrieved_at": datetime.now(timezone.utc).isoformat(),
-        "source_note": "Official Fed, BLS and BEA RSS metadata; verify linked release before using factual claims.",
+        "source_note": "Official Fed, BLS and BEA RSS metadata retained for up to 45 days as macro reference; live-news freshness is evaluated separately. Verify linked release before using factual claims.",
     }

@@ -2029,6 +2029,7 @@ Return only the strict JSON schema."""
             "at": context.get("at"),
             "instrument": context.get("instrument"),
             "live_account_and_positions": context.get("live", {}),
+            "selected_context": context.get("selected_context", {}),
             "session": context.get("session", {}),
             "statistics": context.get("statistics", {}),
             "recent_trades": (context.get("recent_trades", []) or [])[:10],

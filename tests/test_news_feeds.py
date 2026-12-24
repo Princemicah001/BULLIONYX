@@ -29,3 +29,16 @@ def test_official_feed_parser_rejects_future_stale_and_off_domain_entries():
     </channel></rss>"""
     records = parse_official_feed(xml, "fed_monetary", OFFICIAL_FEEDS["fed_monetary"], now=now)
     assert records == []
+
+
+
+def test_official_macro_feed_keeps_latest_monthly_release_inside_45_day_window():
+    now = datetime(2026, 12, 24, 15, 0, tzinfo=timezone.utc)
+    xml = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>Test</title>
+      <item><title>Latest CPI release</title>
+      <link>https://www.bls.gov/news.release/archives/cpi_12102026.htm</link>
+      <pubDate>Thu, 10 Dec 2026 13:00:00 GMT</pubDate></item>
+    </channel></rss>"""
+    records = parse_official_feed(xml, "bls_cpi", OFFICIAL_FEEDS["bls_cpi"], now=now)
+    assert len(records) == 1
+    assert records[0]["metadata"]["date_validation"].endswith("45d_macro_reference_window")

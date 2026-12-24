@@ -538,12 +538,11 @@ body{ background:var(--app-bg); color:var(--text); font-family:-apple-system,Bli
         <div class="pending-attachments-row" id="pendingAttachmentsRow"></div>
         <div class="composer-inner">
           <div class="attach-wrap">
-            <button class="attach-btn" id="attachBtn" title="Attach" aria-label="Attach" aria-haspopup="true" aria-expanded="false"><i class="ph ph-paperclip"></i></button>
+            <button class="attach-btn" id="attachBtn" title="Attach live context" aria-label="Attach live context" aria-haspopup="true" aria-expanded="false"><i class="ph ph-paperclip"></i></button>
             <div class="attach-menu" id="attachMenu" role="menu">
-              <button class="attach-item" data-attach="chart" role="menuitem"><i class="ph ph-chart-line"></i> Chart snapshot</button>
-              <button class="attach-item" data-attach="position" role="menuitem"><i class="ph ph-stack"></i> Position snapshot</button>
-              <button class="attach-item" data-attach="journal" role="menuitem"><i class="ph ph-book-open"></i> Journal excerpt</button>
-              <button class="attach-item" data-attach="image" role="menuitem"><i class="ph ph-image"></i> Image file</button>
+              <button class="attach-item" data-attach="chart" role="menuitem"><i class="ph ph-chart-line"></i> Live market snapshot</button>
+              <button class="attach-item" data-attach="position" role="menuitem"><i class="ph ph-stack"></i> Open positions</button>
+              <button class="attach-item" data-attach="journal" role="menuitem"><i class="ph ph-book-open"></i> Journal &amp; activity</button>
             </div>
           </div>
           <textarea class="composer-textarea" id="composer" placeholder="Ask about a setup, assessment, journal, or warnings…" rows="1" inputmode="text" autocomplete="off" autocorrect="on" autocapitalize="sentences" enterkeyhint="send" aria-label="Message"></textarea>
@@ -572,27 +571,28 @@ body{ background:var(--app-bg); color:var(--text); font-family:-apple-system,Bli
    WIRING CONFIG — adjust these to match your backend routes
    ══════════════════════════════════════════════════════════════════════════ */
 function computeBase(){
-  let p = window.location.pathname.replace(/\/+$/, '');
+  let p = window.location.pathname;
+  while (p.endsWith('/')) p = p.slice(0, -1);
   if (p.endsWith('/ai')) p = p.slice(0, -3);
   return p;
 }
 const BASE = computeBase();
-/* ⚠️ Set this to match your server. If your routes are /api/ai/... set to `${BASE}/api` */
 const API_ROOT = `${BASE}/api/v1`;
-
-/* Endpoint map — plug-and-play. Change paths here if your backend uses different routes. */
 const ENDPOINTS = {
-  chat:        `${API_ROOT}/ai/chat`,          // POST { message, history } → { blocks: [...] } or { reply: "..." }
-  status:      `${API_ROOT}/ai/status`,        // GET → { connected, model, account, ... }
-  assessment:  `${API_ROOT}/ai/assessment`,    // GET → assessment payload
-  journal:     `${API_ROOT}/ai/journal`,       // GET → { items: [...] }
-  positions:   `${API_ROOT}/positions`,        // GET → { items: [...] }
-  metrics:     `${API_ROOT}/account/metrics`,  // GET → { items: [...] }
-  quote:       `${API_ROOT}/market/quote?symbol=XAUUSD`, // GET → quote payload
-  warnings:    `${API_ROOT}/ai/warnings`,      // GET → { items: [...] }
-  news:        `${API_ROOT}/ai/news`,          // GET → { items: [...] } or { text: "..." }
-  approve:     (id) => `${API_ROOT}/ai/proposals/${id}/approve`, // POST
-  reject:      (id) => `${API_ROOT}/ai/proposals/${id}/reject`,  // POST
+  chat: `${API_ROOT}/ai/chat`,
+  history: `${API_ROOT}/ai/chat/history`,
+  status: `${API_ROOT}/ai/status`,
+  activity: `${API_ROOT}/ai/activity`,
+  stream: `${API_ROOT}/ai/stream`,
+  control: `${API_ROOT}/ai/control`,
+  positions: `${API_ROOT}/positions?symbol=XAUUSD`,
+  price: `${API_ROOT}/price?symbol=XAUUSD`,
+  account: `${API_ROOT}/account`,
+  journal: `${API_ROOT}/journal?limit=30`,
+  proposals: `${API_ROOT}/proposals?limit=30`,
+  performance: `${API_ROOT}/performance`,
+  approve: `${API_ROOT}/approve`,
+  reject: `${API_ROOT}/reject`,
 };
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -638,12 +638,30 @@ function copyText(text){
     } catch(err){ reject(err); }
   });
 }
-async function apiGet(url){ const r = await fetch(url, { headers: { 'Accept':'application/json' } }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
-async function apiPost(url, body){
-  const r = await fetch(url, { method:'POST', headers:{ 'Content-Type':'application/json', 'Accept':'application/json' }, body: JSON.stringify(body ?? {}) });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  const ct = r.headers.get('content-type') || '';
-  return ct.includes('json') ? r.json() : r.text();
+async function readApiResponse(response){
+  const raw = await response.text();
+  let payload = raw;
+  try { payload = raw ? JSON.parse(raw) : {}; } catch(e){}
+  if (!response.ok){
+    const detail = payload && typeof payload === 'object'
+      ? (payload.detail || payload.message || payload.error)
+      : payload;
+    throw new Error(String(detail || `Request failed (${response.status})`));
+  }
+  return payload;
+}
+async function apiGet(url){
+  return readApiResponse(await fetch(url,{headers:{'Accept':'application/json'}}));
+}
+async function apiPost(url,body){
+  return readApiResponse(await fetch(url,{
+    method:'POST',
+    headers:{'Content-Type':'application/json','Accept':'application/json'},
+    body:JSON.stringify(body ?? {}),
+  }));
+}
+async function apiDelete(url){
+  return readApiResponse(await fetch(url,{method:'DELETE',headers:{'Accept':'application/json'}}));
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -854,7 +872,7 @@ function renderBlock(block){
    ══════════════════════════════════════════════════════════════════════════ */
 function createMessageElement(msg){
   const wrap = document.createElement('div');
-  wrap.className = 'msg ' + msg.role;
+  wrap.className = 'msg ' + msg.role + (msg.event ? ' engine-event' : '');
   const avatar = document.createElement('div');
   avatar.className = 'msg-avatar';
   avatar.innerHTML = `<i class="ph ph-${msg.role === 'ai' ? 'sparkle' : 'user'}"></i>`;
@@ -872,7 +890,7 @@ function createMessageElement(msg){
   bubble.appendChild(blocksEl);
   const meta = document.createElement('div');
   meta.className = 'bubble-meta';
-  meta.innerHTML = `<span>${fmtTime(msg.ts || Date.now())}</span>${msg.role === 'ai' ? `<button class="copy-btn" data-copy-message>Copy</button>` : ''}`;
+  meta.innerHTML = `${msg.event ? `<span>ENGINE · ${esc(msg.category || 'UPDATE')}</span>` : ''}<span>${fmtTime(msg.ts || Date.now())}</span>${msg.role === 'ai' ? `<button class="copy-btn" data-copy-message>Copy</button>` : ''}`;
   bubble.appendChild(meta);
   wrap.appendChild(avatar);
   wrap.appendChild(bubble);
@@ -934,6 +952,7 @@ function normalizeBackendResponse(data){
 
   // Plain text reply (matches ai_chat.html's simple pattern)
   if (typeof data === 'string') return [{ type:'text', content: data }];
+  if (typeof data.answer === 'string') return [{ type:'text', content: data.answer }];
   if (typeof data.reply === 'string') return [{ type:'text', content: data.reply }];
   if (typeof data.message === 'string') return [{ type:'text', content: data.message }];
   if (typeof data.text === 'string') return [{ type:'text', content: data.text }];
@@ -1024,10 +1043,13 @@ function normalizeBackendResponse(data){
    ══════════════════════════════════════════════════════════════════════════ */
 const state = {
   conversations: [
-    { id: 'c-welcome', title: 'XAUUSD desk assessment', subtitle: '', messages: [] },
+    { id:'owner-thread', title:'XAUUSD owner chat', subtitle:'Saved to the trading journal', messages:[] },
   ],
-  activeId: 'c-welcome',
-  busy: false,
+  activeId:'owner-thread',
+  busy:false,
+  activitySocket:null,
+  activityRetry:1000,
+  activityRetryTimer:null,
 };
 function activeConv(){ return state.conversations.find(c => c.id === state.activeId); }
 function renderConvList(){
@@ -1101,53 +1123,46 @@ async function sendUserMessage(text, attachments=[]){
   const trimmed = (text || '').trim();
   const atts = attachments.length ? attachments : pendingAttachments.splice(0);
   if (!trimmed && atts.length === 0) return;
+  const backendMessage = trimmed || 'Please analyse the attached live context.';
   renderPendingAttachments();
-
   state.busy = true;
   updateSendBtn();
-
-  const userMsg = { role:'user', ts: Date.now(), blocks: trimmed ? [{ type:'text', content: trimmed }] : [], attachments: atts };
+  const userMsg = {
+    role:'user', ts:Date.now(),
+    blocks:trimmed ? [{type:'text',content:trimmed}] : [],
+    attachments:atts,
+  };
   appendMessageEl(createMessageElement(userMsg));
-
   const ta = document.getElementById('composer');
-  ta.value = ''; autoGrowTextarea();
-
+  ta.value = '';
+  autoGrowTextarea();
   const conv = activeConv();
   conv.messages.push(userMsg);
-  if (conv.messages.length === 1 && conv.title === 'XAUUSD desk assessment'){
-    conv.title = (trimmed || atts[0]?.name || 'Query').slice(0, 42);
-    conv.subtitle = 'You asked';
+  if (conv.messages.length === 1){
+    conv.title = (trimmed || atts[0]?.name || 'XAUUSD conversation').slice(0,42);
+    conv.subtitle = 'Persistent engine conversation';
     renderConvList();
     document.getElementById('chatTitle').textContent = conv.title;
   }
-
   const typingEl = document.createElement('div');
   typingEl.className = 'msg ai';
   typingEl.innerHTML = `<div class="msg-avatar"><i class="ph ph-sparkle"></i></div><div class="bubble"><div class="typing"><span></span><span></span><span></span></div></div>`;
   appendMessageEl(typingEl);
-
   let blocks;
   try {
-    const data = await apiPost(ENDPOINTS.chat, {
-      message: trimmed,
-      attachments: atts.map(a => ({ name: a.name, icon: a.icon })),
-      history: conv.messages.slice(-10).filter(m => m.role !== 'user' || true).map(m => ({
-        role: m.role,
-        content: (m.blocks || []).filter(b => b.type === 'text').map(b => b.content).join('\n'),
-      })),
+    const data = await apiPost(ENDPOINTS.chat,{
+      message:backendMessage,
+      context_items:atts.map(item => item.key).filter(Boolean),
     });
     blocks = normalizeBackendResponse(data);
-  } catch (err){
-    console.warn('[BULLIONYX] chat endpoint failed:', err);
-    blocks = [{ type:'alert', level:'error', title:'Backend unavailable', body:'Could not reach the AI chat endpoint. Check the connection and try again.' }];
+  } catch(err){
+    console.warn('[BULLIONYX] chat endpoint failed:',err);
+    blocks = [{type:'alert',level:'error',title:'AI request failed',body:err.message || 'The trading backend did not return a response.'}];
   }
-
   typingEl.remove();
-
-  const aiMsg = { role:'ai', ts: Date.now(), blocks };
+  const aiMsg = {role:'ai',ts:Date.now(),blocks};
   conv.messages.push(aiMsg);
   await streamMessage(aiMsg);
-
   state.busy = false;
   updateSendBtn();
 }
@@ -1158,14 +1173,26 @@ async function sendUserMessage(text, attachments=[]){
 async function probeStatus(){
   try {
     const data = await apiGet(ENDPOINTS.status);
-    const parts = [];
-    if (data.connected !== undefined) parts.push(data.connected ? 'MT5 connected' : 'MT5 disconnected');
+    const live = data.live || {};
+    const parts = [
+      'XAUUSD',
+      live.connected ? 'MT5 connected' : 'MT5 disconnected',
+      data.llm_configured ? 'AI ready' : 'AI not configured',
+      data.autonomous_runner_running ? 'Engine running' : 'Engine stopped',
+    ];
     if (data.model) parts.push(data.model);
-    if (data.account) parts.push(data.account);
-    if (data.accounts_ready) parts.push(`${data.accounts_ready}`);
-    if (parts.length) document.getElementById('chatSubtitle').textContent = parts.join(' · ');
-  } catch (err){
-    document.getElementById('chatSubtitle').textContent = 'Backend status unavailable';
+    if (data.emergency_shutdown) parts.push('EMERGENCY STOP');
+    else if (data.entry_scanning_paused) parts.push('Entries paused');
+    if (live.server) parts.push(String(live.server));
+    document.getElementById('chatSubtitle').textContent = parts.join(' · ');
+    const badge = document.querySelector('.model-badge');
+    if (badge) badge.innerHTML = `<i class="ph ph-sparkle"></i> ${esc(data.llm_configured ? (data.model || data.provider || 'AI ready') : 'AI unavailable')}`;
+    return data;
+  } catch(err){
+    document.getElementById('chatSubtitle').textContent = 'Trading backend status unavailable';
+    const badge = document.querySelector('.model-badge');
+    if (badge) badge.innerHTML = '<i class="ph ph-warning-circle"></i> Backend offline';
+    throw err;
   }
 }
 
@@ -1177,14 +1204,134 @@ function autoGrowTextarea(){
 }
 function bootConversation(conv){
   document.getElementById('chatTitle').textContent = conv.title;
-  document.getElementById('chatSubtitle').textContent = conv.subtitle || 'MT5 connected · groq · openai/gpt-oss-20b · 1/1 account ready';
+  if (!document.getElementById('chatSubtitle').textContent) {
+    document.getElementById('chatSubtitle').textContent = 'Connecting to the trading engine…';
+  }
   const container = document.getElementById('messagesInner');
   container.innerHTML = '';
-  if (conv.messages.length === 0){
-    renderWelcome(container);
-  } else {
-    conv.messages.forEach(m => container.appendChild(createMessageElement(m)));
+  if (!conv.messages.length) renderWelcome(container);
+  else {
+    conv.messages.forEach(item => container.appendChild(createMessageElement(item)));
     scrollToBottom(true);
+  }
+}
+
+function fromBackendMessage(item){
+  const role = item.role === 'user' ? 'user' : 'ai';
+  const content = String(item.content || '');
+  const eventId = item.event ? [item.at,item.category,content].join('|') : null;
+  return {
+    role,
+    ts:item.at ? (Date.parse(item.at) || Date.now()) : Date.now(),
+    blocks:content ? [{type:'text',content}] : [],
+    event:Boolean(item.event),
+    category:item.category || '',
+    eventId,
+    attachments:[],
+  };
+}
+
+async function loadBackendHistory(){
+  const payload = await apiGet(ENDPOINTS.history);
+  const rows = Array.isArray(payload.messages) ? payload.messages : [];
+  const conv = activeConv();
+  conv.messages = rows.map(fromBackendMessage);
+  conv.title = 'XAUUSD owner chat';
+  conv.subtitle = 'Persistent engine conversation';
+  renderConvList();
+  bootConversation(conv);
+}
+
+async function startNewConversation(){
+  if (state.busy) {
+    toast('Wait for the current AI response to finish.', 'error');
+    return;
+  }
+  try {
+    await apiDelete(ENDPOINTS.history);
+    state.conversations = [{
+      id:'owner-thread',
+      title:'XAUUSD owner chat',
+      subtitle:'Persistent engine conversation',
+      messages:[],
+    }];
+    state.activeId = 'owner-thread';
+    renderConvList();
+    bootConversation(activeConv());
+    toast('Conversation cleared','success');
+  } catch(err){
+    toast('Could not clear conversation: ' + err.message,'error');
+  }
+}
+
+function appendEngineActivity(event){
+  if (!event || event.category === 'ACCOUNT_OWNER_CHAT') return;
+  const conv = activeConv();
+  const title = String(event.title || 'Engine update');
+  const body = String(event.message || '');
+  const at = String(event.at || new Date().toISOString());
+  const content = body ? `${title}\n${body}` : title;
+  const eventId = [at,event.category,content].join('|');
+  if (conv.messages.some(item => item.eventId === eventId)) return;
+  const msg = {
+    role:'ai',
+    ts:Date.parse(at) || Date.now(),
+    blocks:[{type:'text',content}],
+    event:true,
+    category:String(event.category || 'UPDATE'),
+    eventId,
+  };
+  const el = document.getElementById('messages');
+  const follow = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 220;
+  conv.messages.push(msg);
+  appendMessageEl(createMessageElement(msg));
+  renderConvList();
+  if (follow) scrollToBottomSmooth();
+  if (['error','warning','halted'].includes(String(event.status || '').toLowerCase())) toast(title,'error');
+}
+
+async function pollActivityFallback(){
+  if (state.activitySocket && window.WebSocket && state.activitySocket.readyState === WebSocket.OPEN) return;
+  try {
+    const payload = await apiGet(ENDPOINTS.activity + '?limit=30');
+    (Array.isArray(payload.events) ? payload.events.slice().reverse() : []).forEach(appendEngineActivity);
+  } catch(err){}
+}
+
+function connectActivityStream(){
+  if (!('WebSocket' in window)) return;
+  if (state.activitySocket && [WebSocket.OPEN,WebSocket.CONNECTING].includes(state.activitySocket.readyState)) return;
+  const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = `${scheme}//${window.location.host}${BASE}/api/v1/ai/stream`;
+  try {
+    const socket = new WebSocket(url);
+    state.activitySocket = socket;
+    socket.onopen = () => {
+      state.activityRetry = 1000;
+      loadBackendHistory().catch(err => console.warn('[BULLIONYX] History reload failed:',err));
+      probeStatus().catch(() => {});
+    };
+    socket.onmessage = message => {
+      try {
+        const payload = JSON.parse(message.data);
+        if (payload.type === 'activity') appendEngineActivity(payload.event);
+      } catch(err){
+        console.warn('[BULLIONYX] Ignored malformed AI activity event.',err);
+      }
+    };
+    socket.onclose = () => {
+      if (state.activitySocket === socket) state.activitySocket = null;
+      const delay = state.activityRetry;
+      state.activityRetry = Math.min(30000,Math.round(state.activityRetry * 1.8));
+      clearTimeout(state.activityRetryTimer);
+      state.activityRetryTimer = setTimeout(connectActivityStream,delay);
+    };
+    socket.onerror = () => socket.close();
+  } catch(err){
+    state.activitySocket = null;
+    const delay = state.activityRetry;
+    state.activityRetry = Math.min(30000,Math.round(state.activityRetry * 1.8));
+    state.activityRetryTimer = setTimeout(connectActivityStream,delay);
   }
 }
 
@@ -1210,13 +1357,9 @@ document.addEventListener('DOMContentLoaded', () => {
     bootConversation(activeConv());
     closeSidebarOnMobile();
   });
-  document.getElementById('newChatBtn').addEventListener('click', () => {
-    const id = 'c-' + Date.now();
-    state.conversations.unshift({ id, title: 'New conversation', subtitle: '', messages: [] });
-    state.activeId = id;
-    renderConvList();
-    bootConversation(activeConv());
+  document.getElementById('newChatBtn').addEventListener('click', async () => {
     closeSidebarOnMobile();
+    await startNewConversation();
     document.getElementById('composer').focus();
   });
 
@@ -1229,11 +1372,9 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   document.getElementById('confirmCancel').addEventListener('click', closeModal);
   modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
-  document.getElementById('confirmOk').addEventListener('click', () => {
-    const conv = activeConv();
-    if (conv){ conv.messages = []; conv.title = 'New conversation'; conv.subtitle = ''; renderConvList(); bootConversation(conv); }
+  document.getElementById('confirmOk').addEventListener('click', async () => {
     closeModal();
-    toast('Conversation cleared');
+    await startNewConversation();
   });
 
   document.getElementById('sidebarToggle').addEventListener('click', () => { sidebar.classList.add('open'); backdrop.classList.add('visible'); });
@@ -1266,10 +1407,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const item = e.target.closest('.attach-item');
     if (!item) return;
     const map = {
-      chart:    { name:'chart_m15.png',  icon:'chart-line' },
-      position: { name:'positions.json', icon:'stack' },
-      journal:  { name:'journal.csv',    icon:'book-open' },
-      image:    { name:'screenshot.png', icon:'image' },
+      chart:    { key:'market', name:'Live market snapshot', icon:'chart-line' },
+      position: { key:'positions', name:'Open positions', icon:'stack' },
+      journal:  { key:'journal', name:'Journal & activity', icon:'book-open' },
     };
     const a = map[item.dataset.attach];
     if (!a) return;
@@ -1294,15 +1434,15 @@ document.addEventListener('DOMContentLoaded', () => {
       const container = actBtn.closest('.proposal-actions');
       if (action === 'approve'){
         try {
-          await apiPost(ENDPOINTS.approve(id), {});
+          await apiPost(ENDPOINTS.approve, {proposal_id:id, approved_by:'human'});
           toast(`Approved ${id}`, 'success');
-          container.innerHTML = '<span style="font-size:11px;color:var(--positive);padding:6px 12px">✓ Approved — queued for execution</span>';
+          container.innerHTML = '<span style="font-size:11px;color:var(--positive);padding:6px 12px">Approved · not executed</span>';
         } catch (err){
           toast('Approval failed: ' + err.message, 'error');
         }
       } else if (action === 'reject'){
         try {
-          await apiPost(ENDPOINTS.reject(id), {});
+          await apiPost(ENDPOINTS.reject, {proposal_id:id, reason:'Rejected in AI console', rejected_by:'human'});
           toast(`Rejected ${id}`);
           container.innerHTML = '<span style="font-size:11px;color:var(--muted);padding:6px 12px">Rejected</span>';
         } catch (err){
@@ -1339,7 +1479,16 @@ document.addEventListener('DOMContentLoaded', () => {
   scrollBtn.addEventListener('click', () => scrollToBottom(true));
 
   bootConversation(activeConv());
-  probeStatus();
+  loadBackendHistory().catch(err => {
+    console.warn('[BULLIONYX] Could not load persistent chat history:',err);
+    toast('Chat history could not be loaded: ' + err.message,'error');
+  });
+  probeStatus().catch(() => {});
+  connectActivityStream();
+  setInterval(() => {
+    probeStatus().catch(() => {});
+    pollActivityFallback();
+  },15000);
 });
 </script>
 </body>
