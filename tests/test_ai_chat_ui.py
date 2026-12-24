@@ -32,3 +32,19 @@ def test_owner_chat_prompt_requires_markdown_and_live_data_honesty():
     assert "never as a raw" in analyst
     assert "Do not describe a live chart setup" in analyst
     assert "Claim continuous monitoring only when the autonomous runner is confirmed" in analyst
+
+
+def test_dashboard_refresh_is_independent_when_market_price_is_unavailable():
+    html = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "dashboard.html").read_text(encoding="utf-8")
+    assert "Promise.allSettled([" in html
+    assert "Market data unavailable · market closed or quote stale" in html
+    assert "Stream connected · waiting for a fresh XAUUSD tick" in html
+    assert "if (m.type === 'error')" in html
+    assert "const [h, acc, px, pos, props, journal, perf, run] = values;" in html
+
+
+def test_dashboard_maps_stale_broker_market_data_to_service_unavailable():
+    source = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "dashboard.py").read_text(encoding="utf-8")
+    assert "from .broker import Broker, BrokerError, MT5Broker, create_broker" in source
+    assert "Fresh {sym} market data unavailable" in source
+    assert "Fresh {sym} {timeframe} candle data unavailable" in source
