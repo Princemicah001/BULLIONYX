@@ -76,8 +76,9 @@ class Settings(BaseSettings):
     ai_analysis_interval_seconds: int = 300
     ai_news_refresh_seconds: int = 1800
     ai_llm_timeout_seconds: int = 45
-    ai_min_review_interval_seconds: int = 60
+    ai_min_review_interval_seconds: int = 15
     ai_position_review_interval_seconds: int = 60
+    ai_exit_min_confidence: float = 0.80
     ai_event_atr_fraction: float = 0.35
     ai_org_max_rpm: int = 6
     ai_org_max_rpd: int = 80
