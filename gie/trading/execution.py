@@ -88,6 +88,18 @@ class ExecutionEngine:
                 f"MT5 account server mismatch: expected {expected_server!r}, "
                 f"received {actual_server!r}."
             )
+        if not account.trade_allowed:
+            return "MT5 account trading permission is disabled."
+        try:
+            terminal = await self.broker.get_terminal_status()
+        except Exception as exc:
+            return f"MT5 terminal permission check failed: {type(exc).__name__}: {exc}"
+        if not terminal.get("connected", False):
+            return "MT5 terminal reports that it is disconnected."
+        if not terminal.get("trade_allowed", False):
+            return "MT5 terminal Algo Trading permission is disabled."
+        if terminal.get("tradeapi_disabled", True):
+            return "MT5 terminal reports automated trading API disabled."
         return None
 
     async def _reject_execution(
