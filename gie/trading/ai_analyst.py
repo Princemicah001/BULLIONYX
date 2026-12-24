@@ -494,8 +494,40 @@ class AITradingAnalyst:
     async def chat(self, message: str, history: list[dict[str,str]], context: dict[str,Any]) -> str:
         if not self.configured: raise RuntimeError("Groq is not configured. Set LLM_API_KEY in .env.")
         guidance=self._state("ai_user_guidance",[])
+        raw_news = context.get("news", {}) or {}
+        compact_context = {
+            "at": context.get("at"),
+            "instrument": context.get("instrument"),
+            "live_account_and_positions": context.get("live", {}),
+            "session": context.get("session", {}),
+            "statistics": context.get("statistics", {}),
+            "recent_trades": (context.get("recent_trades", []) or [])[:12],
+            "latest_analysis": context.get("latest_analysis", {}),
+            "latest_activity": context.get("latest_activity", {}),
+            "news": {
+                "status": raw_news.get("status"),
+                "provider": raw_news.get("provider"),
+                "retrieved_at": raw_news.get("retrieved_at"),
+                "briefing": str(raw_news.get("briefing") or "")[:4200],
+                "headlines": (raw_news.get("headlines", []) or [])[:8],
+            },
+            "activity_log": [
+                {
+                    "at": row.get("at"),
+                    "category": row.get("category"),
+                    "title": row.get("title"),
+                    "message": str(row.get("message") or "")[:450],
+                    "status": row.get("status"),
+                }
+                for row in (context.get("activity_log", []) or [])[-45:]
+                if isinstance(row, dict)
+            ],
+            "preflight": context.get("preflight", {}),
+            "entry_scanning_paused": context.get("entry_scanning_paused"),
+            "emergency_shutdown": context.get("emergency_shutdown"),
+        }
         system=(CHAT_SYSTEM+"\n\nVERIFIED OPERATIONS SNAPSHOT:\n"+
-                json.dumps(context,ensure_ascii=False,default=str)[:18000]+
+                json.dumps(compact_context,ensure_ascii=False,default=str)[:24000]+
                 "\n\nACCOUNT-OWNER GUIDANCE:\n"+
                 json.dumps(guidance[-12:],ensure_ascii=False,default=str)[:5000])
         messages=[{"role":"system","content":system}]
