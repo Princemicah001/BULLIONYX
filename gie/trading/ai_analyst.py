@@ -1110,16 +1110,14 @@ class AITradingAnalyst:
         current_time = utc_now()
         defer_until = _as_utc(monitor.get("defer_until"))
         if defer_until and current_time < defer_until:
-            if isinstance(cache, dict) and cache.get("decision"):
-                deferred = dict(cache["decision"])
-                deferred["_cache_hit"] = True
-                deferred["_deferred_until"] = defer_until.isoformat()
-                return deferred
-            return self._no_trade(
-                f"AI review temporarily deferred until {defer_until.isoformat()} after a provider/data issue. "
-                "Broker-side position and risk management continue.",
+            deferred = self._no_trade(
+                f"NO ENTRY: AI review is temporarily deferred until {defer_until.isoformat()} after a provider/data issue. "
+                "No cached directional signal will be reused. Broker-side position and risk management continue.",
                 summaries,
             )
+            deferred["_deferred_until"] = defer_until.isoformat()
+            self._set("ai_latest_analysis", deferred)
+            return deferred
         last_review_at = _as_utc(monitor.get("last_review_at"))
         seconds_since_review = (current_time - last_review_at).total_seconds() if last_review_at else float("inf")
 
@@ -1130,7 +1128,7 @@ class AITradingAnalyst:
                 "mid": mid_now,
                 "spread_points": spread_now,
                 "atr14_usd": atr_now,
-                "trigger_reasons": review_trigger_reasons if "review_trigger_reasons" in locals() else [],
+                "trigger_reasons": list(review_trigger_reasons),
                 "defer_until": (
                     (current_time + timedelta(seconds=max(0.0, defer_seconds))).isoformat()
                     if defer_seconds > 0 else None
