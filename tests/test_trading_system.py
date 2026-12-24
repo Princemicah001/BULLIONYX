@@ -172,6 +172,13 @@ def test_normalize_volume():
 
 @pytest.mark.asyncio
 async def test_mock_broker_account_no_drift_and_sl_tp_trigger():
+    # This integration test intentionally injects MockBroker. Isolate it from
+    # a developer's local .env, which may correctly select a real MT5 demo account.
+    monkeypatch.setenv("BROKER_TYPE", "mock")
+    from gie.config import get_settings
+    get_settings.cache_clear()
+    request.addfinalizer(get_settings.cache_clear)
+
     broker = MockBroker(base_price=2650.0, spread_price=0.20, initial_balance=10000.0)
     await broker.connect()
     p1 = await broker.get_price("XAUUSD")
@@ -511,7 +518,7 @@ def test_backtest_oos_and_walk_forward_setup_and_scalp():
 # ---------------------------------------------------------------------------
 
 
-def test_dashboard_api_full_lifecycle(tmp_path):
+def test_dashboard_api_full_lifecycle(tmp_path, monkeypatch, request):
     broker = MockBroker(base_price=2650.0, spread_price=0.20, initial_balance=10000.0)
     broker.inject_candles("M15", _make_trend_candles(140, "up", 15, hour_utc=13))
     broker.inject_candles("H1", _make_trend_candles(100, "up", 60, hour_utc=13))
