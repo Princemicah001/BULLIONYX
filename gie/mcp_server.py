@@ -307,6 +307,12 @@ async def connector_status() -> dict[str, Any]:
         "live_trading_allowed": settings.allow_live_trading,
         "human_approval_required": settings.require_human_approval,
         "demo_writes_enabled": os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").lower() in {"1", "true", "yes", "on"},
+        "broker_heartbeat_verified": False,
+        "demo_mode_verified": False,
+        "account_verified": False,
+        "quote_verified": False,
+        "candles_verified": False,
+        "market_data_verified": False,
     }
     if settings.broker_type != "mt5_demo":
         result.update({
@@ -317,7 +323,10 @@ async def connector_status() -> dict[str, Any]:
         return result
     try:
         broker = await _demo_broker()
+        result["broker_heartbeat_verified"] = True
+        result["demo_mode_verified"] = True
         account = await broker.get_account()
+        result["account_verified"] = True
         symbol = _allowed_symbol(settings.mt5_symbol)
         price = await broker.get_price(symbol)
         spec = await broker.get_instrument_spec(symbol)
@@ -326,6 +335,7 @@ async def connector_status() -> dict[str, Any]:
             raise RuntimeError(
                 f"MT5 quote is stale ({market['age_seconds']:.1f}s old); refusing to verify market data"
             )
+        result["quote_verified"] = True
         candles = await broker.get_candles(symbol, timeframe="M1", count=3)
         latest_candle_age = (
             datetime.now(timezone.utc) - candles[-1].timestamp
@@ -333,7 +343,7 @@ async def connector_status() -> dict[str, Any]:
         result.update({
             "status": "connected",
             "connected": True,
-            "demo_mode_verified": bool(broker.demo_only),
+            "candles_verified": True,
             "market_data_verified": True,
             "account": {
                 "login_suffix": str(account.login)[-4:],
@@ -351,15 +361,19 @@ async def connector_status() -> dict[str, Any]:
                 "latest_age_seconds": round(latest_candle_age, 3),
                 "freshness_verified": True,
             },
-            "open_positions": len(await broker.get_positions()),
-            "pending_orders": len(await broker.get_orders()),
         })
     except Exception as exc:
         result.update({
             "status": "disconnected",
             "connected": False,
-            "demo_mode_verified": False,
             "error": f"{type(exc).__name__}: {exc}",
+            "failed_stage": (
+                "broker_heartbeat" if not result["broker_heartbeat_verified"] else
+                "account" if not result["account_verified"] else
+                "quote" if not result["quote_verified"] else
+                "candles" if not result["candles_verified"] else
+                "market_data"
+            ),
         })
     result["checked_at"] = _now()
     return result
