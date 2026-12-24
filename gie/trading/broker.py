@@ -807,9 +807,13 @@ class MT5Broker(Broker):
                         response = connection.recv()
                         if response.get("ok"):
                             return response.get("result")
-                        raise BrokerError(
-                            f"MT5 agent {method} failed: {response.get('error', 'unknown error')}"
-                        )
+                        error_text = str(response.get("error", "unknown error"))
+                        if "timed out" in error_text.lower() or "timeout" in error_text.lower():
+                            # A timed-out operation may have left the worker's
+                            # single MT5 thread occupied. Kill it rather than
+                            # allowing later requests to queue behind it.
+                            self._terminate_agent()
+                        raise BrokerError(f"MT5 agent {method} failed: {error_text}")
                 except (EOFError, OSError) as exc:
                     self._terminate_agent()
                     raise BrokerNotConnected(f"MT5 agent connection lost: {exc}") from exc
