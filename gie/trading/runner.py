@@ -510,6 +510,33 @@ class AutonomousTrader:
                 log.debug("Could not persist AI runner error snapshot", exc_info=True)
             return cycle_summary
 
+    async def _refresh_gdelt_loop(self) -> None:
+        """Keep market-news discovery fresh without blocking quote/position polling."""
+        interval = max(60, int(getattr(self.settings, "ai_news_poll_seconds", 300)))
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+                return
+            except asyncio.TimeoutError:
+                pass
+            try:
+                from ..market_intelligence import sync_gdelt_news
+                result = await sync_gdelt_news()
+                record_activity(self.journal, {
+                    "category": "MARKET_DATA",
+                    "title": "GDELT market-news discovery refreshed",
+                    "message": f"Provider result: {result.get('status', 'completed')}; stored records={result.get('records', result.get('count', 'unknown'))}.",
+                    "status": result.get("status", "completed"),
+                })
+            except Exception as exc:
+                log.warning("GDELT background refresh failed: %s", exc, exc_info=True)
+                record_activity(self.journal, {
+                    "category": "DATA_WARNING",
+                    "title": "Background market-news refresh failed",
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "status": "warning",
+                })
+
     async def run_forever(self, max_cycles: int | None = None) -> list[dict[str, Any]]:
         """Run autonomous cycles until stopped or max_cycles reached."""
         self._stop_event.clear()
@@ -518,6 +545,10 @@ class AutonomousTrader:
         self.status.mode = self.mode
         self.status.started_at = datetime.now(timezone.utc).isoformat()
         results: list[dict[str, Any]] = []
+        gdelt_task = (
+            asyncio.create_task(self._refresh_gdelt_loop())
+            if self.settings.ai_trader_enabled else None
+        )
         self.journal.set_state("ai_stop_session", False)
         self.journal.set_state("ai_session_trade_ids", [])
         self.journal.set_state("ai_session_status", {
@@ -558,6 +589,12 @@ class AutonomousTrader:
                 except asyncio.TimeoutError:
                     continue
         finally:
+            if gdelt_task is not None:
+                gdelt_task.cancel()
+                try:
+                    await gdelt_task
+                except asyncio.CancelledError:
+                    pass
             # A graceful owner stop closes only positions explicitly recorded
             # as opened by this session. Emergency stop never submits new closes.
             should_close_session = (
