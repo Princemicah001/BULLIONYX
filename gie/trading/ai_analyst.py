@@ -747,9 +747,24 @@ class AITradingAnalyst:
         interval = int(getattr(self.settings, "ai_news_refresh_seconds", 1800))
         cached = self._state("ai_news_cache", {})
         cached_at = _as_utc(cached.get("retrieved_at")) if isinstance(cached,dict) else None
-        if not force and cached_at and (utc_now()-cached_at).total_seconds() < interval:
-            return cached
         headlines = self._gdelt_headlines()
+        cached_headlines = cached.get("headlines", []) if isinstance(cached, dict) else []
+        old_signatures = {
+            (str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("published_at") or ""))
+            for row in cached_headlines if isinstance(row, dict)
+        }
+        new_headline_detected = any(
+            (str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("published_at") or ""))
+            not in old_signatures
+            for row in headlines if isinstance(row, dict)
+        )
+        if (
+            not force
+            and cached_at
+            and (utc_now()-cached_at).total_seconds() < interval
+            and not new_headline_detected
+        ):
+            return cached
         if not self.configured or not self._search_supported():
             payload = {"retrieved_at":utc_now().isoformat(),"provider":"gdelt_fallback",
                        "status":"degraded" if headlines else "unavailable","headlines":headlines,
