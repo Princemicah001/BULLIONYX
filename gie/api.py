@@ -62,7 +62,7 @@ def health():
     try:
         corpus = stats()
         settings = get_settings()
-        llm_configured = bool(collect_groq_api_keys(settings) and settings.llm_model.strip() and settings.llm_provider == "groq")
+        llm_configured = bool(len(collect_groq_api_keys(settings)) == 1 and settings.llm_model.strip() and settings.llm_provider == "groq")
         return {
             "status": "ok",
             "service": "gie-rag",
