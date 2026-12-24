@@ -261,6 +261,14 @@ async def main(hours: float, poll_seconds: float) -> int:
     except BlockingIOError as exc:
         raise RuntimeError("Another BULLIONYX five-hour runner is already active.") from exc
 
+    # Overnight-specific caps can only tighten the repository settings.
+    settings.max_risk_per_trade_pct = min(float(settings.max_risk_per_trade_pct), 0.25)
+    settings.max_daily_loss_pct = min(float(settings.max_daily_loss_pct), 1.0)
+    settings.max_drawdown_pct = min(float(settings.max_drawdown_pct), 2.0)
+    settings.max_simultaneous_positions = min(int(settings.max_simultaneous_positions), 1)
+    settings.max_positions_per_symbol = min(int(settings.max_positions_per_symbol), 1)
+    settings.max_total_exposure_pct = min(float(settings.max_total_exposure_pct), 10.0)
+
     broker = create_broker(symbol="XAUUSD")
     if not isinstance(broker, MT5Broker) or not broker.demo_only:
         raise RuntimeError("A demo-only MT5 broker is required.")
@@ -298,6 +306,13 @@ async def main(hours: float, poll_seconds: float) -> int:
             raise RuntimeError(f"Wrong MT5 server: {account.server!r}; expected {settings.mt5_server!r}.")
         if not account.trade_allowed:
             raise RuntimeError("MT5 account trade permission is disabled.")
+        existing_positions = await broker.get_positions("XAUUSD")
+        existing_orders = await broker.get_orders("XAUUSD")
+        if existing_positions or existing_orders:
+            raise RuntimeError(
+                "Existing XAUUSD positions or pending orders detected. "
+                "Reconcile them before starting an isolated unattended session."
+            )
 
         terminal = await broker.get_terminal_status()
         if not terminal.get("connected") or not terminal.get("trade_allowed") or terminal.get("tradeapi_disabled"):
@@ -367,6 +382,8 @@ async def main(hours: float, poll_seconds: float) -> int:
                 "daily_loss_pct": settings.max_daily_loss_pct,
                 "max_drawdown_pct": settings.max_drawdown_pct,
                 "max_positions": settings.max_simultaneous_positions,
+                "max_positions_per_symbol": settings.max_positions_per_symbol,
+                "max_total_exposure_pct": settings.max_total_exposure_pct,
                 "min_rr": settings.min_risk_reward_ratio,
                 "max_spread_points": settings.max_spread_points,
                 "max_slippage_points": settings.max_slippage_points,
