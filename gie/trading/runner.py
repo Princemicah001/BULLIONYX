@@ -565,51 +565,55 @@ class AutonomousTrader:
                 })
 
     async def run_forever(self, max_cycles: int | None = None) -> list[dict[str, Any]]:
-        """Run autonomous cycles until stopped or max_cycles reached."""
+        """Run autonomous cycles until stopped, safety-halted or max_cycles reached."""
         self._stop_event.clear()
         if not self.acquire_session_lock():
             raise BrokerError(
-                "Another autonomous XAUUSD process already holds the shared session lock."
+                "Another BULLIONYX process already holds the shared XAUUSD session lock."
             )
         self.status.running = True
         self.status.auto_execute = self.auto_execute
         self.status.mode = self.mode
         self.status.started_at = datetime.now(timezone.utc).isoformat()
         results: list[dict[str, Any]] = []
-        gdelt_task = (
-            asyncio.create_task(self._refresh_gdelt_loop())
-            if self.settings.ai_trader_enabled else None
-        )
-        self.journal.set_state("ai_stop_session", False)
-        self.journal.set_state("ai_session_trade_ids", [])
-        self.journal.set_state("ai_session_status", {
-            "active": True,
-            "started_at": self.status.started_at,
-            "symbol": "XAUUSD",
-            "mode": "groq_ai_primary" if self.settings.ai_trader_enabled else self.mode,
-            "auto_execute": self.auto_execute,
-            "managed_by": "dashboard_runner",
-        })
+        gdelt_task: asyncio.Task | None = None
+
         try:
+            if self.settings.ai_trader_enabled:
+                gdelt_task = asyncio.create_task(self._refresh_gdelt_loop())
+            self.journal.set_state("ai_stop_session", False)
+            self.journal.set_state("ai_session_trade_ids", [])
+            self.journal.set_state("ai_session_status", {
+                "active": True,
+                "started_at": self.status.started_at,
+                "symbol": "XAUUSD",
+                "mode": "groq_ai_primary" if self.settings.ai_trader_enabled else self.mode,
+                "auto_execute": self.auto_execute,
+                "managed_by": "dashboard_runner",
+                "analysis_cycles": 0,
+                "trades_executed": 0,
+            })
+
             cycles = 0
             while not self._stop_event.is_set():
                 try:
                     if not await self.broker.is_connected():
                         await self.broker.connect()
                     self.status.broker_connected = await self.broker.is_connected()
-                    res = await self.run_cycle()
+                    result = await self.run_cycle()
                 except Exception as exc:
                     log.exception("Autonomous loop connection/cycle error: %s", exc)
                     self.status.consecutive_errors += 1
                     self.status.broker_connected = False
-                    self.status.last_error = str(exc)
-                    res = {"status": "error", "error": str(exc)}
+                    self.status.last_error = f"{type(exc).__name__}: {exc}"
+                    result = {"status": "error", "error": self.status.last_error}
 
-                results.append(res)
+                results.append(result)
                 cycles += 1
-                if res.get("status") == "halted" or res.get("halted"):
+                if result.get("status") == "halted" or result.get("halted"):
                     self.status.last_error = str(
-                        res.get("reason") or res.get("halted") or "Safety gate halted the AI runner."
+                        result.get("reason") or result.get("halted")
+                        or "Deterministic safety gate halted the AI runner."
                     )
                     log.error("Autonomous AI runner halted by safety gate: %s", self.status.last_error)
                     break
@@ -618,74 +622,105 @@ class AutonomousTrader:
 
                 base_wait = max(0.5, self.poll_seconds)
                 if self.status.consecutive_errors > 0 and max_cycles is None:
-                    wait_s = min(60.0, base_wait * (2 ** min(self.status.consecutive_errors, 4)))
+                    wait_seconds = min(60.0, base_wait * (2 ** min(self.status.consecutive_errors, 4)))
                 else:
-                    wait_s = base_wait
+                    wait_seconds = base_wait
                 try:
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=wait_s)
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=wait_seconds)
                 except asyncio.TimeoutError:
                     continue
+
         finally:
+            # Each cleanup stage is isolated so a journal/Groq/broker error
+            # cannot prevent lock release or the remaining safety cleanup.
             if gdelt_task is not None:
                 gdelt_task.cancel()
                 try:
                     await gdelt_task
                 except asyncio.CancelledError:
                     pass
-            # A graceful owner stop closes only positions explicitly recorded
-            # as opened by this session. Emergency stop never submits new closes.
-            should_close_session = (
-                bool(self.journal.get_state("ai_stop_session", False))
-                and not bool(self.journal.get_state("emergency_shutdown", False))
-                and not bool(self.settings.emergency_shutdown)
-                and self.auto_execute
-            )
-            if should_close_session:
-                tracked_ids = self.journal.get_state("ai_session_trade_ids", [])
-                for trade_id in tracked_ids if isinstance(tracked_ids, list) else []:
-                    try:
-                        record = await self.journal.get_by_id(str(trade_id))
-                        if record and record.status == TradeStatus.OPEN and record.symbol == "XAUUSD":
-                            closed_record = await self.execution.close_position(
-                                record.trade_id,
-                                reason="account_owner_stopped_session",
-                            )
-                            if closed_record and closed_record.status == TradeStatus.CLOSED:
+                except Exception:
+                    log.exception("GDELT background task failed during shutdown")
+
+            try:
+                should_close_session = (
+                    bool(self.journal.get_state("ai_stop_session", False))
+                    and not bool(self.journal.get_state("emergency_shutdown", False))
+                    and not bool(self.settings.emergency_shutdown)
+                    and self.auto_execute
+                )
+                if should_close_session:
+                    tracked_ids = self.journal.get_state("ai_session_trade_ids", [])
+                    for trade_id in tracked_ids if isinstance(tracked_ids, list) else []:
+                        try:
+                            record = await self.journal.get_by_id(str(trade_id))
+                            if record and record.status == TradeStatus.OPEN and record.symbol == "XAUUSD":
+                                closed_record = await self.execution.close_position(
+                                    record.trade_id,
+                                    reason="account_owner_stopped_session",
+                                )
+                                if closed_record and closed_record.status == TradeStatus.CLOSED:
+                                    record_activity(self.journal, {
+                                        "category": "SESSION_EXIT",
+                                        "title": "Session-owned XAUUSD position closed on owner stop",
+                                        "message": (
+                                            f"Trade {closed_record.trade_id} closed during orderly shutdown; "
+                                            f"exit={closed_record.close_price}; realised P/L={closed_record.pnl_usd}."
+                                        ),
+                                        "trade_id": closed_record.trade_id,
+                                        "pnl_usd": closed_record.pnl_usd,
+                                        "status": "closed",
+                                    })
+                                else:
+                                    record_activity(self.journal, {
+                                        "category": "SESSION_EXIT_WARNING",
+                                        "title": "Session-owned XAUUSD position was not confirmed closed",
+                                        "message": (
+                                            f"Trade {trade_id} remains unresolved after the stop request. "
+                                            "Inspect MT5 directly."
+                                        ),
+                                        "trade_id": str(trade_id),
+                                        "status": "warning",
+                                    })
+                        except Exception as close_exc:
+                            log.exception("Could not close session-owned position %s during graceful stop", trade_id)
+                            try:
                                 record_activity(self.journal, {
-                                    "category": "SESSION_EXIT",
-                                    "title": "Session-owned XAUUSD position closed on owner stop",
+                                    "category": "SESSION_EXIT_WARNING",
+                                    "title": "Session-owned position remains open after stop request",
                                     "message": (
-                                        f"Trade {closed_record.trade_id} was closed during orderly shutdown; "
-                                        f"exit={closed_record.close_price}; realised P/L={closed_record.pnl_usd}."
+                                        f"Trade {trade_id}: {type(close_exc).__name__}: {close_exc}. "
+                                        "Inspect MT5 immediately."
                                     ),
-                                    "trade_id": closed_record.trade_id,
-                                    "pnl_usd": closed_record.pnl_usd,
-                                    "status": "closed",
+                                    "status": "warning",
                                 })
-                    except Exception as close_exc:
-                        log.exception("Could not close session-owned position %s during graceful stop", trade_id)
-                        record_activity(self.journal, {
-                            "category": "SESSION_EXIT_WARNING",
-                            "title": "Session-owned position remains open after stop request",
-                            "message": f"Trade {trade_id}: {type(close_exc).__name__}: {close_exc}. Inspect MT5 immediately.",
-                            "status": "warning",
-                        })
-            prior_session = self.journal.get_state("ai_session_status", {})
-            if isinstance(prior_session, dict):
-                prior_session.update({
-                    "active": False,
-                    "finished_at": datetime.now(timezone.utc).isoformat(),
-                    "last_runner_status": self.status.to_dict(),
-                })
-                self.journal.set_state("ai_session_status", prior_session)
+                            except Exception:
+                                log.exception("Could not persist session-exit warning")
+            except Exception:
+                log.exception("Graceful session position reconciliation failed")
+
+            try:
+                prior_session = self.journal.get_state("ai_session_status", {})
+                if isinstance(prior_session, dict):
+                    prior_session.update({
+                        "active": False,
+                        "finished_at": datetime.now(timezone.utc).isoformat(),
+                        "last_runner_status": self.status.to_dict(),
+                    })
+                    self.journal.set_state("ai_session_status", prior_session)
+            except Exception:
+                log.exception("Could not persist final autonomous session status")
+
             self.status.running = False
             self.status.broker_connected = False
-            self.release_session_lock()
             try:
                 if await self.broker.is_connected():
                     await self.broker.disconnect()
             except Exception:
-                pass
+                log.exception("Broker disconnect failed during runner shutdown")
+            finally:
+                self.release_session_lock()
+
         return results
 
     def start_background(self) -> None:
