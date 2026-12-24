@@ -1568,7 +1568,14 @@ class MT5Broker(Broker):
         def _fetch():
             mt5 = self._mt5
             end = end_time or datetime.now(timezone.utc)
-            deals = mt5.history_deals_get(start_time, end)
+            # mt5linux evaluates remote calls in a separate Windows process. Passing
+            # datetime objects makes its eval bridge depend on a remote `datetime`
+            # import that is not guaranteed to exist. MetaTrader5 accepts Unix
+            # epoch seconds for both range arguments, so send primitive integers.
+            deals = mt5.history_deals_get(
+                int(start_time.timestamp()),
+                int(end.timestamp()),
+            )
             if not deals:
                 return []
             resolved_filter = self._resolve_symbol_sync(symbol) if symbol else None
