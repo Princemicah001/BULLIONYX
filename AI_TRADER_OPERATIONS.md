@@ -2,7 +2,7 @@
 
 ## What changed
 
-The Groq analyst is now the primary XAUUSD decision-maker when AI_TRADER_ENABLED=true. It receives closed MT5 broker candles for M5, M15, H1 and H4, the current broker bid/ask and spread, instrument details, stored macro/CFTC assessment, a cached web-news briefing and selected RAG passages.
+The Groq analyst is now the primary XAUUSD decision-maker when AI_TRADER_ENABLED=true. It receives closed MT5 broker candles for M1 (when available), M5, M15, H1 and H4, the current broker bid/ask and spread, instrument details, stored macro/CFTC assessment, a cached web-news briefing and selected RAG passages.
 
 The analyst returns a strict JSON decision: BUY, SELL or NO_TRADE, setup type, model conviction, stop distance, target distance, thesis, entry trigger, invalidation, catalysts and supporting/opposing factors. It does not supply lot size.
 
@@ -56,7 +56,7 @@ Set or confirm these values:
 
 The default cadence is one structured decision review every five minutes, with a separate browser-based news briefing every 30 minutes. A five-hour session therefore uses roughly 60 structured analysis calls plus about 10 news refreshes, before interactive chat requests. Actual Groq limits are account/model dependent; check the limits in your Groq dashboard before starting.
 
-The live web-news briefing and structured trade decision are separate API requests. Groq browser search and strict JSON-schema output are not combined in one request. The five-hour launcher performs a real preflight for both capabilities and refuses to start if browser search is unavailable. GDELT article metadata is retained as secondary discovery context, not treated as verified article content.
+The live web-news briefing and structured trade decision are separate API requests. Groq browser search and strict JSON-schema output are not combined in one request. The autonomous launcher performs a real preflight for both capabilities and refuses to start if browser search is unavailable. GDELT article metadata is retained as secondary discovery context, not treated as verified article content.
 
 ## MT5 demo prerequisites
 
@@ -114,9 +114,9 @@ You can ask the trader questions such as:
 
 To store strategy advice for future analysis, prefix a message with ADVICE:. Advice is retained as context but cannot change hard risk controls or authorize unsafe execution.
 
-Controls: Pause new entries leaves open-position monitoring active. Resume only resumes an already-running session. Emergency stop halts the autonomous runner; it does not guarantee an open position has been closed, so inspect MT5 directly.
+Controls: Pause new entries leaves position monitoring active. Resume only resumes an already-running session. Stop session requests an orderly shutdown and closes only positions opened by that BULLIONYX session. Emergency stop halts autonomous activity without submitting new close orders; inspect MT5 immediately and rely on the broker-side SL/TP already attached to any open position.
 
-## Run the five-hour demo
+## Run the autonomous demo
 
 Do not start the runner from old instructions or an old terminal process. Pull the latest main first:
 
@@ -137,7 +137,7 @@ An optional timed run is still available, for example --hours 5. The launcher re
 - there are no pre-existing XAUUSD positions or pending orders;
 - Groq structured output and live browser news search pass preflight.
 
-The autonomous script tightens risk to at most 0.25% of equity per trade, 1% daily loss, 2% drawdown, one simultaneous position and 10% total exposure. Your repository-level limits may make these caps tighter, never looser. It logs events and creates a final JSON report under data/overnight/. An orderly Stop session closes only positions opened by that BULLIONYX session through the guarded MT5 close path; it does not touch unrelated positions. Emergency stop halts the runner without submitting new closes. Open broker-side SL/TP remain in place; inspect MT5 immediately after an emergency stop.
+The autonomous script tightens risk to at most 0.25% of equity per trade, 1% daily loss, 2% drawdown, one simultaneous position and 10% total exposure. Your repository-level limits may make these caps tighter, never looser. The same cross-process file lock is used by the standalone script and dashboard runner, preventing two autonomous engines from controlling the same XAUUSD account at once. It logs events and creates a final JSON report under data/overnight/. An orderly Stop session closes only positions opened by that BULLIONYX session through the guarded MT5 close path; it does not touch unrelated positions. Emergency stop halts the runner without submitting new closes. Open broker-side SL/TP remain in place; inspect MT5 immediately after an emergency stop.
 
 ## Important operating notes
 
