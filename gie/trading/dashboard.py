@@ -703,6 +703,7 @@ async def run_backtest(req: BacktestRequest):
     candles = None
     broker = await get_broker()
     if await broker.is_connected():
+        await _require_expected_demo_server(broker)
         broker_bars = await broker.get_candles(sym, req.timeframe, count=400)
         if len(broker_bars) >= 130:
             candles = broker_bars
@@ -738,6 +739,7 @@ async def stream(websocket: WebSocket):
             if await broker.is_connected():
                 try:
                     sym = settings.mt5_symbol
+                    await _require_expected_demo_server(broker)
                     px = await broker.get_price(sym)
                     positions = await broker.get_positions()
                     acc = await broker.get_account()
