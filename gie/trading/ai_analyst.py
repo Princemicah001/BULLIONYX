@@ -298,8 +298,14 @@ class GroqKeyPool:
                     continue
         return None
 
-    def call(self, operation: Callable[[OpenAI], Any], estimated_tokens: int,
-             task: str) -> Any:
+    def call(
+        self,
+        operation: Callable[[OpenAI], Any],
+        estimated_tokens: int,
+        task: str,
+        preferred_index: int | None = None,
+        strict_preferred: bool = False,
+    ) -> Any:
         if not self.keys:
             raise RuntimeError("No Groq API keys are configured.")
         if not self._global_slots.acquire(timeout=max(1.0, self.timeout)):
@@ -307,15 +313,24 @@ class GroqKeyPool:
         try:
             with self._lock:
                 count = len(self.keys)
-                start = self._cursor % count
-                self._cursor = (self._cursor + 1) % count
+                start = (
+                    int(preferred_index)
+                    if preferred_index is not None
+                    else self._cursor % count
+                )
+                if not 0 <= start < count:
+                    raise ValueError("preferred_index is outside the configured Groq account pool.")
+                if preferred_index is None:
+                    self._cursor = (self._cursor + 1) % count
+                indices = [start] if strict_preferred else [
+                    (start + offset) % count for offset in range(count)
+                ]
 
             attempted: list[int] = []
             retry_delays: list[float] = []
             last_error: Exception | None = None
 
-            for offset in range(count):
-                index = (start + offset) % count
+            for index in indices:
                 health = self._health[index]
                 now = time.time()
                 if health["disabled"]:
