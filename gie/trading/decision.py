@@ -177,7 +177,23 @@ class DecisionEngine:
                 if broker_candles.get(tf)
             }
 
-        if entry_candles:
+        if settings.ai_trader_enabled:
+            # Do not invoke the old hard-coded weighted strategy on the AI path.
+            # The placeholder is replaced below by the Groq analyst result.
+            signal = TradeSignal(
+                signal_id=f"pending-ai-{uuid.uuid4().hex[:8]}",
+                symbol=trade_symbol,
+                direction=TradeDirection.NO_TRADE,
+                entry_price=None,
+                stop_loss=None,
+                take_profit=None,
+                confidence=0.0,
+                reasoning="Awaiting the primary Groq XAUUSD analyst.",
+                setup_type=cfg.setup_type,
+                timeframe=cfg.entry_timeframe,
+                source="awaiting_ai_analyst",
+            )
+        elif entry_candles:
             signal = strat.analyze_candles(
                 candles=entry_candles,
                 trend_candles=trend_candles or None,
@@ -232,6 +248,8 @@ class DecisionEngine:
                 candles=ai_candles,
                 fundamental=fundamental,
             )
+            if ai_decision.get("news_risk") in {"low", "medium", "high"}:
+                fundamental.news_risk = str(ai_decision["news_risk"])
             action = str(ai_decision.get("action", "no_trade")).lower()
             ai_setup = SetupType(str(ai_decision.get("setup_type", "setup")))
             ai_timeframe = str(ai_decision.get("timeframe", "M15")).upper()
