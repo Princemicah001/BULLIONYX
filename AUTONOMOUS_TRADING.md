@@ -13,7 +13,7 @@ The local platform and the trading engine have separate lifecycles:
 - The runner continues across browser refreshes, closed browser tabs and visits to the AI Trader chat. It does not depend on the browser remaining open.
 - The engine stops when the account owner selects **Stop Automation**, activates the emergency stop, or stops the dashboard service.
 
-The dashboard service owns the runner process. A machine reboot, process crash or dashboard service restart stops the in-process runner; it does not silently resume trading. After service recovery, inspect MT5 and the dashboard, then start automation again.
+The dashboard service owns the runner process. A machine reboot, process crash or dashboard service restart stops the in-process runner; it does not silently resume trading. After service recovery, inspect MT5 and the dashboard, then start automation again. The trading dashboard and AI Trader console share four responsive appearance modes—Dark, Light, Evening and Morning—and remember the selected theme in the browser.
 
 ## 2. Required private `.env` settings
 
