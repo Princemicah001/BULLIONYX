@@ -141,8 +141,10 @@
       $("dot").className="dot "+(live.connected?"live":"bad");
       setText("liveStatus",live.connected?"MT5 connected":(live.error?"Broker unavailable":"Broker disconnected"));
       const pool=data.groq_pool||{};
-      setText("modelTag",(data.provider||"LLM")+" · "+(data.model||"not configured")+
-        (pool.account_count!==undefined?" · "+pool.healthy_accounts+"/"+pool.account_count+" accounts ready":""));
+      const poolLabel=pool.status==="multi_account_pooling_disabled"
+        ?" · select one Groq account"
+        :(pool.account_count!==undefined?" · "+pool.healthy_accounts+"/"+pool.account_count+" account ready":"");
+      setText("modelTag",(data.provider||"LLM")+" · "+(data.model||"not configured")+poolLabel);
       setText("chatModel",data.model||"Groq assistant");
       setText("price",quote.bid&&quote.ask?(Number(quote.bid).toFixed(2)+" / "+Number(quote.ask).toFixed(2)):"—");
       setText("spread",quote.spread_points!==undefined?("Spread "+Number(quote.spread_points).toFixed(1)+" points · "+fmtTime(quote.timestamp)):"Waiting for broker quote");
