@@ -62,17 +62,10 @@ open positions remain at the broker with their existing SL/TP. The MT5 desktop
 terminal is left open for inspection. Keep the dashboard bound to localhost;
 do not expose its unauthenticated REST/websocket interface through a public tunnel.
 
-For a non-trading preflight only, without starting the session:
-
-```bash
-python scripts/run_xauusd_5h_demo.py --preflight-only
-```
-
-The direct five-hour Python command remains available for manual operation:
-
-```bash
-python scripts/run_xauusd_5h_demo.py --hours 5 --poll-seconds 10
-```
+The dashboard performs the full broker, market-data and Groq preflight when
+you press **Start AutoTrading**. The old time-limited trial command is not part
+of the production launch path; see [AUTONOMOUS_TRADING.md](AUTONOMOUS_TRADING.md)
+for the persistent operating procedure.
 
 ## What is included
 
