@@ -318,17 +318,19 @@ find_mt5_project_launcher() {
       printf '%s' "$candidate"
       return 0
     done < <(
-      find -L "$dir" -maxdepth 5 -type f \(
-        -iname '*mt5*launch*.sh' -o -iname '*launch*mt5*.sh' -o
-        -iname '*mt5*start*.sh' -o -iname '*start*mt5*.sh' -o
-        -iname '*mt5*bridge*.sh' -o -iname '*mt5*server*.sh' -o
-        -iname '*mt5*launch*.py' -o -iname '*launch*mt5*.py' -o
-        -iname '*mt5*start*.py' -o -iname '*start*mt5*.py' -o
-        -iname '*mt5*agent*.py' -o -iname '*mt5*launch*.ps1' -o
-        -iname '*launch*mt5*.ps1' -o -iname '*mt5*agent*.ps1' -o
-        -iname '*mt5*.sh' -o -iname '*mt5*.py' -o
-        -iname 'launch.sh' -o -iname 'start.sh' -o -iname 'run.sh'
-      \) -print0 2>/dev/null | sort -z
+      find -L "$dir" -maxdepth 5 \
+        \( -type d \( -name .git -o -name .venv -o -name data -o -name node_modules -o -name __pycache__ \) -prune \) -o \
+        \( -type f \(
+          -iname '*mt5*launch*.sh' -o -iname '*launch*mt5*.sh' -o
+          -iname '*mt5*start*.sh' -o -iname '*start*mt5*.sh' -o
+          -iname '*mt5*bridge*.sh' -o -iname '*mt5*server*.sh' -o
+          -iname '*mt5*.sh' -o
+          -iname '*mt5*launch*.py' -o -iname '*launch*mt5*.py' -o
+          -iname '*mt5*start*.py' -o -iname '*start*mt5*.py' -o
+          -iname '*mt5*agent*.py' -o -iname '*mt5*launch*.ps1' -o
+          -iname '*launch*mt5*.ps1' -o -iname '*mt5*agent*.ps1' -o
+          -iname 'launch.sh' -o -iname 'start.sh' -o -iname 'run.sh'
+        \) -print0 \) 2>/dev/null | sort -z
     )
   done
   return 1
