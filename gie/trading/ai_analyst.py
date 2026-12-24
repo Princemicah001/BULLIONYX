@@ -537,6 +537,7 @@ class GroqKeyPool:
                     "state": (
                         "disabled" if item["disabled"]
                         else "cooldown" if item["cooldown_until"] > now
+                        else "unverified" if not item["last_success_at"]
                         else "ready"
                     ),
                     "consecutive_failures": item["consecutive_failures"],
