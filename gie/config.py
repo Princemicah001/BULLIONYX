@@ -74,12 +74,12 @@ class Settings(BaseSettings):
     ai_trader_enabled: bool = True
     ai_min_confidence: float = 0.62
     ai_max_stop_atr: float = 3.5
-    ai_analysis_interval_seconds: int = 300
-    ai_news_refresh_seconds: int = 1800
+    ai_analysis_interval_seconds: int = 3600
+    ai_news_refresh_seconds: int = 7200
     ai_news_poll_seconds: int = 300
     ai_llm_timeout_seconds: int = 45
-    ai_min_review_interval_seconds: int = 15
-    ai_position_review_interval_seconds: int = 60
+    ai_min_review_interval_seconds: int = 300
+    ai_position_review_interval_seconds: int = 3600
     ai_exit_min_confidence: float = 0.80
     ai_event_atr_fraction: float = 0.35
     ai_org_max_rpm: int = 6
