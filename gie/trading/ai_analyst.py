@@ -530,11 +530,18 @@ class GroqKeyPool:
                         )
                 return {
                     "account": label,
-                    "status": "authentication_failed" if status in (401, 403) else "error",
+                    "status": (
+                        "authentication_failed" if status in (401, 403)
+                        else "rate_limited" if status == 429
+                        else "provider_unavailable" if status is not None and status >= 500
+                        else "error"
+                    ),
                     "http_status": status,
                     "error": (
                         f"HTTP {status} authentication/permission failure."
                         if status in (401, 403)
+                        else f"HTTP {status} account rate limit."
+                        if status == 429
                         else f"{type(exc).__name__}: {str(exc)[:180]}"
                     ),
                 }
