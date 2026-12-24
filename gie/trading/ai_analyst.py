@@ -24,21 +24,16 @@ class GroqCapacityError(RuntimeError):
 
 
 def collect_groq_api_keys(settings) -> list[str]:
-    """Collect configured account keys; the legacy single key is fallback only."""
-    account_keys = [
+    """Collect configured credentials; runtime rejects more than one account."""
+    candidates = [
+        getattr(settings, "groq_api_key", ""),
+        getattr(settings, "llm_api_key", ""),
         getattr(settings, "groq_api_key_1", ""),
         getattr(settings, "groq_api_key_2", ""),
         getattr(settings, "groq_api_key_3", ""),
         getattr(settings, "groq_api_key_4", ""),
     ]
-    account_keys.extend(getattr(settings, "groq_api_keys", []) or [])
-    # Do not accidentally turn a legacy LLM_API_KEY into a fifth account when
-    # the owner has configured the four explicit account-specific credentials.
-    candidates = (
-        account_keys
-        if any(str(value or "").strip() for value in account_keys)
-        else [getattr(settings, "llm_api_key", "")]
-    )
+    candidates.extend(getattr(settings, "groq_api_keys", []) or [])
     out: list[str] = []
     seen: set[str] = set()
     for candidate in candidates:
@@ -47,7 +42,6 @@ def collect_groq_api_keys(settings) -> list[str]:
             seen.add(value)
             out.append(value)
     return out
-
 
 class GroqOrgBudget:
     """Cross-process sliding-window budget shared by every key in this installation.
@@ -239,6 +233,11 @@ class GroqKeyPool:
 
     def __init__(self, keys: list[str], base_url: str, timeout: float,
                  max_concurrent: int, budgets: list[GroqOrgBudget]):
+        if len(keys) > 1:
+            raise ValueError(
+                "BULLIONYX does not pool API keys across different Groq accounts or organisations. "
+                "Select exactly one active Groq account for this deployment."
+            )
         self.keys = list(keys)
         self.base_url = base_url
         self.timeout = timeout
@@ -587,6 +586,11 @@ class GroqKeyPool:
 
 def get_groq_key_pool(settings) -> GroqKeyPool:
     keys = collect_groq_api_keys(settings)
+    if len(keys) != 1:
+        raise ValueError(
+            "Exactly one Groq API key must be active per BULLIONYX deployment. "
+            "Multiple Groq accounts are not pooled."
+        )
     base_url = str(getattr(settings, "llm_base_url", "https://api.groq.com/openai/v1")).strip()
     model = str(getattr(settings, "llm_model", "openai/gpt-oss-20b"))
     data_dir = Path(getattr(settings, "data_dir", Path("./data")))
@@ -995,7 +999,15 @@ class AITradingAnalyst:
         self.base_url = str(getattr(settings, "llm_base_url", "https://api.groq.com/openai/v1")).strip()
         self.timeout = float(getattr(settings, "ai_llm_timeout_seconds", 45))
         self.api_keys = collect_groq_api_keys(settings)
-        self.key_pool = get_groq_key_pool(settings)
+        self.pool_configuration_error = (
+            "Multiple Groq account credentials are configured. Groq prohibits orchestrating multiple accounts/organisations to get around published rate limits. Configure exactly one active key for this deployment."
+            if len(self.api_keys) > 1 else None
+        )
+        self.key_pool = (
+            get_groq_key_pool(settings)
+            if len(self.api_keys) == 1
+            else None
+        )
 
     @property
     def configured(self) -> bool:
@@ -1003,16 +1015,17 @@ class AITradingAnalyst:
         return bool(
             self.provider == "groq"
             and host == "api.groq.com"
-            and self.api_keys
+            and len(self.api_keys) == 1
             and self.model
+            and self.key_pool is not None
         )
 
     def _call_groq(self, operation: Callable[[OpenAI], Any],
                    estimated_tokens: int, task: str) -> Any:
-        if not self.configured:
-            raise RuntimeError(
-                "Groq is not configured. Set GROQ_API_KEY_1..4 or LLM_API_KEY and LLM_MODEL."
-            )
+        if len(self.api_keys) > 1:
+            raise RuntimeError(self.pool_configuration_error or "Only one Groq account may be active.")
+        if not self.configured or self.key_pool is None:
+            raise RuntimeError("Set one GROQ_API_KEY (or legacy LLM_API_KEY) and LLM_MODEL in .env.")
         return self.key_pool.call(
             operation=operation,
             estimated_tokens=estimated_tokens,
@@ -1020,12 +1033,22 @@ class AITradingAnalyst:
         )
 
     def pool_status(self) -> dict[str, Any]:
-        if not self.configured:
+        if len(self.api_keys) > 1:
             return {
                 "provider": "groq",
-                "key_count": len(self.api_keys),
-                "healthy_keys": 0,
                 "configured": False,
+                "account_count": len(self.api_keys),
+                "healthy_accounts": 0,
+                "status": "multi_account_pooling_disabled",
+                "configuration_error": self.pool_configuration_error,
+            }
+        if not self.configured or self.key_pool is None:
+            return {
+                "provider": "groq",
+                "account_count": len(self.api_keys),
+                "healthy_accounts": 0,
+                "configured": False,
+                "status": "missing_credentials",
             }
         result = self.key_pool.status()
         result["configured"] = True
@@ -1132,14 +1155,11 @@ class AITradingAnalyst:
             return payload
 
     async def preflight(self) -> dict[str, Any]:
+        if len(self.api_keys) > 1:
+            raise RuntimeError(self.pool_configuration_error or "Only one Groq account may be active.")
         if not self.configured:
             raise RuntimeError(
-                "Groq key/model missing; configure GROQ_API_KEY_1..4 and LLM_MODEL."
-            )
-        if len(self.api_keys) != 4:
-            raise RuntimeError(
-                f"Expected four distinct Groq account credentials for this trial; "
-                f"found {len(self.api_keys)}. Configure GROQ_API_KEY_1..4."
+                "Groq key/model missing; configure exactly one GROQ_API_KEY (or legacy LLM_API_KEY) and LLM_MODEL."
             )
         account_checks = await asyncio.to_thread(
             self.key_pool.probe_accounts, self.model
