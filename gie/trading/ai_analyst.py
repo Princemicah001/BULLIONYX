@@ -632,7 +632,7 @@ def _rsi(values: list[float], period: int = 14) -> float | None:
 
 def summarize_candles(rows: list[Any], timeframe: str, now: datetime | None = None) -> dict[str, Any]:
     now = now or utc_now()
-    mins = {"M5":5, "M15":15, "H1":60, "H4":240}.get(timeframe.upper(), 5)
+    mins = {"M1":1, "M5":5, "M15":15, "H1":60, "H4":240}.get(timeframe.upper(), 5)
     closed = []
     for row in rows or []:
         stamp = _as_utc(_value(row, "timestamp", "time"))
@@ -902,7 +902,7 @@ class AITradingAnalyst:
                 "_generated_at":utc_now().isoformat(),"_timeframes":summaries}
 
     async def analyze_market(self, price, spec, candles: dict[str,list[Any]], fundamental) -> dict[str,Any]:
-        summaries = {tf:summarize_candles(rows,tf) for tf,rows in candles.items() if tf in {"M5","M15","H1","H4"}}
+        summaries = {tf:summarize_candles(rows,tf) for tf,rows in candles.items() if tf in {"M1","M5","M15","H1","H4"}}
         bar_key = summaries.get("M5",{}).get("latest_closed_at")
         cache = self._state("ai_market_decision_cache",{})
         if isinstance(cache,dict) and cache.get("bar_key")==bar_key and cache.get("decision"):
