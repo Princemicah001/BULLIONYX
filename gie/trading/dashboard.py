@@ -90,6 +90,30 @@ async def get_broker() -> Broker:
         _state_lock.release()
 
 
+async def _require_expected_demo_server(broker: Broker) -> None:
+    """Prevent dashboard analysis from silently using another terminal account."""
+    settings = get_settings()
+    if settings.broker_type != "mt5_demo":
+        return
+    expected_server = str(settings.mt5_server or "").strip()
+    if not expected_server:
+        raise HTTPException(
+            status_code=403,
+            detail="MT5_SERVER must identify the intended Exness demo server before market data can be used.",
+        )
+    if not isinstance(broker, MT5Broker) or not bool(getattr(broker, "demo_only", False)):
+        raise HTTPException(status_code=403, detail="Active broker is not an MT5 demo-only broker.")
+    if not await broker.is_connected():
+        raise HTTPException(status_code=503, detail="MT5 broker heartbeat failed.")
+    account = await broker.get_account()
+    actual_server = str(account.server or "").strip()
+    if actual_server.casefold() != expected_server.casefold():
+        raise HTTPException(
+            status_code=403,
+            detail=f"Wrong MT5 account server: expected {expected_server!r}, received {actual_server!r}.",
+        )
+
+
 async def _require_safe_demo_writes() -> Broker:
     """Fail closed for every dashboard route capable of changing broker state."""
     settings = get_settings()
@@ -306,6 +330,7 @@ async def connection_status():
     if not connected:
         return result
     try:
+        await _require_expected_demo_server(broker)
         account = await broker.get_account()
         quote = await broker.get_price(settings.mt5_symbol)
         spec = await broker.get_instrument_spec(settings.mt5_symbol)
@@ -350,6 +375,7 @@ async def get_account():
     broker = await get_broker()
     if not await broker.is_connected():
         raise HTTPException(status_code=503, detail="Broker not connected")
+    await _require_expected_demo_server(broker)
     acc = await broker.get_account()
     journal = get_journal()
     daily_loss = await journal.get_daily_loss_usd()
@@ -378,6 +404,7 @@ async def get_price(symbol: str | None = None):
     broker = await get_broker()
     if not await broker.is_connected():
         raise HTTPException(status_code=503, detail="Broker not connected")
+    await _require_expected_demo_server(broker)
     px = await broker.get_price(sym)
     spec = await broker.get_instrument_spec(sym)
     return {
@@ -409,6 +436,7 @@ async def get_candles(symbol: str | None = None, timeframe: str = "M15", count: 
     if not await broker.is_connected():
         raise HTTPException(status_code=503, detail="Broker not connected")
     bounded = max(20, min(int(count), 500))
+    await _require_expected_demo_server(broker)
     candles = await broker.get_candles(sym, timeframe=timeframe, count=bounded)
     return {
         "symbol": sym,
@@ -432,6 +460,7 @@ async def get_positions(symbol: str | None = None):
     broker = await get_broker()
     if not await broker.is_connected():
         raise HTTPException(status_code=503, detail="Broker not connected")
+    await _require_expected_demo_server(broker)
     positions = await broker.get_positions(symbol)
     return [
         {
@@ -470,6 +499,7 @@ async def evaluate_market(
     broker = await get_broker()
     if not await broker.is_connected():
         raise HTTPException(status_code=503, detail="Broker not connected")
+    await _require_expected_demo_server(broker)
     journal = get_journal()
     engine = DecisionEngine(broker=broker, journal=journal)
     if setup_type.lower() == "both":
