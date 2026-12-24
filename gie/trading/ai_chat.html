@@ -19,6 +19,56 @@
 .controls{display:flex;gap:7px;flex-wrap:wrap}.smallnote{font-size:11px;color:var(--muted);margin-top:10px}.sectiongap{margin-top:16px}.news{font-size:12px;color:#b9c5d3;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto}.subtle{color:var(--muted)}.error{color:#ffaaaa}
 @media(max-width:940px){.grid{grid-template-columns:1fr}.chatpanel{min-height:500px}.chatlog{height:340px}.feed{height:280px}}
 @media(max-width:560px){.shell{padding:12px}.top{align-items:flex-start}.toplinks{flex-wrap:wrap;justify-content:flex-end}.metrics{grid-template-columns:repeat(2,1fr)}.detailgrid{grid-template-columns:1fr}.bubble{max-width:96%}.toplinks .link{padding:7px 9px}}
+
+/* Quiet, high-contrast trader desk */
+:root{color-scheme:dark;--bg:#0b0e11;--panel:#11161d;--panel2:#151b23;--line:#252e39;--muted:#8793a3;--text:#e8edf3;--gold:#d9b66f;--green:#34b6a0;--red:#e56d72;--blue:#76a7d8}
+html{background:var(--bg)}body{background:var(--bg);color:var(--text);font-size:13px}
+.shell{max-width:1660px;padding:16px 22px 28px}
+.top{position:sticky;top:0;z-index:20;background:rgba(11,14,17,.94);backdrop-filter:blur(18px);padding:13px 0 12px;margin-bottom:14px}
+.mark{border-radius:9px;background:#171d25;border-color:#394554;color:#e1c17e}
+.brand h1{font-size:14px;letter-spacing:.025em}.brand p{font-size:11px;color:#8491a1}
+.grid{grid-template-columns:minmax(0,1.05fr) minmax(390px,.95fr);gap:12px;align-items:start}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:11px;box-shadow:none}
+.panelhead{padding:12px 14px}.panelhead h2{font-size:10px;letter-spacing:.1em;color:#9ba8b7}
+.panelbody{padding:14px}
+.metrics{gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-bottom:12px}
+.metric{background:var(--panel);border:0;border-radius:0;padding:12px 14px}
+.metric label{font-size:10px;letter-spacing:.045em}.metric strong{font-size:19px;letter-spacing:-.025em}
+.pill{border-radius:5px;background:#151c24;border-color:#303b49;color:#a9b5c3;padding:3px 7px}
+.thesis{background:#15191f;border:1px solid #303844;border-radius:9px}
+.thesishead strong{color:#e2e8ef}.thesistxt{color:#c5cfda;font-size:12px}
+.detail{background:#0d1218;border-color:#252e39;border-radius:7px}.detail label{color:#8592a2}.detail p{color:#c6d0db}
+.btn,.link{background:#151b23;border-color:#303b48;border-radius:6px;color:#dce3eb}
+.btn.gold{background:#826331;border-color:#a17d3e;color:#fff4dc}
+.btn.danger{background:#572b30;border-color:#7c4048;color:#ffe0e1}
+.btn:hover,.link:hover{border-color:#627184}
+.chatpanel{position:sticky;top:76px;height:calc(100vh - 104px);min-height:620px;max-height:920px}
+.chatpanel .panelhead{flex:0 0 auto}
+.chatlog{height:auto;flex:1;min-height:320px;padding:18px 16px;gap:13px;background:#0d1218;scroll-behavior:smooth}
+.bubble{max-width:90%;font-size:13px;line-height:1.58;padding:11px 13px;border-radius:12px}
+.bubble.ai{background:#171e27;border:1px solid #293441;color:#e0e7ef;border-bottom-left-radius:4px}
+.bubble.user{background:#202b38;border:1px solid #34485d;color:#eef4fa;border-bottom-right-radius:4px}
+.bubble .time{font-size:10px;color:#8391a0}
+.composer{background:#11171f;border-top:1px solid var(--line);padding:12px}
+.composer form{align-items:flex-end}
+.composer textarea{min-height:48px;max-height:150px;background:#0c1117;border-color:#303b48;border-radius:8px;padding:12px;line-height:1.5}
+.composer textarea:focus{border-color:#71869c}
+.composer .btn{min-height:46px;min-width:72px}
+.hint{font-size:10px;color:#8592a2}
+.feed{height:310px;padding:4px 14px}.event{padding:10px 0}.eventtitle{font-size:11px}.eventmsg{font-size:11px;color:#b8c4d1}
+.news{max-height:180px;font-size:11px;color:#bdc8d4}
+.quickprompts{display:flex;gap:6px;flex-wrap:wrap;padding:9px 12px 0;background:#0d1218}
+.quickprompts button{font-size:10px;padding:6px 9px;border-radius:16px;background:#151d26;border:1px solid #2b3642;color:#aebbc9}
+.quickprompts button:hover{border-color:#697b8e;color:#e4ebf2}
+.typing{display:inline-flex;align-items:center;gap:5px;color:#a8b5c3}
+.typing span{width:5px;height:5px;border-radius:50%;background:#9ba9b9;animation:bxPulse 1s infinite ease-in-out}
+.typing span:nth-child(2){animation-delay:.15s}.typing span:nth-child(3){animation-delay:.3s}
+@keyframes bxPulse{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
+.statusline .dot.live{box-shadow:0 0 0 3px #34b6a01a}
+@media(max-width:940px){.grid{grid-template-columns:1fr}.chatpanel{position:relative;top:auto;height:680px;min-height:560px;max-height:none}.chatlog{min-height:300px}.feed{height:250px}}
+@media(max-width:560px){.shell{padding:10px}.top{position:static;align-items:flex-start}.toplinks{justify-content:flex-start}.metrics{grid-template-columns:repeat(2,1fr)}.chatpanel{height:70vh;min-height:520px}.bubble{max-width:96%}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+
 </style>
 </head>
 <body>
@@ -72,7 +122,13 @@
     </div>
 
     <section class="panel chatpanel">
-      <div class="panelhead"><h2>Talk to your trader</h2><span class="pill" id="chatModel">Groq assistant</span></div>
+      <div class="panelhead"><h2>Talk to your trader</h2><div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap"><span class="pill" id="chatStreamStatus">ENGINE FEED CONNECTING</span><span class="pill" id="chatModel">Groq assistant</span></div></div>
+      <div class="quickprompts" id="quickPrompts">
+        <button type="button" data-prompt="Give me your current XAUUSD market thesis and what would invalidate it.">Current thesis</button>
+        <button type="button" data-prompt="Why are you waiting or choosing NO ENTRY right now?">Why no entry?</button>
+        <button type="button" data-prompt="Summarise today's trades, realised P/L and any open exposure.">Trade summary</button>
+        <button type="button" data-prompt="What are the next events and market conditions you are monitoring?">What next?</button>
+      </div>
       <div class="chatlog" id="chatlog">
         <div class="bubble ai">I’m BULLIONYX. I monitor XAUUSD, report both entries and no-entry decisions, and keep the trade journal. Ask me what I’m doing, what I’ve done, why I am waiting, how the positions are performing, or what I plan to watch next.</div>
       </div>
@@ -112,6 +168,47 @@
   }
   function eventMessageKey(m){
     return String(m.at||"")+"|"+String(m.category||"")+"|"+String(m.content||"");
+  }
+  function appendEngineEvent(event){
+    const content=String(event.title||"Trader update")+"\n"+String(event.message||"");
+    const key=eventMessageKey({at:event.at,category:event.category,content:content});
+    if(renderedEventMessages.has(key))return;
+    renderedEventMessages.add(key);
+    bubble("assistant",content,event.at);
+    refreshFeed();
+  }
+  function connectEngineFeed(){
+    const scheme=location.protocol==="https:"?"wss:":"ws:";
+    const socket=new WebSocket(scheme+"//"+location.host+API_PREFIX+"/api/v1/ai/stream");
+    socket.onopen=function(){
+      $("chatStreamStatus").textContent="LIVE ENGINE FEED";
+      $("chatStreamStatus").style.color="#76d0bd";
+    };
+    socket.onmessage=function(message){
+      try{
+        const payload=JSON.parse(message.data);
+        if(payload.type==="activity"&&payload.event)appendEngineEvent(payload.event);
+        if(payload.type==="heartbeat")setText("chatStreamStatus","LIVE ENGINE FEED");
+      }catch(err){}
+    };
+    socket.onerror=function(){
+      $("chatStreamStatus").textContent="RECONNECTING";
+      $("chatStreamStatus").style.color="";
+    };
+    socket.onclose=function(){
+      $("chatStreamStatus").textContent="RECONNECTING";
+      $("chatStreamStatus").style.color="";
+      window.setTimeout(connectEngineFeed,2500);
+    };
+  }
+  function showTyping(){
+    const node=document.createElement("div");
+    node.className="bubble ai";node.id="chatTyping";
+    node.innerHTML='<span class="typing">BULLIONYX is thinking <span></span><span></span><span></span></span>';
+    $("chatlog").appendChild(node);$("chatlog").scrollTop=$("chatlog").scrollHeight;
+  }
+  function removeTyping(){
+    const node=$("chatTyping");if(node)node.remove();
   }
   function renderChat(messages){
     if(!Array.isArray(messages)||!messages.length)return;
@@ -239,12 +336,21 @@
   $("chatForm").addEventListener("submit",async function(event){
     event.preventDefault();if(busy)return;
     const input=$("message"),message=input.value.trim();if(!message)return;
-    busy=true;$("sendBtn").disabled=true;input.value="";bubble("user",message,new Date().toISOString());
+    busy=true;$("sendBtn").disabled=true;input.value="";bubble("user",message,new Date().toISOString());showTyping();
     try{
       const result=await api("/api/v1/ai/chat",{method:"POST",body:JSON.stringify({message:message})});
-      bubble("assistant",result.answer,result.at);refreshFeed();refreshStatus();
-    }catch(err){bubble("assistant","I could not reach the Groq chat service: "+err.message);}
+      removeTyping();bubble("assistant",result.answer,result.at);refreshFeed();refreshStatus();
+    }catch(err){removeTyping();bubble("assistant","I could not reach the Groq chat service: "+err.message);}
     finally{busy=false;$("sendBtn").disabled=false;input.focus();}
+  });
+  $("message").addEventListener("keydown",function(event){
+    if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();$("chatForm").requestSubmit();}
+  });
+  $("quickPrompts").addEventListener("click",function(event){
+    const button=event.target.closest("button[data-prompt]");
+    if(!button)return;
+    $("message").value=button.dataset.prompt||"";
+    $("chatForm").requestSubmit();
   });
   async function control(action,confirmation){
     if(confirmation&&!window.confirm(confirmation))return;
@@ -270,7 +376,7 @@
   $("resumeBtn").addEventListener("click",function(){control("resume_entries");});
   $("gracefulStopBtn").addEventListener("click",function(){control("stop_session","Stop this BULLIONYX session? New entries will stop and only positions opened by this session will be closed through the guarded MT5 demo adapter. Positions not owned by this session will not be touched.");});
   $("stopBtn").addEventListener("click",function(){control("emergency_stop","Emergency stop halts new autonomous activity without submitting new position closes. Existing broker-side SL/TP remain. Inspect MT5 positions immediately. Continue?");});
-  loadHistory();refreshStatus();refreshFeed();
+  loadHistory();refreshStatus();refreshFeed();connectEngineFeed();
   setInterval(refreshStatus,5000);setInterval(refreshFeed,8000);setInterval(refreshChatEvents,5000);
 })();
 </script>
