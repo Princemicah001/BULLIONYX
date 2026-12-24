@@ -121,6 +121,13 @@ Do not start the runner from old instructions or an old terminal process. Pull t
     git pull origin main
     source .venv/bin/activate
     python -m compileall -q gie scripts/run_xauusd_5h_demo.py
+    pytest -q
+
+Before enabling autonomous execution, run the no-order preflight:
+
+    python scripts/run_xauusd_5h_demo.py --preflight-only
+
+This checks the configured single Groq account/model, browser research and strict decision schema, along with the MT5 demo server, Algo Trading permission, XAUUSD quote and candle history. It does not submit a trade. Resolve every reported issue before starting a trading session.
 
 Then start the autonomous demo trader. It runs indefinitely until you request an orderly stop or emergency stop:
 
