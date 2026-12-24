@@ -7,9 +7,10 @@ modules. It does not reimplement broker connectivity, strategy, risk or orders.
 
 ChatGPT → private BULLIONYX Trading Connector → Streamable HTTP /mcp
 → gie.mcp_server → gie.trading.dashboard shared broker/runtime
-→ MT5Broker → local Wine/RPyC bridge → MetaTrader 5.
+→ supervised MT5 agent process → MT5Broker → local Wine/RPyC bridge → MetaTrader 5.
 
 The MCP service is deliberately separate from the GIE REST API/dashboard.
+The MT5 client is process-isolated by default. A blocked MT5/RPyC operation is bounded by the agent request deadline; an unresponsive agent is terminated and recreated on the next connection attempt. connector_status only reports connected after a live terminal/account heartbeat, verified demo mode, a fresh bid/ask and fresh M1 candles.
 Do not tunnel port 8000. Only expose the dedicated MCP listener on port 8765.
 
 ## Install
