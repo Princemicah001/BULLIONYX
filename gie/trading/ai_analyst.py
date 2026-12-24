@@ -171,7 +171,7 @@ def summarize_candles(rows: list[Any], timeframe: str, now: datetime | None = No
         "range_20_low": round(min(lows[-20:]),2) if lows else None,
         "recent_closed_ohlcv": [
             {k: (round(v,3) if k != "v" else round(v,1)) if isinstance(v,float) else v for k,v in row.items()}
-            for row in closed[-24:]
+            for row in closed[-16:]
         ],
     }
 
@@ -262,7 +262,7 @@ class AITradingAnalyst:
             briefing = str(response.choices[0].message.content or "").strip()
             payload = {"retrieved_at":utc_now().isoformat(),"provider":"groq_browser_search",
                        "status":"ok" if briefing else ("degraded" if headlines else "unavailable"),
-                       "briefing":briefing[:10000],"headlines":headlines,"model":self.model}
+                       "briefing":briefing[:6500],"headlines":headlines,"model":self.model}
             self._set("ai_news_cache",payload)
             record_activity(self.journal,{"category":"MARKET_RESEARCH","title":"Market/news briefing refreshed",
                 "message":briefing[:1400] or "Browser search returned an empty briefing.",
@@ -322,6 +322,33 @@ class AITradingAnalyst:
             "status":"success"})
         return payload
 
+    def _macro_observations(self) -> list[dict[str, Any]]:
+        """Expose raw values and timestamps for the latest slow-frequency context."""
+        series = ["DFII10", "DTWEXBGS", "DFF", "CPIAUCSL", "UNRATE", "VIXCLS"]
+        try:
+            from ..db import connect
+            with connect() as conn:
+                rows = conn.execute(
+                    """SELECT series_id, value, observed_at
+                         FROM market_observations
+                        WHERE provider='fred' AND series_id = ANY(%s)
+                        ORDER BY observed_at DESC
+                        LIMIT 30""",
+                    (series,),
+                ).fetchall()
+            return [
+                {
+                    "provider": "FRED",
+                    "series_id": row["series_id"],
+                    "value": float(row["value"]) if row["value"] is not None else None,
+                    "observed_at": str(row["observed_at"]),
+                }
+                for row in rows
+            ]
+        except Exception as exc:
+            log.debug("Raw macro observations unavailable: %s", exc)
+            return []
+
     def _research(self) -> list[dict[str, Any]]:
         try:
             from ..rag import retrieve
@@ -331,7 +358,7 @@ class AITradingAnalyst:
                      "published_at":str(r.get("published_at") or ""),
                      "score":r.get("combined_score"),
                      "scope":r.get("evidence_scope") or r.get("content_type"),
-                     "passage":str(r.get("content") or "")[:1500]} for r in rows]
+                     "passage":str(r.get("content") or "")[:900]} for r in rows]
         except Exception as exc:
             log.debug("RAG evidence skipped: %s",exc)
             return []
@@ -406,6 +433,7 @@ class AITradingAnalyst:
                 "digits":int(spec.digits),"point":float(spec.point),"contract_size":float(spec.contract_size),
                 "min_lot":float(spec.min_lot),"lot_step":float(spec.lot_step)},
             "timeframes":summaries,
+            "raw_macro_observations":self._macro_observations(),
             "stored_macro_assessment":{"real_yields":fundamental.real_yields,
                 "dollar_strength":fundamental.dollar_strength,"inflation_pressure":fundamental.inflation_pressure,
                 "fed_policy":fundamental.fed_policy,"employment":fundamental.employment,
