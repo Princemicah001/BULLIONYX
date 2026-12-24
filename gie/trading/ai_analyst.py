@@ -1050,7 +1050,7 @@ class AITradingAnalyst:
                 "_generated_at":utc_now().isoformat(),"_timeframes":summaries}
 
     async def analyze_market(self, price, spec, candles: dict[str,list[Any]], fundamental) -> dict[str,Any]:
-        summaries = {tf:summarize_candles(rows,tf) for tf,rows in candles.items() if tf in {"M1","M5","M15","H1","H4"}}
+        summaries = {tf:summarize_candles(rows,tf) for tf,rows in candles.items() if tf in {"M1","M5","M15","H1","H4","D1","W1"}}
         bar_key = summaries.get("M5",{}).get("latest_closed_at")
         cache = self._state("ai_market_decision_cache",{})
         monitor = self._state("ai_entry_review_monitor", {})
