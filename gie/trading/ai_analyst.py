@@ -331,13 +331,46 @@ class AITradingAnalyst:
                    for tf,n in required.items() if summaries.get(tf,{}).get("closed_candles",0)<n]
         if not self.configured:
             result = self._no_trade("Groq is not configured. No AI decision was generated.",summaries)
+            self._set("ai_latest_analysis", result)
             record_activity(self.journal,{"category":"DATA_WARNING","title":"NO ENTRY — Groq not configured","message":result["thesis"],"status":"warning"})
             return result
         if missing:
             result = self._no_trade("Incomplete MT5 chart history: "+", ".join(missing),summaries)
+            self._set("ai_latest_analysis", result)
             record_activity(self.journal,{"category":"NO_ENTRY","title":"NO ENTRY — chart history incomplete","message":result["thesis"],"status":"warning"})
             return result
         news = await self.refresh_news()
+        news_at = _as_utc(news.get("retrieved_at"))
+        news_age_seconds = (
+            (utc_now() - news_at).total_seconds() if news_at else float("inf")
+        )
+        max_news_age = max(
+            1800.0,
+            float(getattr(self.settings, "ai_news_refresh_seconds", 1800)) * 2.0,
+        )
+        if (
+            news.get("status") != "ok"
+            or news.get("provider") != "groq_browser_search"
+            or news_age_seconds > max_news_age
+        ):
+            reason = (
+                "NO ENTRY: verified Groq web research is unavailable or too old. "
+                f"News status={news.get('status')}; provider={news.get('provider')}; "
+                f"age_seconds={round(news_age_seconds, 1) if news_age_seconds != float('inf') else 'unknown'}. "
+                "The analyst will wait for a fresh browser-search briefing instead of treating GDELT titles as full news."
+            )
+            result = self._no_trade(reason, summaries)
+            result["_news_status"] = news.get("status")
+            result["_news_provider"] = news.get("provider")
+            result["_news_retrieved_at"] = news.get("retrieved_at")
+            self._set("ai_latest_analysis", result)
+            record_activity(self.journal, {
+                "category": "NO_ENTRY",
+                "title": "NO ENTRY — live news verification unavailable",
+                "message": reason,
+                "status": "warning",
+            })
+            return result
         context = {
             "instrument":"XAUUSD","timestamp_utc":utc_now().isoformat(),
             "broker_quote":{"bid":float(price.bid),"ask":float(price.ask),"mid":float(price.mid),
@@ -405,6 +438,7 @@ class AITradingAnalyst:
                 f"AI analysis failed ({type(exc).__name__}: {exc}). No entry was proposed; fixed-rule fallback is disabled.",
                 summaries)
             result["_error"] = f"{type(exc).__name__}: {exc}"
+            self._set("ai_latest_analysis", result)
             record_activity(self.journal,{"category":"DATA_WARNING","title":"NO ENTRY — AI analysis unavailable",
                 "message":result["thesis"],"status":"error","model":self.model})
             return result
