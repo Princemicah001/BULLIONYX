@@ -476,14 +476,14 @@ class GroqKeyPool:
                     with self._lock:
                         health["disabled"] = False
                         health["cooldown_until"] = 0.0
-                reservation = budget.reserve(160, "account_model_preflight")
+                reservation = budget.reserve(400, "account_model_preflight")
                 response = self._client(index).chat.completions.create(
                     model=model,
                     messages=[{
                         "role": "user",
                         "content": "Credential and model availability check. Reply with the single word READY.",
                     }],
-                    max_completion_tokens=96,
+                    max_completion_tokens=256,
                     extra_body={"reasoning_effort": "low", "include_reasoning": False},
                 )
                 choices = getattr(response, "choices", None) or []
