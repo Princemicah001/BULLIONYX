@@ -251,6 +251,8 @@ class AutonomousTrader:
                         log.warning("Evaluation skipped for %s [%s]: %s", sym, st.value, sym_exc)
                         continue
 
+                    tech = proposal.technical_signal
+                    fund = proposal.fundamental_assessment
                     sig_summary = {
                         "proposal_id": proposal.proposal_id,
                         "symbol": proposal.symbol,
@@ -264,7 +266,42 @@ class AutonomousTrader:
                         "confidence": proposal.confidence,
                         "rr": proposal.risk_reward_ratio,
                         "status": proposal.status.value,
+                        "rejection_reason": proposal.rejection_reason,
                         "reasoning": proposal.reasoning,
+                        "technical": ({
+                            "score": tech.technical_score,
+                            "evidence": list(tech.evidence or []),
+                            "atr": tech.atr,
+                            "invalidation": tech.invalidation,
+                            "timeframe_alignment": tech.timeframe_alignment,
+                            "market_regime": (
+                                tech.market_conditions.condition.value
+                                if tech.market_conditions else None
+                            ),
+                            "session": (
+                                tech.market_conditions.session
+                                if tech.market_conditions else None
+                            ),
+                        } if tech else None),
+                        "fundamental": ({
+                            "real_yields": fund.real_yields,
+                            "dollar_strength": fund.dollar_strength,
+                            "inflation_pressure": fund.inflation_pressure,
+                            "fed_policy": fund.fed_policy,
+                            "employment": fund.employment,
+                            "vix_market_stress": fund.vix_market_stress,
+                            "cftc_positioning": fund.cftc_positioning,
+                            "news_risk": fund.news_risk,
+                            "key_events": list(fund.key_events or []),
+                            "supporting_factors": list(fund.supporting_factors or []),
+                            "opposing_factors": list(fund.opposing_factors or []),
+                            "net_bias": fund.net_bias,
+                            "confidence": fund.confidence,
+                            "timestamp": (
+                                fund.timestamp.isoformat() if fund.timestamp else None
+                            ),
+                        } if fund else None),
+                        "conflicting_evidence": list(proposal.conflicting_evidence or []),
                         "timestamp": now.isoformat(),
                     }
                     self.status.last_signals[f"{sym}:{st.value}"] = sig_summary
