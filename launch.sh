@@ -54,7 +54,7 @@ import sys
 from urllib.parse import urlparse
 try:
     from dotenv import dotenv_values
-    raw = (dotenv_values(sys.argv[1]).get("DATABASE_URL") or "postgresql://localhost:5434/gie")
+    raw = (sys.argv and __import__("os").environ.get("DATABASE_URL")) or (dotenv_values(sys.argv[1]).get("DATABASE_URL") or "postgresql://localhost:5434/gie")
     parsed = urlparse(raw)
     print(parsed.hostname or "127.0.0.1")
 except Exception:
@@ -66,7 +66,7 @@ import sys
 from urllib.parse import urlparse
 try:
     from dotenv import dotenv_values
-    raw = (dotenv_values(sys.argv[1]).get("DATABASE_URL") or "postgresql://localhost:5434/gie")
+    raw = (sys.argv and __import__("os").environ.get("DATABASE_URL")) or (dotenv_values(sys.argv[1]).get("DATABASE_URL") or "postgresql://localhost:5434/gie")
     parsed = urlparse(raw)
     print(parsed.port or 5432)
 except Exception:
@@ -224,6 +224,7 @@ start_service() {
     if ! wait_for_port "$host" "$port" 35; then
       echo "  $name: did not open $host:$port. Recent log:"
       tail -n 35 "$logfile" 2>/dev/null || true
+      stop_service "$name"
       return 1
     fi
   fi
@@ -313,6 +314,7 @@ start_mt5_stack() {
   if ! wait_for_port "$MT5_HOST" "$MT5_PORT" 35; then
     echo "MT5 RPyC bridge did not open $MT5_HOST:$MT5_PORT." >&2
     tail -n 45 "$LOG_DIR/mt5-bridge.log" 2>/dev/null || true
+    stop_service mt5-bridge
     return 1
   fi
   echo "  MT5 bridge: listening at $MT5_HOST:$MT5_PORT"
