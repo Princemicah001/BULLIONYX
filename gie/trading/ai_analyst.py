@@ -1312,11 +1312,10 @@ class AITradingAnalyst:
             from ..db import connect
             with connect() as conn:
                 rows = conn.execute(
-                    """SELECT series_id, value, observed_at
+                    """SELECT DISTINCT ON (series_id) series_id, value, observed_at
                          FROM market_observations
                         WHERE provider='fred' AND series_id = ANY(%s)
-                        ORDER BY observed_at DESC
-                        LIMIT 30""",
+                        ORDER BY series_id, observed_at DESC""",
                     (series,),
                 ).fetchall()
             return [
