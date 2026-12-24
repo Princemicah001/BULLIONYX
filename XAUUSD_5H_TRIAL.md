@@ -51,7 +51,7 @@ python -m compileall -q gie scripts tests
 pytest -q
 ```
 
-The repository's GitHub Actions checks must also pass. The AI release-gate workflow tests analyst validation, single-account Groq operation and rate-limit handling without placing trades.
+Review the repository's existing GitHub checks when available, but do not treat an unavailable CI result as a successful test. The local preflight and broker smoke test below are still required.
 
 ## 3. Run the non-trading preflight
 
