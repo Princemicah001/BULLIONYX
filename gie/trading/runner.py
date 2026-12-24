@@ -88,7 +88,7 @@ class AutonomousTrader:
         if auto_execute and self.settings.broker_type == "mt5_demo":
             if not _autonomous_demo_enabled():
                 raise BrokerError(
-                    "MT5 demo autonomy is disabled. Set BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true "
+                    "Autonomous execution is disabled for MT5 demo until BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true "
                     "after verifying the configured demo account."
                 )
             if self.settings.allow_live_trading or not self.settings.require_human_approval:
