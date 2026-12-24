@@ -1032,7 +1032,7 @@ class AITradingAnalyst:
         interval = int(getattr(self.settings, "ai_news_refresh_seconds", 1800))
         cached = self._state("ai_news_cache", {})
         cached_at = _as_utc(cached.get("retrieved_at")) if isinstance(cached,dict) else None
-        headlines = self._gdelt_headlines()
+        headlines = await asyncio.to_thread(self._gdelt_headlines)
         cached_headlines = cached.get("headlines", []) if isinstance(cached, dict) else []
         old_signatures = {
             (str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("published_at") or ""))
@@ -1284,7 +1284,7 @@ class AITradingAnalyst:
             (str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("published_at") or ""))
             for row in old_news_rows if isinstance(row, dict)
         }
-        fresh_news_rows = self._gdelt_headlines(limit=6)
+        fresh_news_rows = await asyncio.to_thread(self._gdelt_headlines, 6)
         news_event = any(
             (str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("published_at") or ""))
             not in old_news_signatures
@@ -1325,7 +1325,11 @@ class AITradingAnalyst:
             remember_review(60.0)
             record_activity(self.journal,{"category":"NO_ENTRY","title":"NO ENTRY — chart history incomplete","message":result["thesis"],"status":"warning"})
             return result
-        news = await self.refresh_news()
+        news, raw_macro_observations, retrieved_research = await asyncio.gather(
+            self.refresh_news(),
+            asyncio.to_thread(self._macro_observations),
+            asyncio.to_thread(self._research),
+        )
         news_at = _as_utc(news.get("retrieved_at"))
         news_age_seconds = (
             (utc_now() - news_at).total_seconds() if news_at else float("inf")
@@ -1379,14 +1383,14 @@ class AITradingAnalyst:
                 "min_lot":float(spec.min_lot),"lot_step":float(spec.lot_step)},
             "timeframes":summaries,
             "review_trigger_reasons":review_trigger_reasons,
-            "raw_macro_observations":self._macro_observations(),
+            "raw_macro_observations":raw_macro_observations,
             "stored_macro_assessment":{"real_yields":fundamental.real_yields,
                 "dollar_strength":fundamental.dollar_strength,"inflation_pressure":fundamental.inflation_pressure,
                 "fed_policy":fundamental.fed_policy,"employment":fundamental.employment,
                 "vix_market_stress":fundamental.vix_market_stress,"cftc_positioning":fundamental.cftc_positioning,
                 "net_bias":fundamental.net_bias,"confidence":fundamental.confidence,
                 "supporting":fundamental.supporting_factors,"opposing":fundamental.opposing_factors},
-            "recent_news":news,"retrieved_research":self._research(),
+            "recent_news":news,"retrieved_research":retrieved_research,
             "owner_guidance":self._state("ai_user_guidance",[])[-12:],
             "hard_limits_read_only":{"min_reward_risk":float(self.settings.min_risk_reward_ratio),
                 "max_spread_points":float(self.settings.max_spread_points),
