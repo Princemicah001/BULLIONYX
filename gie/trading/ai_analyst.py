@@ -1356,7 +1356,10 @@ Return only the strict JSON schema."""
             })
             if result["action"] == "close":
                 minimum = float(getattr(self.settings, "ai_exit_min_confidence", 0.80))
-                if not result.get("thesis_invalidated") or confidence < minimum:
+                if price.is_stale(self.settings.max_tick_age_seconds):
+                    result["execution_eligible"] = False
+                    result["execution_block_reason"] = "Broker quote is stale; AI-directed close is blocked until a fresh quote is available."
+                elif not result.get("thesis_invalidated") or confidence < minimum:
                     result["execution_eligible"] = False
                     result["execution_block_reason"] = (
                         "Close recommendation did not meet thesis-invalidation and confidence requirements."
