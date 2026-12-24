@@ -150,21 +150,21 @@ tr:hover td{background:rgba(255,255,255,.018)}
     </div>
 
     <div class="card">
-      <h3>Autonomous Control (Setups + Scalp)</h3>
-      <div class="sub">Runs continuous analysis, risk checks, BE/trailing stops, and demo execution.</div>
+      <h3>Autonomous XAUUSD Trading</h3>
+      <div class="sub">AI-led trading runs continuously until you stop it. BULLIONYX evaluates XAUUSD, submits eligible demo trades, and manages its own open positions under hard risk limits.</div>
       <div class="actions" style="margin-top:12px;">
-        <select id="modeSelect">
-          <option value="both" selected>Both (Setup + Scalp)</option>
-          <option value="setup">Setups Only (M15/H1)</option>
-          <option value="scalp">Scalping Only (M5/M15)</option>
-        </select>
-        <input type="number" id="pollSec" value="10" min="2" style="width:70px;" title="Poll seconds">
+        <label class="sub" for="pollSec">Cycle interval</label>
+        <input type="number" id="pollSec" value="10" min="1" max="60" step="1" style="width:72px;" title="Runner cycle interval in seconds">
+        <span class="sub">seconds</span>
       </div>
       <div class="actions">
-        <button class="btn-success" onclick="startRunner()">Start Autonomous</button>
-        <button class="btn-outline" onclick="stopRunner()">Stop</button>
+        <button class="btn-success" id="startAutoBtn" onclick="startRunner()">Start AutoTrading</button>
+        <button class="btn-outline" id="pauseEntriesBtn" onclick="pauseRunner()" disabled>Pause Entries</button>
+        <button class="btn-outline" id="resumeEntriesBtn" onclick="resumeRunner()" disabled>Resume Entries</button>
+        <button class="btn-danger" id="stopAutoBtn" onclick="stopRunner()" disabled>Stop Automation</button>
       </div>
-      <div class="sub" id="runnerStats" style="margin-top:10px;">Cycles: 0 | Executed: 0 | Rejected: 0</div>
+      <div class="sub" id="runnerStats" style="margin-top:10px;">Engine stopped · No autonomous orders will be submitted.</div>
+      <div class="sub" id="runnerProtectionNote" style="margin-top:6px;">Pause Entries keeps position management running. Stop Automation halts AI management and leaves open positions at MT5 with their existing broker-side SL/TP.</div>
       <hr style="border:none;border-top:1px solid #222938;margin:14px 0;">
       <h3>Manual Evaluation</h3>
       <div class="actions">
@@ -379,10 +379,18 @@ async function loadCandles() {
   } catch (e) { console.debug(e); }
 }
 function renderRunner(r) {
+  const running = !!r.running;
+  const paused = !!r.entry_scanning_paused;
   const b = document.getElementById('runnerBadge');
-  b.textContent = r.running ? `AUTO ${r.mode.toUpperCase()} ON` : 'RUNNER STOPPED';
-  b.className = 'badge ' + (r.running ? 'open' : '');
-  document.getElementById('runnerStats').textContent = `Cycles: ${r.cycles_completed} | Executed: ${r.trades_executed} | Rejected: ${r.trades_rejected}` + (r.last_error ? ` | Note: ${r.last_error}` : '');
+  b.textContent = running ? (paused ? 'AUTO · ENTRIES PAUSED' : 'AUTOTRADING ON') : 'AUTOTRADING OFF';
+  b.className = 'badge ' + (running && !paused ? 'open' : '');
+  document.getElementById('startAutoBtn').disabled = running || !!r.emergency_shutdown;
+  document.getElementById('pauseEntriesBtn').disabled = !running || paused;
+  document.getElementById('resumeEntriesBtn').disabled = !running || !paused || !!r.emergency_shutdown;
+  document.getElementById('stopAutoBtn').disabled = !running;
+  const stats = `Cycles: ${r.cycles_completed || 0} · Opened: ${r.trades_executed || 0} · Rejected: ${r.trades_rejected || 0}`;
+  const state = !running ? 'Engine stopped' : paused ? 'Engine running · new entries paused · open positions still managed' : 'Engine running continuously · autonomous entries and position management active';
+  document.getElementById('runnerStats').textContent = state + ' · ' + stats + (r.last_error ? ` · ${r.last_error}` : '');
 }
 async function refreshAll() {
   try {
@@ -472,14 +480,40 @@ async function executeProp(id) {
   catch (e) { toast(e.message, 'error'); }
 }
 async function startRunner() {
-  const mode = document.getElementById('modeSelect').value;
-  const poll = parseFloat(document.getElementById('pollSec').value) || 10;
-  try { const r = await api('/runner/start', {method:'POST', body: JSON.stringify({mode, poll_seconds:poll, auto_execute:true})}); renderRunner(r); toast(`Autonomous ${mode} started`, 'success'); }
-  catch (e) { toast(e.message, 'error'); }
+  if (!window.confirm('Start continuous autonomous XAUUSD trading on the verified MT5 DEMO account? BULLIONYX will open and manage eligible positions under the configured risk limits until you stop automation.')) return;
+  const poll = Math.max(1, Math.min(60, parseFloat(document.getElementById('pollSec').value) || 10));
+  const button = document.getElementById('startAutoBtn');
+  button.disabled = true;
+  try {
+    const r = await api('/runner/start', {method:'POST', body: JSON.stringify({mode:'both', symbols:['XAUUSD'], poll_seconds:poll, auto_execute:true})});
+    renderRunner(r);
+    toast('Autonomous XAUUSD trading started', 'success');
+  } catch (e) {
+    button.disabled = false;
+    toast(e.message, 'error');
+  }
+}
+async function pauseRunner() {
+  try {
+    await api('/ai/control', {method:'POST', body:JSON.stringify({action:'pause_entries'})});
+    await refreshAll();
+    toast('New entries paused; position management continues');
+  } catch (e) { toast(e.message, 'error'); }
+}
+async function resumeRunner() {
+  try {
+    await api('/ai/control', {method:'POST', body:JSON.stringify({action:'resume_entries'})});
+    await refreshAll();
+    toast('Autonomous entry scanning resumed');
+  } catch (e) { toast(e.message, 'error'); }
 }
 async function stopRunner() {
-  try { const r = await api('/runner/stop', {method:'POST'}); renderRunner(r); toast('Autonomous runner stopped'); }
-  catch (e) { toast(e.message, 'error'); }
+  if (!window.confirm('Stop the autonomous engine? No new trades will be opened. Existing positions will remain at MT5 with their broker-side SL/TP; AI review and trailing management will pause.')) return;
+  try {
+    const r = await api('/runner/stop', {method:'POST'});
+    renderRunner({...r, running:false});
+    toast('Autonomous engine stopping; open positions remain protected by broker-side SL/TP');
+  } catch (e) { toast(e.message, 'error'); }
 }
 async function toggleKillSwitch() {
   try {
