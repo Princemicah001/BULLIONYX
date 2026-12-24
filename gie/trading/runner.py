@@ -72,7 +72,7 @@ class AutonomousTrader:
         symbol: str | None = None,
         symbols: list[str] | None = None,
         poll_seconds: float | None = None,
-        auto_execute: bool = True,
+        auto_execute: bool = False,
         settings=None,
     ):
         self.settings = settings or get_settings()
