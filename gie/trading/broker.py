@@ -1203,6 +1203,28 @@ class MT5Broker(Broker):
             raise BrokerError(f"MT5 quote is stale ({age:.1f}s old; maximum {max_age:.1f}s)")
         return price
 
+    async def get_terminal_status(self) -> dict[str, Any]:
+        """Return MT5 terminal permissions; fail closed when unavailable."""
+        if self.process_isolated:
+            return await self._agent_call("get_terminal_status")
+        if not self._connected:
+            raise BrokerNotConnected("MT5 broker is not connected")
+
+        def _fetch():
+            info = self._mt5.terminal_info()
+            if info is None:
+                raise BrokerError("MT5 terminal_info() returned None")
+            return {
+                "connected": bool(getattr(info, "connected", False)),
+                "trade_allowed": bool(getattr(info, "trade_allowed", False)),
+                "tradeapi_disabled": bool(getattr(info, "tradeapi_disabled", True)),
+                "name": str(getattr(info, "name", "") or ""),
+                "company": str(getattr(info, "company", "") or ""),
+                "build": int(getattr(info, "build", 0) or 0),
+            }
+
+        return await self._run(_fetch)
+
     async def get_positions(self, symbol: str | None = None) -> list[BrokerPosition]:
         if self.process_isolated: return await self._agent_call("get_positions", symbol)
         if not self._connected:
@@ -1637,7 +1659,7 @@ def _mt5_agent_worker(connection, broker_config: dict[str, Any]) -> None:
                     break
                 allowed = {
                     "is_connected", "resolve_symbol", "get_account",
-                    "get_instrument_spec", "get_price", "get_positions",
+                    "get_instrument_spec", "get_price", "get_terminal_status", "get_positions",
                     "get_orders", "place_order", "close_position",
                     "modify_position", "cancel_order", "get_candles",
                     "get_history_deals",
