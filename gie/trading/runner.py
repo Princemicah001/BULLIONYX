@@ -607,6 +607,12 @@ class AutonomousTrader:
 
                 results.append(res)
                 cycles += 1
+                if res.get("status") == "halted" or res.get("halted"):
+                    self.status.last_error = str(
+                        res.get("reason") or res.get("halted") or "Safety gate halted the AI runner."
+                    )
+                    log.error("Autonomous AI runner halted by safety gate: %s", self.status.last_error)
+                    break
                 if max_cycles is not None and cycles >= max_cycles:
                     break
 
