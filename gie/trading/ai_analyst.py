@@ -233,7 +233,7 @@ class GroqKeyPool:
                  max_concurrent: int, budgets: list[GroqOrgBudget]):
         if len(keys) != 1:
             raise ValueError(
-                "BULLIONYX requires exactly one active Groq account credential per deployment."
+                "BULLIONYX does not pool API keys across accounts; configure exactly one active Groq account credential per deployment."
             )
         self.keys = list(keys)
         self.base_url = base_url
