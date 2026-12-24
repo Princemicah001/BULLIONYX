@@ -243,145 +243,37 @@ table{width:100%;border-collapse:collapse}
   *,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}
 }
 
+
+:root{--app-bg:#0a111a;--panel:#111923;--panel-raised:#172230;--panel-soft:#0d151f;--line:#263545;--text:#eaf0f7;--muted:#91a0b2;--accent:#2f80ed;--accent-strong:#246bd0;--positive:#39b98a;--negative:#e46b73;--warning:#e6b65e;--header-bg:rgba(10,17,26,.94);--chart-bg:#0b121b;--chart-grid:#1a2a39;--chart-text:#9aabba;--chart-border:#253648}
+html,body{background:var(--app-bg);color:var(--text)}body{font-size:13px;line-height:1.45}.container{width:min(100%,1880px);max-width:1880px;padding:16px clamp(12px,2vw,30px) 38px}
+.topbar{position:sticky;top:0;z-index:50;display:flex;align-items:center;justify-content:space-between;gap:18px;margin:0 0 16px;padding:12px 0;background:var(--header-bg);border-bottom:1px solid var(--line);backdrop-filter:blur(18px)}.brand-lockup{display:flex;align-items:center;gap:11px}.brand-mark{width:37px;height:37px;border:1px solid #315475;border-radius:11px;background:linear-gradient(145deg,#163a60,#102236);display:grid;place-items:center;color:#a9d0ff;font-weight:800}.brand-copy h1{font-size:16px;letter-spacing:.09em;color:var(--text)}.brand-copy .sub{font-size:10px}.main-nav{display:flex;gap:5px}.main-nav a{padding:8px 11px;border-radius:7px;color:var(--muted);text-decoration:none;font-size:11px}.main-nav a:hover,.main-nav a.active{background:var(--panel-raised);color:var(--text)}.header-right{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.theme-control{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:10px}.status{font-size:11px;color:var(--muted)}.dot{width:7px;height:7px;background:var(--positive);box-shadow:0 0 0 3px #39b98a22}.dot.off{background:var(--negative);box-shadow:0 0 0 3px #e46b7322}.ai-link{padding:8px 12px;border-radius:7px;background:var(--accent-strong);color:white;text-decoration:none;font-size:11px;font-weight:700}
+.hero-grid{display:grid;grid-template-columns:minmax(220px,.72fr) minmax(450px,1.72fr) minmax(270px,.86fr);gap:12px;align-items:stretch;margin-bottom:13px}.card{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;color:var(--text)}.card h3{font-size:10px;letter-spacing:.09em;color:var(--muted);font-weight:750;margin:0 0 12px;text-transform:uppercase}.account-panel{display:flex;flex-direction:column;justify-content:space-between;min-height:500px;background:linear-gradient(160deg,#142b43,#111e2c 58%,#111923);border-color:#29445f}.panel-kicker{font-size:9px;color:#8fb9e9;letter-spacing:.15em;font-weight:800;margin-bottom:12px}.account-main-label{font-size:11px;color:#a9bbcf}.account-main-value{font-size:clamp(27px,2.8vw,39px);font-weight:720;color:#f2f7fd;margin:5px 0;overflow-wrap:anywhere}.account-meta{font-size:10px;color:#93a8bc;line-height:1.6}.account-divider{height:1px;background:#bdd6ef22;margin:17px 0}.account-stat-list{display:grid;gap:16px}.account-stat label{display:block;color:#93a8bc;font-size:10px;margin-bottom:3px}.account-stat strong{display:block;color:#f0f5fb;font-size:14px}.account-stat small{display:block;color:#8da3b9;font-size:9px;margin-top:2px}
+.chart-panel{display:flex;flex-direction:column;min-height:500px;padding:15px 16px 12px}.chart-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}.chart-title-wrap{display:flex;align-items:center;gap:9px}.instrument-mark{width:31px;height:31px;border-radius:9px;display:grid;place-items:center;background:#25384d;border:1px solid #38516a;color:#d8eaff;font-weight:800;font-size:10px}.chart-title{font-size:13px;font-weight:750}.chart-subtitle{font-size:9px;color:var(--muted)}.chart-tools{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.chart-tools select{min-width:118px}.chart-fullscreen{background:var(--panel-raised);border:1px solid var(--line);color:var(--text);min-height:35px}.price-row{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:2px 0 10px}.price-big{font-size:clamp(26px,3vw,36px);font-weight:690;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.price-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.badge{display:inline-flex;padding:4px 8px;border-radius:6px;border:1px solid var(--line);background:var(--panel-raised);color:var(--muted);font-size:9px;font-weight:750;white-space:nowrap}.badge.buy,.badge.open,.badge.filled{background:#39b98a1f;color:#65d5aa;border-color:#39b98a55}.badge.sell,.badge.failed,.badge.rejected_risk,.badge.rejected_human{background:#e46b731f;color:#f28d94;border-color:#e46b7355}.badge.pending_approval{background:#e6b65e1f;color:#e9c477;border-color:#e6b65e55}
+.chart-surface{flex:1;height:clamp(330px,42vh,520px);min-height:330px;position:relative;background:var(--chart-bg);border:1px solid var(--chart-border);border-radius:8px;overflow:hidden}#tvChart{height:100%;width:100%;display:none}#chartFallback{height:100%;width:100%;display:block;background:var(--chart-bg);border:0}.chart-footer{display:flex;justify-content:space-between;gap:10px;margin-top:8px;color:var(--muted);font-size:9px}.chart-data-status{display:flex;align-items:center;gap:7px}.chart-data-status:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--positive)}.chart-data-status.waiting:before{background:var(--warning)}.chart-attribution{font-size:9px}.chart-attribution a{color:#91acd0;text-decoration:none}
+.side-stack{display:flex;min-width:0}.engine-card{flex:1;display:flex;flex-direction:column}.engine-heading{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:10px}.engine-heading h3{margin:0}.engine-description{font-size:10px;color:var(--muted);line-height:1.6;margin-bottom:12px}.engine-actions{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:8px}.engine-actions button{width:100%;font-size:10px;min-height:36px;padding:8px 6px}.engine-actions #stopAutoBtn{grid-column:1/-1}.actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:8px}.engine-card hr{border:0;border-top:1px solid var(--line);margin:14px 0}.last-analysis{font-size:10px;line-height:1.6;background:var(--panel-soft);border:1px solid var(--line);border-radius:8px;padding:10px;min-height:56px;overflow-wrap:anywhere}.manual-scan{display:flex;gap:7px;margin-top:8px}.manual-scan button{flex:1;font-size:9px}
+.content-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:12px;margin-bottom:12px}.full-table{margin-bottom:12px}.table-heading{display:flex;justify-content:space-between;gap:12px;margin-bottom:10px}.table-heading h3{margin:0}table{width:100%;border-collapse:collapse;font-size:11px;min-width:700px}th{font-size:9px;letter-spacing:.075em;text-transform:uppercase;color:var(--muted);padding:10px 9px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap;background:var(--panel-soft)}td{padding:10px 9px;border-bottom:1px solid var(--line);color:var(--text);white-space:nowrap}.card:has(table){overflow-x:auto}.performance-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-top:15px}.performance-grid>div{background:var(--panel-soft);border:1px solid var(--line);border-radius:8px;padding:10px}.performance-grid strong{display:block;margin-top:4px;font-size:13px}.value{font-size:22px;font-weight:700}.sub{font-size:10px;color:var(--muted);line-height:1.5}.btn-primary{background:var(--accent-strong);color:white}.btn-success{background:#198566;color:white}.btn-danger{background:#a9434a;color:white}.btn-amber{background:#9a6b2b;color:white}.btn-outline{background:var(--panel-raised);border:1px solid var(--line);color:var(--text)}select,input{background:var(--panel-soft);border:1px solid var(--line);border-radius:7px;color:var(--text);padding:8px 10px;min-height:35px;font-size:10px}.toast{background:var(--panel);border:1px solid var(--line);box-shadow:0 14px 36px #0005}
+#chartPanel:fullscreen{width:100vw;height:100vh;margin:0;padding:16px 20px;border:0;border-radius:0;display:flex;flex-direction:column;background:var(--app-bg)}#chartPanel:fullscreen .chart-surface{height:auto;min-height:0;flex:1}
+@media(max-width:1380px){.hero-grid{grid-template-columns:minmax(210px,.7fr) minmax(430px,1.5fr)}.side-stack{grid-column:1/-1}.engine-actions{grid-template-columns:repeat(4,minmax(0,1fr))}.engine-actions #stopAutoBtn{grid-column:auto}}
+@media(max-width:980px){.main-nav{display:none}.hero-grid{grid-template-columns:1fr}.account-panel{min-height:0}.account-stat-list{grid-template-columns:repeat(2,minmax(0,1fr))}.chart-surface{height:390px;min-height:300px}.content-grid{grid-template-columns:1fr}}
+@media(max-width:640px){.container{padding:8px}.topbar{position:relative;flex-wrap:wrap;gap:9px}.brand-lockup{flex:1}.header-right{width:100%;justify-content:space-between;gap:7px}.hero-grid,.content-grid{gap:8px;margin-bottom:8px}.card{padding:12px;border-radius:9px}.chart-panel{padding:11px}.chart-tools{width:100%;justify-content:space-between}.chart-tools select{flex:1}.price-row{align-items:flex-start;flex-direction:column;gap:5px}.chart-surface{height:320px;min-height:270px}.engine-actions{grid-template-columns:1fr 1fr}.engine-actions #stopAutoBtn{grid-column:1/-1}.performance-grid{grid-template-columns:repeat(2,1fr)}#chartPanel:fullscreen{padding:9px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
+
 </style>
 </head>
-<body>
-<div class="container">
-  <header>
-    <div>
-      <h1>BULLIONYX — Autonomous XAUUSD Engine</h1>
-      <div class="sub" id="envInfo">Setups + Scalping • Deterministic Risk Controls • Demo Environment</div>
-    </div>
-    <div class="header-right">
-      <div class="theme-control">
-        <label for="themeSelect">Appearance</label>
-        <select id="themeSelect" aria-label="Choose dashboard theme">
-          <option value="dark">Dark</option>
-          <option value="light">Light</option>
-          <option value="evening">Evening</option>
-          <option value="morning">Morning</option>
-        </select>
-      </div>
-      <a href="/dashboard/ai" class="btn-primary ai-link" style="text-decoration:none;">AI Trader</a>
-      <div class="status"><div class="dot off" id="connDot"></div><span id="connText">Connecting...</span></div>
-      <div class="status"><span class="badge" id="runnerBadge">AUTOTRADING OFF</span></div>
-      <button class="btn-danger" id="killBtn" onclick="toggleKillSwitch()">Kill Switch: OFF</button>
-    </div>
-  </header>
-
-  <div class="grid-4">
-    <div class="card"><h3>Balance</h3><div class="value" id="balance">—</div><div class="sub" id="acctMeta">USD</div></div>
-    <div class="card"><h3>Equity</h3><div class="value" id="equity">—</div><div class="sub" id="equityDelta">—</div></div>
-    <div class="card"><h3>Free Margin</h3><div class="value" id="freeMargin">—</div><div class="sub" id="marginLvl">—</div></div>
-    <div class="card"><h3>Daily Loss / Peak</h3><div class="value" id="dailyLoss">—</div><div class="sub" id="peakEq">—</div></div>
-  </div>
-
-  <div class="grid-main">
-    <div class="card">
-      <h3>
-        <span id="chartTitle">XAUUSD Live Chart</span>
-        <span style="display:flex;gap:6px;align-items:center;">
-          <select id="tfSelect" onchange="loadCandles()">
-            <option value="M1">M1 (Scalp)</option>
-            <option value="M5">M5 (Scalp)</option>
-            <option value="M15" selected>M15 (Setup)</option>
-            <option value="H1">H1 (Trend)</option>
-            <option value="H4">H4 (Macro trend)</option>
-          </select>
-          <span class="badge" id="spreadBadge">Spread: —</span>
-        </span>
-      </h3>
-      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;">
-        <div class="price-big" id="priceDisplay">—</div>
-        <div class="sub" id="bidAsk">Bid — / Ask —</div>
-      </div>
-      <div class="chart-surface">
-        <div id="tvChart" aria-label="XAUUSD TradingView Lightweight Chart"></div>
-        <canvas id="chartFallback" width="1200" height="360" aria-label="Fallback XAUUSD candlestick chart"></canvas>
-      </div>
-      <div class="chart-attribution">Charting by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a> · broker-sourced MT5 data</div>
-    </div>
-
-    <div class="card">
-      <h3>Autonomous XAUUSD Trading</h3>
-      <div class="sub">AI-led trading runs continuously until you stop it. BULLIONYX evaluates XAUUSD, submits eligible demo trades, and manages its own open positions under hard risk limits.</div>
-      <div class="actions" style="margin-top:12px;">
-        <label class="sub" for="pollSec">Cycle interval</label>
-        <input type="number" id="pollSec" value="10" min="1" max="60" step="1" style="width:72px;" title="Runner cycle interval in seconds">
-        <span class="sub">seconds</span>
-      </div>
-      <div class="actions">
-        <button class="btn-success" id="startAutoBtn" onclick="startRunner()">Start AutoTrading</button>
-        <button class="btn-outline" id="pauseEntriesBtn" onclick="pauseRunner()" disabled>Pause Entries</button>
-        <button class="btn-outline" id="resumeEntriesBtn" onclick="resumeRunner()" disabled>Resume Entries</button>
-        <button class="btn-danger" id="stopAutoBtn" onclick="stopRunner()" disabled>Stop Automation</button>
-      </div>
-      <div class="sub" id="runnerStats" style="margin-top:10px;">Engine stopped · No autonomous orders will be submitted.</div>
-      <div class="sub" id="runnerProtectionNote" style="margin-top:6px;">Pause Entries keeps position management running. Stop Automation halts AI management and leaves open positions at MT5 with their existing broker-side SL/TP.</div>
-      <hr style="border:none;border-top:1px solid #222938;margin:14px 0;">
-      <h3>Manual Evaluation</h3>
-      <div class="actions">
-        <button class="btn-primary" onclick="evaluateMode('setup')">Scan Setup</button>
-        <button class="btn-amber" onclick="evaluateMode('scalp')">Scan Scalp</button>
-        <button class="btn-outline" onclick="refreshAll()">Refresh</button>
-      </div>
-      <div class="sub" id="lastEvalBox" style="margin-top:10px;line-height:1.4;">No recent scan.</div>
-    </div>
-  </div>
-
-  <div class="card" style="margin-bottom:16px;">
-    <h3>Trade Proposals (Persistent Queue)</h3>
-    <table>
-      <thead><tr><th>ID</th><th>Mode/TF</th><th>Dir</th><th>Entry</th><th>SL</th><th>TP</th><th>Lots</th><th>R:R</th><th>Conf</th><th>Status</th><th>Actions</th></tr></thead>
-      <tbody id="proposalsBody"><tr><td colspan="11" style="text-align:center;color:#64748b;">No proposals yet</td></tr></tbody>
-    </table>
-  </div>
-
-  <div class="card" style="margin-bottom:16px;">
-    <h3>Open Positions</h3>
-    <table>
-      <thead><tr><th>Ticket</th><th>Symbol</th><th>Type</th><th>Lots</th><th>Open</th><th>Current</th><th>SL / TP</th><th>Profit</th></tr></thead>
-      <tbody id="positionsBody"><tr><td colspan="8" style="text-align:center;color:#64748b;">No open positions</td></tr></tbody>
-    </table>
-  </div>
-
-  <div class="grid-2">
-    <div class="card">
-      <h3>Performance Analytics</h3>
-      <div class="value" id="perfPnl">—</div>
-      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px;">
-        <div><div class="sub">Win Rate</div><div id="perfWin" style="font-weight:700;">—</div></div>
-        <div><div class="sub">Profit Factor</div><div id="perfPF" style="font-weight:700;">—</div></div>
-        <div><div class="sub">Max DD %</div><div id="perfDD" style="font-weight:700;">—</div></div>
-        <div><div class="sub">Sharpe</div><div id="perfSharpe" style="font-weight:700;">—</div></div>
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>Backtest / Walk-Forward</h3>
-      <div class="actions">
-        <select id="btMode"><option value="setup">Setup</option><option value="scalp">Scalp</option></select>
-        <select id="btTf"><option value="M5">M5</option><option value="M15" selected>M15</option><option value="H1">H1</option></select>
-        <input type="number" id="btEquity" value="10000" style="width:95px;">
-        <button class="btn-primary" onclick="runBacktest(false)">Run</button>
-        <button class="btn-outline" onclick="runBacktest(true)">Walk-Forward</button>
-      </div>
-      <div class="sub" id="btResult" style="margin-top:12px;line-height:1.5;">—</div>
-    </div>
-  </div>
-
-  <div class="card">
-    <h3>Trade Journal</h3>
-    <table>
-      <thead><tr><th>Time</th><th>Mode</th><th>Symbol</th><th>Dir</th><th>Lots</th><th>Entry</th><th>Close</th><th>P&amp;L</th><th>Status</th><th>Reason</th></tr></thead>
-      <tbody id="journalBody"><tr><td colspan="10" style="text-align:center;color:#64748b;">No trades yet</td></tr></tbody>
-    </table>
-  </div>
-</div>
-
-<div class="toast" id="toast"></div>
-
-<script src="https://unpkg.com/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"></script>
+<body><div class="container" id="appShell">
+<header class="topbar"><div class="brand-lockup"><div class="brand-mark">BX</div><div class="brand-copy"><h1>BULLIONYX</h1><div class="sub" id="envInfo">XAUUSD · Demo environment · Risk-controlled execution</div></div></div>
+<nav class="main-nav"><a class="active" href="#market">Terminal</a><a href="#positions">Positions</a><a href="#proposals">Proposals</a><a href="#journal">Journal</a><a href="/ai">AI Trader</a></nav>
+<div class="header-right"><div class="theme-control"><label for="themeSelect">Theme</label><select id="themeSelect"><option value="dark">Dark</option><option value="light">Light</option><option value="evening">Evening</option><option value="morning">Morning</option></select></div><a class="ai-link" href="/ai">Open AI chat</a><div class="status"><div class="dot off" id="connDot"></div><span id="connText">Connecting</span></div><span class="badge" id="runnerBadge">AUTOTRADING OFF</span><button class="btn-danger" id="killBtn" onclick="toggleKillSwitch()">Kill switch: OFF</button></div></header>
+<main><section class="hero-grid" id="market">
+<section class="card account-panel"><div><div class="panel-kicker">ACCOUNT OVERVIEW</div><div class="account-main-label">Demo account balance</div><div class="account-main-value" id="balance">—</div><div class="account-meta" id="acctMeta">USD · Waiting for account</div><div class="account-divider"></div><div class="account-stat-list">
+<div class="account-stat"><div><label>Equity</label><strong id="equity">—</strong><small id="equityDelta">—</small></div></div><div class="account-stat"><div><label>Free margin</label><strong id="freeMargin">—</strong><small id="marginLvl">—</small></div></div><div class="account-stat"><div><label>Daily loss</label><strong id="dailyLoss">—</strong><small id="peakEq">—</small></div></div></div></div><div class="account-meta">Broker-connected account figures · refreshed from BULLIONYX.</div></section>
+<section class="card chart-panel" id="chartPanel" aria-label="Live XAUUSD chart"><div class="chart-head"><div class="chart-title-wrap"><div class="instrument-mark">Au</div><div><div class="chart-title" id="chartTitle">XAUUSD · Live market</div><div class="chart-subtitle">Broker OHLC history · live MT5 bid updates</div></div></div><div class="chart-tools"><select id="tfSelect" onchange="loadCandles()" aria-label="Chart timeframe"><option value="M1">M1 · Scalp</option><option value="M5">M5 · Scalp</option><option value="M15" selected>M15 · Setup</option><option value="H1">H1 · Trend</option><option value="H4">H4 · Macro</option></select><span class="badge" id="spreadBadge">Spread —</span><button class="chart-fullscreen" id="chartFullscreenBtn" type="button" aria-pressed="false">Full screen</button></div></div>
+<div class="price-row"><div class="price-big" id="priceDisplay">—</div><div class="price-meta"><span class="sub" id="bidAsk">Bid — / Ask —</span><span class="badge" id="chartDataStatus">Waiting for market data</span></div></div><div class="chart-surface" id="chartSurface"><div id="tvChart" aria-label="Interactive XAUUSD candlestick chart"></div><canvas id="chartFallback" width="1200" height="360" aria-label="Responsive fallback broker candlestick chart"></canvas></div><div class="chart-footer"><span class="chart-data-status waiting" id="chartFeedStatus">Connecting to broker feed</span><div class="chart-attribution">Charting by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a></div></div></section>
+<aside class="side-stack"><section class="card engine-card"><div class="engine-heading"><h3>Autonomous engine</h3><span class="badge">XAUUSD ONLY</span></div><div class="engine-description">Continuous XAUUSD monitoring. Entries remain subject to AI validation, demo-account checks and deterministic risk controls.</div><div class="actions"><label for="pollSec">Cycle interval</label><input type="number" id="pollSec" value="10" min="1" max="60" step="1"><span class="sub">seconds</span></div><div class="engine-actions"><button class="btn-success" id="startAutoBtn" onclick="startRunner()">Start AutoTrading</button><button class="btn-outline" id="pauseEntriesBtn" onclick="pauseRunner()" disabled>Pause entries</button><button class="btn-outline" id="resumeEntriesBtn" onclick="resumeRunner()" disabled>Resume entries</button><button class="btn-danger" id="stopAutoBtn" onclick="stopRunner()" disabled>Stop automation</button></div><div class="sub runner-stats" id="runnerStats" style="margin-top:10px;">Engine stopped · No autonomous orders will be submitted.</div><div class="sub protection-note" id="runnerProtectionNote" style="margin-top:6px;">Pause Entries keeps position management running. Stop Automation halts AI management and leaves broker-side SL/TP in place.</div><hr><h3>Latest manual evaluation</h3><div class="last-analysis" id="lastEvalBox">No recent scan. AI decisions and engine updates are available in the AI Trader console.</div><div class="manual-scan"><button class="btn-primary" onclick="evaluateMode('setup')">Scan setup</button><button class="btn-amber" onclick="evaluateMode('scalp')">Scan scalp</button></div></section></aside></section>
+<section class="content-grid"><section class="card full-table" id="proposals"><div class="table-heading"><h3>Trade proposals</h3><span class="sub">Persistent queue · risk-gated</span></div><table><thead><tr><th>ID</th><th>Mode / TF</th><th>Direction</th><th>Entry</th><th>SL</th><th>TP</th><th>Lots</th><th>R:R</th><th>Confidence</th><th>Status</th><th>Actions</th></tr></thead><tbody id="proposalsBody"><tr><td colspan="11">No proposals yet</td></tr></tbody></table></section><section class="card full-table" id="positions"><div class="table-heading"><h3>Open positions</h3><span class="sub">Live MT5 position state</span></div><table><thead><tr><th>Ticket</th><th>Symbol</th><th>Type</th><th>Lots</th><th>Open</th><th>Current</th><th>SL / TP</th><th>Profit</th></tr></thead><tbody id="positionsBody"><tr><td colspan="8">No open positions</td></tr></tbody></table></section></section>
+<section class="content-grid"><section class="card"><h3>Performance analytics</h3><div class="value" id="perfPnl">—</div><div class="performance-grid"><div><div class="sub">Win rate</div><strong id="perfWin">—</strong></div><div><div class="sub">Profit factor</div><strong id="perfPF">—</strong></div><div><div class="sub">Maximum drawdown</div><strong id="perfDD">—</strong></div><div><div class="sub">Sharpe ratio</div><strong id="perfSharpe">—</strong></div></div></section><section class="card"><h3>Backtest / walk-forward</h3><div class="actions"><select id="btMode"><option value="setup">Setup</option><option value="scalp">Scalp</option></select><select id="btTf"><option value="M5">M5</option><option value="M15" selected>M15</option><option value="H1">H1</option></select><input type="number" id="btEquity" value="10000" style="width:95px"><button class="btn-primary" onclick="runBacktest(false)">Run</button><button class="btn-outline" onclick="runBacktest(true)">Walk-forward</button></div><div class="sub" id="btResult" style="margin-top:12px">—</div></section></section>
+<section class="card full-table" id="journal"><div class="table-heading"><h3>Trade journal</h3><span class="sub">Executed and closed trade history</span></div><table><thead><tr><th>Time</th><th>Mode</th><th>Symbol</th><th>Direction</th><th>Lots</th><th>Entry</th><th>Close</th><th>P&amp;L</th><th>Status</th><th>Reason</th></tr></thead><tbody id="journalBody"><tr><td colspan="10">No trades yet</td></tr></tbody></table></section></main></div><div class="toast" id="toast"></div>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js" onerror="this.onerror=null;this.src='https://unpkg.com/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js';"></script>
 <script>
 // Works both standalone (/) and mounted (/dashboard/)
 const BASE = window.location.pathname.replace(/\/+$/, '');
@@ -415,6 +307,7 @@ let tvCandleSeries = null;
 let tvChartHasData = false;
 let tvResizeObserver = null;
 let latestCandles = [];
+let activeChartTimeframe = 'M15';
 
 function cssToken(name, fallback='') {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -522,7 +415,8 @@ function initTradingViewChart() {
   if ('ResizeObserver' in window) {
     tvResizeObserver = new ResizeObserver(entries => {
       const box = entries[0] && entries[0].contentRect;
-      if (box && tvChart) tvChart.applyOptions({ width: Math.max(320, Math.floor(box.width)) });
+      if (box && tvChart) tvChart.applyOptions({ width: Math.max(320, Math.floor(box.width)), height: Math.max(240, Math.floor(box.height)) });
+      if (box && !tvCandleSeries) drawChart(latestCandles);
     });
     tvResizeObserver.observe(host);
   } else {
@@ -551,41 +445,38 @@ function drawChart(candles) {
     return;
   }
 
-  // Local fallback if the TradingView CDN is unavailable.
-  const canvas = document.getElementById('chartFallback');
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  const W = canvas.width, H = canvas.height;
-  ctx.clearRect(0, 0, W, H);
-  const highs = candles.map(c => Number(c.h)), lows = candles.map(c => Number(c.l));
-  const maxP = Math.max(...highs), minP = Math.min(...lows);
-  const range = Math.max(0.01, maxP - minP);
-  const y = p => 14 + ((maxP - p) / range) * (H - 36);
-  const step = (W - 76) / candles.length;
-  ctx.strokeStyle = cssToken('--chart-grid', '#1d2732'); ctx.lineWidth = 1;
-  ctx.fillStyle = cssToken('--chart-text', '#8997a7'); ctx.font = '11px monospace';
-  for (let n = 0; n <= 4; n++) {
-    const p = minP + (range * n) / 4, yy = y(p);
-    ctx.beginPath(); ctx.moveTo(8, yy); ctx.lineTo(W - 64, yy); ctx.stroke();
-    ctx.fillText(p.toFixed(2), W - 56, yy + 4);
-  }
-  candles.forEach((c, idx) => {
-    const x = 8 + idx * step + step * .5, up = Number(c.c) >= Number(c.o);
-    ctx.strokeStyle = ctx.fillStyle = up ? cssToken('--chart-up', '#26a69a') : cssToken('--chart-down', '#e76868');
-    ctx.beginPath(); ctx.moveTo(x, y(Number(c.h))); ctx.lineTo(x, y(Number(c.l))); ctx.stroke();
-    const top = Math.min(y(Number(c.o)), y(Number(c.c)));
-    ctx.fillRect(x - Math.max(2, step * .62) / 2, top, Math.max(2, step * .62), Math.max(1.5, Math.abs(y(Number(c.c)) - y(Number(c.o)))));
-  });
+  // Responsive local fallback uses real broker OHLC bars only.
+  const canvas=document.getElementById('chartFallback');if(!canvas)return;const rect=canvas.parentElement.getBoundingClientRect();if(rect.width<10||rect.height<10)return;
+  const dpr=Math.max(1,Math.min(2,window.devicePixelRatio||1));canvas.width=Math.floor(rect.width*dpr);canvas.height=Math.floor(rect.height*dpr);
+  const ctx=canvas.getContext('2d'),W=rect.width,H=rect.height;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+  const rows=candles.filter(c=>[c.o,c.h,c.l,c.c].every(v=>Number.isFinite(Number(v))));if(rows.length<2)return;
+  const hi=Math.max(...rows.map(c=>+c.h)),lo=Math.min(...rows.map(c=>+c.l)),range=Math.max(.01,hi-lo),left=12,right=64,top=16,bottom=24,cw=Math.max(20,W-left-right),ch=Math.max(20,H-top-bottom),y=p=>top+(hi-p)/range*ch;
+  ctx.strokeStyle=cssToken('--chart-grid','#1d2732');ctx.fillStyle=cssToken('--chart-text','#8997a7');ctx.lineWidth=1;ctx.font='10px monospace';
+  for(let n=0;n<=4;n++){const p=lo+range*n/4,yy=y(p);ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(left+cw,yy);ctx.stroke();ctx.fillText(p.toFixed(2),left+cw+8,yy+3);}
+  const step=cw/rows.length;rows.forEach((c,i)=>{const x=left+i*step+step/2,up=+c.c>=+c.o,color=up?cssToken('--chart-up','#26a69a'):cssToken('--chart-down','#e76868');ctx.strokeStyle=color;ctx.fillStyle=color;ctx.beginPath();ctx.moveTo(x,y(+c.h));ctx.lineTo(x,y(+c.l));ctx.stroke();const yy=Math.min(y(+c.o),y(+c.c)),bh=Math.max(1.5,Math.abs(y(+c.o)-y(+c.c)));ctx.fillRect(x-Math.max(2,step*.58)/2,yy,Math.max(2,step*.58),bh);});
 }
-async function loadCandles() {
-  const tf = document.getElementById('tfSelect').value;
-  try {
-    const data = await api(`/candles?timeframe=${encodeURIComponent(tf)}&count=100`);
-    latestCandles = data.candles || [];
-    document.getElementById('chartTitle').textContent = `${data.symbol} — ${data.timeframe} Live Chart`;
-    drawChart(latestCandles);
-  } catch (e) { console.debug(e); }
+
+function timeframeSeconds(tf){return({M1:60,M5:300,M15:900,H1:3600,H4:14400})[String(tf||'M15').toUpperCase()]||900;}
+function updateLiveCandle(price){
+ if(!price||!Number.isFinite(Number(price.bid)))return;const tf=document.getElementById('tfSelect').value,sec=timeframeSeconds(tf),ms=Date.parse(price.timestamp||new Date().toISOString());if(!Number.isFinite(ms))return;
+ const bucket=Math.floor(ms/1000/sec)*sec,px=+price.bid,last=latestCandles[latestCandles.length-1];if(!last)return;const lb=Math.floor(Math.floor(Date.parse(last.t)/1000)/sec)*sec;if(bucket<lb)return;let c;
+ if(bucket===lb){c={...last,h:Math.max(+last.h,px),l:Math.min(+last.l,px),c:px};latestCandles[latestCandles.length-1]=c;}
+ else{c={t:new Date(bucket*1000).toISOString(),o:px,h:px,l:px,c:px,v:0};latestCandles.push(c);if(latestCandles.length>180)latestCandles.shift();}
+ if(tvCandleSeries){try{tvCandleSeries.update({time:bucket,open:+c.o,high:+c.h,low:+c.l,close:+c.c});}catch(e){console.debug('Out-of-order chart tick ignored',e);}}else drawChart(latestCandles);
 }
+async function loadCandles(){
+ const tf=document.getElementById('tfSelect').value,status=document.getElementById('chartDataStatus');
+ try{const changed=tf!==activeChartTimeframe,data=await api(\`/candles?timeframe=\${encodeURIComponent(tf)}&count=180\`);if(!Array.isArray(data.candles)||data.candles.length<2)throw new Error('Insufficient broker candle history');
+ activeChartTimeframe=tf;if(changed)tvChartHasData=false;latestCandles=data.candles;document.getElementById('chartTitle').textContent=\`\${data.symbol} · \${data.timeframe}\`;status.textContent=\`\${data.candles.length} broker candles\`;status.classList.remove('waiting');drawChart(latestCandles);
+ }catch(e){status.textContent='Broker candles unavailable';status.classList.add('waiting');console.debug('Could not load broker candles:',e);}
+}
+
+function syncChartFullscreen(){
+ const p=document.getElementById('chartPanel'),b=document.getElementById('chartFullscreenBtn'),active=!!p&&document.fullscreenElement===p;if(b){b.textContent=active?'Exit full screen':'Full screen';b.setAttribute('aria-pressed',String(active));}
+ requestAnimationFrame(()=>{const host=document.getElementById('tvChart');if(tvChart&&host){const box=host.getBoundingClientRect();tvChart.applyOptions({width:Math.max(320,Math.floor(box.width)),height:Math.max(240,Math.floor(box.height))});}else if(latestCandles.length)drawChart(latestCandles);});
+}
+async function toggleChartFullscreen(){const p=document.getElementById('chartPanel');if(!p)return;try{if(document.fullscreenElement===p)await document.exitFullscreen();else if(p.requestFullscreen)await p.requestFullscreen();else toast('Full-screen not supported by this browser.','error');}catch(e){toast('Could not expand chart: '+e.message,'error');}}
+
 function renderRunner(r) {
   const running = !!r.running;
   const paused = !!r.entry_scanning_paused;
@@ -747,7 +638,7 @@ async function runBacktest(wf) {
 function connectWS() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}${API}/stream`);
-  ws.onopen = () => setConnected(true);
+  ws.onopen = () => { setConnected(true); const f=document.getElementById('chartFeedStatus');if(f){f.textContent='Live · MT5 quote stream';f.classList.remove('waiting');} };
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
     if (m.type === 'tick') {
@@ -756,10 +647,12 @@ function connectWS() {
       document.getElementById('spreadBadge').textContent = `Spread: ${m.price.spread_points.toFixed(1)} pts ($${m.price.spread_price.toFixed(2)})`;
       document.getElementById('balance').textContent = m.account.balance.toFixed(2);
       document.getElementById('equity').textContent = m.account.equity.toFixed(2);
+      updateLiveCandle(m.price);
+      const feed=document.getElementById('chartFeedStatus');if(feed){feed.textContent='Live · MT5 quote stream';feed.classList.remove('waiting');}
       renderRunner(m.runner);
     }
   };
-  ws.onclose = () => { setConnected(false); setTimeout(connectWS, 3000); };
+  ws.onclose = () => { setConnected(false); const f=document.getElementById('chartFeedStatus');if(f){f.textContent='Reconnecting to broker feed';f.classList.add('waiting');} setTimeout(connectWS,3000); };
 }
 document.addEventListener('DOMContentLoaded', () => {
   let savedTheme = 'dark';
@@ -767,10 +660,12 @@ document.addEventListener('DOMContentLoaded', () => {
   applyTheme(savedTheme, false);
   const themeSelect = document.getElementById('themeSelect');
   if (themeSelect) themeSelect.addEventListener('change', event => applyTheme(event.target.value));
+  const fb=document.getElementById('chartFullscreenBtn');if(fb)fb.addEventListener('click',toggleChartFullscreen);document.addEventListener('fullscreenchange',syncChartFullscreen);
+  window.addEventListener('resize',()=>{if(!tvCandleSeries&&latestCandles.length)drawChart(latestCandles);},{passive:true});
   initTradingViewChart();
   refreshAll(); loadCandles(); connectWS();
   setInterval(refreshAll, 5000);
-  setInterval(loadCandles, 15000);
+  setInterval(loadCandles, 60000);
 });
 </script>
 </body>
