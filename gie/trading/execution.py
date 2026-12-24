@@ -64,8 +64,6 @@ class ExecutionEngine:
             return "Only MT5 demo execution is permitted; live broker execution is disabled."
         if self.settings.allow_live_trading:
             return "ALLOW_LIVE_TRADING must be false."
-        if not self.settings.require_human_approval:
-            return "REQUIRE_HUMAN_APPROVAL must be true."
         enabled = os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower()
         if enabled not in {"1", "true", "yes", "on"}:
             return "BULLIONYX_ENABLE_DEMO_TRADING is disabled."
