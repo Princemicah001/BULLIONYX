@@ -421,7 +421,7 @@ class GroqKeyPool:
                             health["cooldown_until"],
                             time.time() + retry_after,
                         )
-                        health["last_error"] = "Local account quota budget reached"
+                        health["last_error"] = f"Local capacity: {str(exc)[:220]}"
                     continue
 
                 except Exception as exc:
@@ -446,7 +446,7 @@ class GroqKeyPool:
                         with self._lock:
                             health["consecutive_failures"] += 1
                             health["cooldown_until"] = time.time() + retry
-                            health["last_error"] = "HTTP 429 account rate limit"
+                            health["last_error"] = f"HTTP 429 account rate limit: {detail[:180]}"
                         retry_delays.append(retry)
                         continue
 
