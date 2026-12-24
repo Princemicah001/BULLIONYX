@@ -312,19 +312,33 @@ async def oauth_login_callback(request: Request):
 
 @mcp.tool()
 async def connector_status() -> dict[str, Any]:
-    """Check the local MT5 bridge, demo account, quote freshness and safety gates."""
+    """Verify MT5 demo identity, live broker data and independent execution safeguards."""
     settings = get_settings()
+    demo_writes_enabled = os.getenv(
+        "BULLIONYX_ENABLE_DEMO_TRADING", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    execution_safety_verified = (
+        settings.broker_type == "mt5_demo"
+        and not settings.allow_live_trading
+        and settings.require_human_approval
+    )
     result: dict[str, Any] = {
         "service": "BULLIONYX MCP",
         "checked_at": _now(),
         "broker_type_configured": settings.broker_type,
         "demo_only_required": True,
-        "live_trading_allowed": settings.allow_live_trading,
+        "expected_demo_server": settings.mt5_server,
+        "demo_server_configured": bool(settings.mt5_server and str(settings.mt5_server).strip()),
+        "live_trading_allowed_setting": settings.allow_live_trading,
+        "live_trading_supported_by_mcp": False,
         "human_approval_required": settings.require_human_approval,
-        "demo_writes_enabled": os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").lower() in {"1", "true", "yes", "on"},
+        "execution_safety_verified": execution_safety_verified,
+        "demo_writes_enabled": demo_writes_enabled,
+        "trading_ready": False,
         "broker_heartbeat_verified": False,
         "demo_mode_verified": False,
         "account_verified": False,
+        "account_server_verified": False,
         "quote_verified": False,
         "candles_verified": False,
         "market_data_verified": False,
@@ -334,14 +348,53 @@ async def connector_status() -> dict[str, Any]:
             "status": "blocked",
             "connected": False,
             "reason": "broker_type must be mt5_demo; Mock and live accounts are blocked.",
+            "failed_stage": "broker_configuration",
         })
         return result
+
     try:
-        broker = await _demo_broker()
+        # Do not use _demo_broker() here: status needs to distinguish a healthy
+        # demo terminal from a wrong/unconfigured account server.
+        broker = await trading_dashboard.get_broker()
+        if not isinstance(broker, MT5Broker) or not bool(getattr(broker, "demo_only", False)):
+            raise RuntimeError("SAFETY BLOCK: active broker is not an MT5 demo-only broker.")
+        if not await broker.is_connected():
+            detail = getattr(trading_dashboard, "_broker_last_error", None)
+            raise RuntimeError(f"MT5 demo terminal heartbeat failed: {detail or 'connection unavailable'}")
         result["broker_heartbeat_verified"] = True
         result["demo_mode_verified"] = True
+
         account = await broker.get_account()
         result["account_verified"] = True
+        expected_server = str(settings.mt5_server or "").strip()
+        actual_server = str(account.server or "").strip()
+        if not expected_server:
+            result.update({
+                "status": "blocked",
+                "connected": False,
+                "account_server": actual_server,
+                "reason": (
+                    "MT5_SERVER is empty. The terminal's current demo login is not "
+                    "accepted as the target account. Set the exact Exness demo server "
+                    "name in .env before requesting quotes or trading analysis."
+                ),
+                "failed_stage": "demo_server_configuration",
+            })
+            return result
+        if actual_server.casefold() != expected_server.casefold():
+            result.update({
+                "status": "blocked",
+                "connected": False,
+                "account_server": actual_server,
+                "reason": (
+                    f"MT5 account server mismatch: expected {expected_server!r}, "
+                    f"received {actual_server!r}. No market analysis or trading is permitted."
+                ),
+                "failed_stage": "demo_server_identity",
+            })
+            return result
+        result["account_server_verified"] = True
+
         symbol = _allowed_symbol(settings.mt5_symbol)
         price = await broker.get_price(symbol)
         spec = await broker.get_instrument_spec(symbol)
@@ -351,15 +404,16 @@ async def connector_status() -> dict[str, Any]:
                 f"MT5 quote is stale ({market['age_seconds']:.1f}s old); refusing to verify market data"
             )
         result["quote_verified"] = True
+
         candles = await broker.get_candles(symbol, timeframe="M1", count=3)
-        latest_candle_age = (
-            datetime.now(timezone.utc) - candles[-1].timestamp
-        ).total_seconds()
+        if not candles:
+            raise RuntimeError("MT5 returned no M1 candles.")
+        latest_candle_age = (datetime.now(timezone.utc) - candles[-1].timestamp).total_seconds()
+        result["candles_verified"] = True
+        result["market_data_verified"] = True
         result.update({
             "status": "connected",
             "connected": True,
-            "candles_verified": True,
-            "market_data_verified": True,
             "account": {
                 "login_suffix": str(account.login)[-4:],
                 "server": account.server,
@@ -390,6 +444,25 @@ async def connector_status() -> dict[str, Any]:
                 "market_data"
             ),
         })
+
+    result["trading_ready"] = bool(
+        result["market_data_verified"]
+        and result["account_server_verified"]
+        and result["execution_safety_verified"]
+        and result["demo_writes_enabled"]
+        and not settings.emergency_shutdown
+    )
+    if not result["execution_safety_verified"]:
+        result["execution_safety_block"] = (
+            "Execution blocked: ALLOW_LIVE_TRADING must be false and "
+            "REQUIRE_HUMAN_APPROVAL must be true."
+        )
+    elif not result["demo_writes_enabled"]:
+        result["execution_safety_block"] = (
+            "Execution blocked: BULLIONYX_ENABLE_DEMO_TRADING is false."
+        )
+    elif settings.emergency_shutdown:
+        result["execution_safety_block"] = "Execution blocked by emergency shutdown."
     result["checked_at"] = _now()
     return result
 
