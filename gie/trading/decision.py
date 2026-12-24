@@ -551,8 +551,15 @@ class DecisionEngine:
         spec = await self.broker.get_instrument_spec("XAUUSD")
         account = await self.broker.get_account()
         candles = {}
-        for tf, count in (("M1", 180), ("M5", 180), ("M15", 150), ("H1", 120), ("H4", 120), ("D1", 120)):
-            candles[tf] = await self.broker.get_candles("XAUUSD", tf, count=count)
+        for tf, count in (
+            ("M1", 180), ("M5", 180), ("M15", 150),
+            ("H1", 120), ("H4", 120), ("D1", 120),
+        ):
+            try:
+                candles[tf] = await self.broker.get_candles("XAUUSD", tf, count=count)
+            except Exception as exc:
+                candles[tf] = []
+                log.warning("Position review has no %s candle history: %s", tf, exc)
         fundamental = await self._assess_fundamental("XAUUSD", account, price)
         return await self.ai_analyst.review_open_position(
             position=position,
