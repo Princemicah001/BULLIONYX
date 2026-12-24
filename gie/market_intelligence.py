@@ -378,15 +378,39 @@ async def sync_gdelt_news() -> dict[str, Any]:
         timeout=httpx.Timeout(settings.request_timeout_seconds),
         headers={"User-Agent": settings.user_agent},
     ) as client:
-        response = await client.get(GDELT_DOC_URL, params={
-            "query": query,
-            "mode": "ArtList",
-            "format": "json",
-            "maxrecords": 250,
-            "timespan": "7d",
-            "sort": "DateDesc",
-        })
-        response.raise_for_status()
+        try:
+            response = await client.get(GDELT_DOC_URL, params={
+                "query": query,
+                "mode": "ArtList",
+                "format": "json",
+                "maxrecords": 80,
+                "timespan": "7d",
+                "sort": "DateDesc",
+            })
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            retry_after = exc.response.headers.get("Retry-After")
+            log.warning("GDELT discovery feed unavailable (HTTP %s); retaining existing official RSS cache.", status_code)
+            return {
+                "status": "degraded",
+                "provider": "gdelt_discovery",
+                "http_status": status_code,
+                "retry_after": retry_after,
+                "articles_received": 0,
+                "articles_stored": 0,
+                "source_note": "Optional GDELT discovery source unavailable; official primary-source RSS remains authoritative.",
+            }
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            log.warning("GDELT discovery request failed: %s", exc)
+            return {
+                "status": "degraded",
+                "provider": "gdelt_discovery",
+                "error": f"{type(exc).__name__}: {exc}"[:400],
+                "articles_received": 0,
+                "articles_stored": 0,
+                "source_note": "Optional GDELT discovery source unavailable; official primary-source RSS remains authoritative.",
+            }
         try:
             payload = response.json()
         except ValueError:
