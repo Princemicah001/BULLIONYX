@@ -1631,7 +1631,7 @@ class AITradingAnalyst:
                     estimated_tokens=estimated_tokens,
                     task="trade_analysis",
                 )
-                        response = await asyncio.to_thread(call)
+            response = await asyncio.to_thread(call)
             result = json.loads(response.choices[0].message.content or "{}")
             result.update({"_generated_at":utc_now().isoformat(),"_model":self.model,
                            "_bar_key":bar_key,"_cache_hit":False})
