@@ -1665,10 +1665,12 @@ def create_broker(
 
     if bt == BrokerType.MOCK:
         return MockBroker(symbol=sym)
-    if bt == BrokerType.MT5_LIVE and not settings.allow_live_trading:
+    if bt == BrokerType.MT5_LIVE:
         raise BrokerError(
-            "MT5_LIVE is blocked by safety gate (ALLOW_LIVE_TRADING=false). "
-            "Use broker_type=mt5_demo for demo trading."
+            "MT5_LIVE is disabled in this demo-first BULLIONYX build. "
+            "The ALLOW_LIVE_TRADING setting cannot override this hard gate. "
+            "Use broker_type=mt5_demo; live execution requires a separate, "
+            "deliberate code and deployment change."
         )
     if bt in (BrokerType.MT5_DEMO, BrokerType.MT5_LIVE):
         return MT5Broker(
