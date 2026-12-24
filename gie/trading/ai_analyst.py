@@ -24,15 +24,21 @@ class GroqCapacityError(RuntimeError):
 
 
 def collect_groq_api_keys(settings) -> list[str]:
-    """Collect configured keys without ever logging or returning them to the UI."""
-    candidates = [
-        getattr(settings, "llm_api_key", ""),
+    """Collect configured account keys; the legacy single key is fallback only."""
+    account_keys = [
         getattr(settings, "groq_api_key_1", ""),
         getattr(settings, "groq_api_key_2", ""),
         getattr(settings, "groq_api_key_3", ""),
         getattr(settings, "groq_api_key_4", ""),
     ]
-    candidates.extend(getattr(settings, "groq_api_keys", []) or [])
+    account_keys.extend(getattr(settings, "groq_api_keys", []) or [])
+    # Do not accidentally turn a legacy LLM_API_KEY into a fifth account when
+    # the owner has configured the four explicit account-specific credentials.
+    candidates = (
+        account_keys
+        if any(str(value or "").strip() for value in account_keys)
+        else [getattr(settings, "llm_api_key", "")]
+    )
     out: list[str] = []
     seen: set[str] = set()
     for candidate in candidates:
