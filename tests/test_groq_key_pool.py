@@ -1,7 +1,11 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-from gie.trading.ai_analyst import GroqKeyPool, GroqOrgBudget
+from gie.trading.ai_analyst import (
+    GroqKeyPool,
+    GroqOrgBudget,
+    collect_groq_api_keys,
+)
 
 
 class FakeCompletionError(RuntimeError):
@@ -92,3 +96,37 @@ def test_probe_disables_only_an_account_with_invalid_credentials(tmp_path):
     ]
     account_states = [item["state"] for item in pool.status()["accounts"]]
     assert account_states == ["ready", "disabled", "ready", "ready"]
+
+
+
+def test_four_account_keys_take_precedence_over_legacy_single_key():
+    settings = SimpleNamespace(
+        llm_api_key="legacy-account-key",
+        groq_api_key_1="account-key-1",
+        groq_api_key_2="account-key-2",
+        groq_api_key_3="account-key-3",
+        groq_api_key_4="account-key-4",
+        groq_api_keys=[],
+    )
+
+    keys = collect_groq_api_keys(settings)
+
+    assert keys == [
+        "account-key-1",
+        "account-key-2",
+        "account-key-3",
+        "account-key-4",
+    ]
+
+
+def test_legacy_single_key_remains_a_fallback():
+    settings = SimpleNamespace(
+        llm_api_key="legacy-account-key",
+        groq_api_key_1="",
+        groq_api_key_2="",
+        groq_api_key_3="",
+        groq_api_key_4="",
+        groq_api_keys=[],
+    )
+
+    assert collect_groq_api_keys(settings) == ["legacy-account-key"]
