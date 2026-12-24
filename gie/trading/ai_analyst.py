@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio, json, logging, threading
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 from openai import OpenAI
 
 log = logging.getLogger(__name__)
@@ -159,14 +160,21 @@ def summarize_candles(rows: list[Any], timeframe: str, now: datetime | None = No
 class AITradingAnalyst:
     def __init__(self, settings, journal=None):
         self.settings, self.journal = settings, journal
+        self.provider = str(getattr(settings, "llm_provider", "groq") or "").strip().lower()
         self.model = str(getattr(settings, "llm_model", "openai/gpt-oss-20b"))
         self.api_key = str(getattr(settings, "llm_api_key", "") or "").strip()
-        self.base_url = str(getattr(settings, "llm_base_url", "https://api.groq.com/openai/v1"))
+        self.base_url = str(getattr(settings, "llm_base_url", "https://api.groq.com/openai/v1")).strip()
         self.timeout = float(getattr(settings, "ai_llm_timeout_seconds", 45))
 
     @property
     def configured(self) -> bool:
-        return bool(self.api_key and self.model and self.base_url)
+        host = (urlparse(self.base_url).hostname or "").lower()
+        return bool(
+            self.provider == "groq"
+            and host == "api.groq.com"
+            and self.api_key
+            and self.model
+        )
 
     def _client(self) -> OpenAI:
         if not self.configured:
