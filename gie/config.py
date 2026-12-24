@@ -97,9 +97,12 @@ class Settings(BaseSettings):
     ai_position_review_interval_seconds: int = 1800
     ai_exit_min_confidence: float = 0.80
     ai_event_atr_fraction: float = 0.35
-    ai_org_max_rpm: int = 6
-    ai_org_max_rpd: int = 80
-    ai_org_max_tpm: int = 6500
+    # Leave a deliberate 10–20% reserve under the published GPT-OSS 20B
+    # baseline. Operators can override these with verified organization
+    # limits from the Groq console; do not configure above that entitlement.
+    ai_org_max_rpm: int = 8
+    ai_org_max_rpd: int = 90
+    ai_org_max_tpm: int = 7200
     ai_org_max_tpd: int = 180000
     ai_max_concurrent_groq_requests: int = 2
 
