@@ -53,8 +53,9 @@ BROKER_TYPE=mt5_demo
 MT5_SYMBOL=XAUUSD
 MT5_LINUX_HOST=127.0.0.1
 MT5_LINUX_PORT=18812
-# Attached MetaQuotes-Demo report showed broker timestamps +2h from UTC.
-MT5_SERVER_UTC_OFFSET_HOURS=2.0
+# Exness MT4/MT5 server time is GMT+0; use 0.0 for Exness.
+# Do not copy the +2h observed on the unrelated MetaQuotes-Demo account.
+MT5_SERVER_UTC_OFFSET_HOURS=0.0
 MT5_LOGIN=
 MT5_PASSWORD=
 MT5_SERVER=
@@ -101,9 +102,11 @@ The attached dry-run report connected to MetaQuotes-Demo. That confirms a demo a
 
 ### MT5 timestamp normalization
 
-MT5 servers may expose tick and bar timestamps in broker-server time. BULLIONYX does not guess or silently correct this offset. The attached MetaQuotes-Demo report showed timestamps approximately two hours ahead of UTC, so set MT5_SERVER_UTC_OFFSET_HOURS=2.0 for that observed server clock. The adapter subtracts this value from quotes, candles, positions, pending-order timestamps and deal timestamps before exposing them as UTC.
+MT5 servers may expose tick and bar timestamps in broker-server time. BULLIONYX does not guess or silently correct this offset. The report supplied on 24 December showed a timestamp roughly two hours ahead while connected to MetaQuotes-Demo. That is evidence about that MetaQuotes-Demo feed only; it is not the Exness server.
 
-This is a server-specific setting, not a universal MetaTrader value. Keep it at 0.0 unless you have verified the server offset; update it when using a broker with a different offset or when that server changes its clock for daylight saving. Never compensate for an incorrectly configured Linux system clock with this setting.
+Exness documents GMT+0 as the MetaTrader server timezone. Therefore use MT5_SERVER_UTC_OFFSET_HOURS=0.0 for an Exness MT4/MT5 account. Do not set +2.0 merely to make the MetaQuotes-Demo quote appear current. Once the exact Exness demo server is connected, verify that its tick timestamps align with UTC before enabling any analysis or execution. The adapter subtracts the configured offset from quotes, candles, positions, pending-order timestamps and deal timestamps before exposing them as UTC.
+
+This is a server-specific setting, not a universal MetaTrader value. Change it only after independently verifying the exact server's clock. Never compensate for an incorrectly configured Linux system clock with this setting.
 
 ## 5. Verify live data — no order placement
 
