@@ -53,6 +53,7 @@
           <div class="controls">
             <button class="btn" id="pauseBtn">Pause new entries</button>
             <button class="btn" id="resumeBtn">Resume entries</button>
+            <button class="btn" id="gracefulStopBtn">Stop session</button>
             <button class="btn danger" id="stopBtn">Emergency stop</button>
           </div>
           <p class="smallnote">Pausing stops new entries but keeps open-position monitoring active. Emergency stop halts the runner; check any open position directly in MT5. Controls do not change risk limits.</p>
@@ -138,7 +139,9 @@
       const live=data.live||{},quote=live.quote||{},stats=data.statistics||{},session=data.session||{},analysis=data.latest_analysis||{};
       $("dot").className="dot "+(live.connected?"live":"bad");
       setText("liveStatus",live.connected?"MT5 connected":(live.error?"Broker unavailable":"Broker disconnected"));
-      setText("modelTag",(data.provider||"LLM")+" · "+(data.model||"not configured"));
+      const pool=data.groq_pool||{};
+      setText("modelTag",(data.provider||"LLM")+" · "+(data.model||"not configured")+
+        (pool.account_count!==undefined?" · "+pool.healthy_accounts+"/"+pool.account_count+" accounts ready":""));
       setText("chatModel",data.model||"Groq assistant");
       setText("price",quote.bid&&quote.ask?(Number(quote.bid).toFixed(2)+" / "+Number(quote.ask).toFixed(2)):"—");
       setText("spread",quote.spread_points!==undefined?("Spread "+Number(quote.spread_points).toFixed(1)+" points · "+fmtTime(quote.timestamp)):"Waiting for broker quote");
@@ -245,7 +248,8 @@
   }
   $("pauseBtn").addEventListener("click",function(){control("pause_entries");});
   $("resumeBtn").addEventListener("click",function(){control("resume_entries");});
-  $("stopBtn").addEventListener("click",function(){control("emergency_stop","Emergency stop will halt the autonomous runner. It does not guarantee that any open MT5 position is closed. Check MT5 positions directly. Continue?");});
+  $("gracefulStopBtn").addEventListener("click",function(){control("stop_session","Stop this BULLIONYX session? New entries will stop and only positions opened by this session will be closed through the guarded MT5 demo adapter. Positions not owned by this session will not be touched.");});
+  $("stopBtn").addEventListener("click",function(){control("emergency_stop","Emergency stop halts new autonomous activity without submitting new position closes. Existing broker-side SL/TP remain. Inspect MT5 positions immediately. Continue?");});
   loadHistory();refreshStatus();refreshFeed();
   setInterval(refreshStatus,5000);setInterval(refreshFeed,8000);setInterval(refreshChatEvents,5000);
 })();
