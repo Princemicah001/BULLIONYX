@@ -176,6 +176,93 @@ class AutonomousTrader:
         )
         return (now - last).total_seconds() >= cooldown
 
+    async def _review_ai_positions(
+        self,
+        positions: list[Any],
+        cycle_summary: dict[str, Any] | None = None,
+    ) -> None:
+        """Review session-owned XAUUSD positions without blocking daily-risk protection."""
+        if not self.settings.ai_trader_enabled or not self.auto_execute:
+            return
+        tracked_ids = set(self.journal.get_state("ai_session_trade_ids", []) or [])
+        if not tracked_ids:
+            return
+        for position in positions:
+            if not str(position.symbol).upper().replace("/", "").startswith("XAUUSD"):
+                continue
+            try:
+                record = await self.journal.find_by_position(str(position.ticket))
+                if (
+                    not record
+                    or record.status != TradeStatus.OPEN
+                    or record.trade_id not in tracked_ids
+                    or not str(record.symbol).upper().replace("/", "").startswith("XAUUSD")
+                ):
+                    continue
+
+                review = await self.decision.review_open_position(position, record)
+                if cycle_summary is not None and review.get("action") != "not_due":
+                    cycle_summary.setdefault("position_reviews", []).append({
+                        "ticket": str(position.ticket),
+                        "trade_id": record.trade_id,
+                        "action": review.get("action"),
+                        "confidence": review.get("confidence"),
+                        "thesis_invalidated": review.get("thesis_invalidated"),
+                        "reason": review.get("reason"),
+                        "execution_eligible": review.get("execution_eligible", False),
+                    })
+
+                if review.get("action") != "close" or review.get("execution_eligible") is not True:
+                    continue
+
+                closed_record = await self.execution.close_position(
+                    record.trade_id,
+                    reason="ai_thesis_invalidated",
+                )
+                if closed_record and closed_record.status == TradeStatus.CLOSED:
+                    if cycle_summary is not None:
+                        cycle_summary.setdefault("closed_or_updated", []).append(closed_record.trade_id)
+                    record_activity(self.journal, {
+                        "category": "AI_EXIT_EXECUTED",
+                        "title": "AI-directed XAUUSD exit confirmed",
+                        "message": (
+                            f"Position {position.ticket} closed after a structured AI review. "
+                            f"Reason={review.get('reason')}; exit trigger={review.get('exit_trigger')}; "
+                            f"confidence={float(review.get('confidence') or 0):.2f}; "
+                            f"realised P/L={closed_record.pnl_usd}."
+                        ),
+                        "trade_id": closed_record.trade_id,
+                        "ticket": str(position.ticket),
+                        "pnl_usd": closed_record.pnl_usd,
+                        "exit_price": closed_record.close_price,
+                        "status": "closed",
+                    })
+                else:
+                    record_activity(self.journal, {
+                        "category": "AI_EXIT_NOT_CONFIRMED",
+                        "title": "AI close recommendation was not confirmed by MT5",
+                        "message": (
+                            f"Position {position.ticket} was not confirmed closed. "
+                            "The existing broker-side SL/TP remain the fallback; inspect MT5."
+                        ),
+                        "trade_id": record.trade_id,
+                        "ticket": str(position.ticket),
+                        "status": "warning",
+                    })
+            except Exception as review_exc:
+                log.warning(
+                    "AI position review failed for XAUUSD ticket=%s: %s",
+                    position.ticket,
+                    review_exc,
+                    exc_info=True,
+                )
+                record_activity(self.journal, {
+                    "category": "DATA_WARNING",
+                    "title": f"AI position review failed · XAUUSD {position.ticket}",
+                    "message": f"{type(review_exc).__name__}: {review_exc}. Broker-side SL/TP/trailing management remains active.",
+                    "status": "warning",
+                })
+
     async def run_cycle(self) -> dict[str, Any]:
         """Run one monitoring + evaluation + optional execution cycle."""
         if self.settings.broker_type == "mt5_live":
@@ -235,6 +322,13 @@ class AutonomousTrader:
                     })
             else:
                 cycle_summary["position_management"] = "skipped_read_only_dry_run"
+
+            # Review session-owned positions before evaluating the entry-risk gate.
+            # This preserves AI exit decisions even while daily loss/drawdown has
+            # paused new entries. Broker-side SL/TP and trailing management ran above.
+            if self.auto_execute and self.settings.ai_trader_enabled:
+                live_positions = await self.broker.get_positions("XAUUSD")
+                await self._review_ai_positions(live_positions, cycle_summary)
 
             # 2. Check daily loss & drawdown gates before generating new entries
             account = await self.broker.get_account()
@@ -319,50 +413,8 @@ class AutonomousTrader:
 
 
                 if self.settings.ai_trader_enabled and active_setup_types:
-                    # The LLM may review only positions created by this AI session.
-                    # Broker-side SL/TP and local BE/trailing management continue
-                    # every cycle; a model close recommendation is separately
-                    # validated and sent through the guarded close adapter.
-                    tracked_ids = set(self.journal.get_state("ai_session_trade_ids", []) or [])
-                    for position in open_positions:
-                        if not str(position.symbol).upper().replace("/", "").startswith("XAUUSD"):
-                            continue
-                        if not tracked_ids:
-                            continue
-                        record = await self.journal.find_by_position(str(position.ticket))
-                        if not record or record.status != TradeStatus.OPEN or record.trade_id not in tracked_ids:
-                            continue
-                        try:
-                            review = await self.decision.review_open_position(position, record)
-                            if review.get("action") == "close" and review.get("execution_eligible") is True:
-                                closed_record = await self.execution.close_position(
-                                    record.trade_id,
-                                    reason="ai_thesis_invalidated",
-                                )
-                                if closed_record and closed_record.status == TradeStatus.CLOSED:
-                                    record_activity(self.journal, {
-                                        "category": "AI_EXIT_EXECUTED",
-                                        "title": "AI-directed XAUUSD exit confirmed",
-                                        "message": (
-                                            f"Position {position.ticket} closed after a structured AI review. "
-                                            f"Reason={review.get('reason')}; exit trigger={review.get('exit_trigger')}; "
-                                            f"confidence={review.get('confidence'):.2f}; "
-                                            f"realised P/L={closed_record.pnl_usd}."
-                                        ),
-                                        "trade_id": closed_record.trade_id,
-                                        "ticket": str(position.ticket),
-                                        "pnl_usd": closed_record.pnl_usd,
-                                        "exit_price": closed_record.close_price,
-                                        "status": "closed",
-                                    })
-                        except Exception as review_exc:
-                            log.warning(
-                                "AI position review failed for XAUUSD ticket=%s: %s",
-                                position.ticket,
-                                review_exc,
-                                exc_info=True,
-                            )
-                    # Do not layer a second trade while an AI-managed position remains open.
+                    # Session-owned positions were already reviewed above, before
+                    # daily-loss/drawdown entry gates. Never layer a second position.
                     continue
                 for st in self._active_types():
                     if len(open_positions) >= max_pos:
