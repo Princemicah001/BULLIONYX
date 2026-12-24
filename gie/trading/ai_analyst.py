@@ -998,10 +998,13 @@ def estimate_groq_request_tokens(system_text: str, prompt_text: str,
                                  completion_tokens: int) -> int:
     """Conservative character-based estimate used by the local quota ledger."""
     total_chars = len(system_text or "") + len(prompt_text or "")
-    return max(1400, (total_chars + max(1, int(completion_tokens)) * 4 + 3) // 4)
+    # JSON/numeric payloads can tokenize more densely than ordinary prose.
+    input_tokens = (2 * total_chars + 6) // 7  # conservative ~3.5 chars/token
+    return max(1400, input_tokens + max(1, int(completion_tokens)))
 
 
-def compact_decision_context(context: dict[str, Any]) -> dict[str, Any]:
+def compact_decision_context(context: dict[str, Any],
+                             aggressive: bool = False) -> dict[str, Any]:
     """Keep decision-critical evidence while bounding a single XAUUSD prompt."""
     compact = dict(context)
 
@@ -1011,7 +1014,9 @@ def compact_decision_context(context: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw_summary, dict):
             continue
         summary = dict(raw_summary)
-        bar_limit = 4 if timeframe in {"M5", "M15"} else 2
+        bar_limit = (
+            2 if aggressive else 4
+        ) if timeframe in {"M5", "M15"} else (0 if aggressive else 2)
         for key in (
             "recent_closed_ohlcv",
             "confirmed_swing_highs",
@@ -1021,14 +1026,14 @@ def compact_decision_context(context: dict[str, Any]) -> dict[str, Any]:
         ):
             value = summary.get(key)
             if isinstance(value, list):
-                limit = bar_limit if key == "recent_closed_ohlcv" else 3
-                summary[key] = value[-limit:]
+                limit = bar_limit if key == "recent_closed_ohlcv" else (2 if aggressive else 3)
+                summary[key] = value[-limit:] if limit else []
         compact_frames[timeframe] = summary
     compact["timeframes"] = compact_frames
 
     macro_rows = context.get("raw_macro_observations") or []
     compact["raw_macro_observations"] = (
-        macro_rows[:8] if isinstance(macro_rows, list) else []
+        macro_rows[:4 if aggressive else 8] if isinstance(macro_rows, list) else []
     )
 
     macro = dict(context.get("stored_macro_assessment") or {})
@@ -1045,7 +1050,7 @@ def compact_decision_context(context: dict[str, Any]) -> dict[str, Any]:
             for key in ("status", "provider", "retrieved_at", "model")
             if news.get(key) is not None
         }
-        compact_news["briefing"] = str(news.get("briefing") or "")[:1600]
+        compact_news["briefing"] = str(news.get("briefing") or "")[:900 if aggressive else 1600]
         compact_news["headlines"] = [
             {
                 "title": str(row.get("title") or "")[:140],
@@ -1053,7 +1058,7 @@ def compact_decision_context(context: dict[str, Any]) -> dict[str, Any]:
                 "published_at": str(row.get("published_at") or "")[:40],
                 "url": str(row.get("url") or "")[:220],
             }
-            for row in (news.get("headlines") or [])[:4]
+            for row in (news.get("headlines") or [])[:2 if aggressive else 4]
             if isinstance(row, dict)
         ]
         compact["recent_news"] = compact_news
@@ -1065,15 +1070,15 @@ def compact_decision_context(context: dict[str, Any]) -> dict[str, Any]:
             "source": str(row.get("source") or "")[:80],
             "published_at": str(row.get("published_at") or "")[:40],
             "scope": str(row.get("scope") or "")[:60],
-            "passage": str(row.get("passage") or "")[:360],
+            "passage": str(row.get("passage") or "")[:220 if aggressive else 360],
         }
-        for row in research[:3]
+        for row in research[:2 if aggressive else 3]
         if isinstance(row, dict)
     ]
 
     guidance = context.get("owner_guidance") or []
     compact["owner_guidance"] = [
-        str(item)[:240] for item in guidance[-5:]
+        str(item)[:180 if aggressive else 240] for item in guidance[-3 if aggressive else -5:]
     ] if isinstance(guidance, list) else []
 
     return compact
@@ -1593,21 +1598,30 @@ class AITradingAnalyst:
                 "minimum_model_conviction":float(self.settings.ai_min_confidence),
                 "maximum_stop_atr":float(self.settings.ai_max_stop_atr)},
         }
+        def build_decision_prompt(payload: dict[str, Any]) -> str:
+            return (
+                "Make exactly one current XAUUSD decision: BUY, SELL or NO_TRADE. A directional "
+                "decision is a market proposal at the current ask/bid. Give positive USD/oz "
+                "stop_distance_usd and target_distance_usd; do not return lot size. Use NO_TRADE "
+                "when no valid entry exists now and state the precise trigger being awaited. "
+                "Use the evidence and all timeframe summaries below. Do not invent missing inputs.\\n"
+                + json.dumps(payload,ensure_ascii=False,default=str,separators=(",",":"))
+            )
+
         decision_context = compact_decision_context(context)
-        prompt = (
-            "Make exactly one current XAUUSD decision: BUY, SELL or NO_TRADE. A directional "
-            "decision is a market proposal at the current ask/bid. Give positive USD/oz "
-            "stop_distance_usd and target_distance_usd; do not return lot size. Use NO_TRADE "
-            "when no valid entry exists now and state the precise trigger being awaited. "
-            "Use the evidence and all timeframe summaries below. Do not invent missing inputs.\\n"
-            + json.dumps(decision_context,ensure_ascii=False,default=str,separators=(",",":"))
-        )
+        prompt = build_decision_prompt(decision_context)
         estimated_tokens = estimate_groq_request_tokens(
             ANALYST_SYSTEM, prompt, TRADE_DECISION_MAX_COMPLETION_TOKENS
         )
         configured_tpm = int(getattr(self.settings, "ai_org_max_tpm", 6500))
         if self.key_pool and self.key_pool.budgets:
             configured_tpm = self.key_pool.budgets[0].max_tpm
+        if estimated_tokens > configured_tpm:
+            decision_context = compact_decision_context(context, aggressive=True)
+            prompt = build_decision_prompt(decision_context)
+            estimated_tokens = estimate_groq_request_tokens(
+                ANALYST_SYSTEM, prompt, TRADE_DECISION_MAX_COMPLETION_TOKENS
+            )
         try:
             if estimated_tokens > configured_tpm:
                 raise GroqCapacityError(
