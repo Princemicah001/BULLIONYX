@@ -33,6 +33,7 @@ from gie.market_intelligence import (
 from gie.trading.broker import MT5Broker, create_broker
 from gie.trading.journal import TradeJournal
 from gie.trading.runner import AutonomousTrader
+from gie.trading.ai_analyst import AITradingAnalyst, record_activity
 from gie.trading.types import TradeStatus
 
 LOG = logging.getLogger("bullionyx.overnight")
@@ -72,7 +73,7 @@ def configure_logging(path: Path) -> None:
 
 
 def fundamental_preflight() -> dict[str, Any]:
-    """Require PostgreSQL and recent macro/news inputs used by the decision layer."""
+    """Report macro/news coverage honestly; broker candles + Groq web search are hard gates."""
     now = utc_now()
     required = {
         "DFII10": 14,
@@ -82,32 +83,31 @@ def fundamental_preflight() -> dict[str, Any]:
         "CPIAUCSL": 180,
         "UNRATE": 180,
     }
-    with connect() as conn:
-        rows = conn.execute(
-            """
-            SELECT series_id, MAX(observed_at) AS latest
-              FROM market_observations
-             WHERE provider='fred' AND series_id = ANY(%s)
-             GROUP BY series_id
-            """,
-            (list(required),),
-        ).fetchall()
-        cot = conn.execute(
-            """
-            SELECT MAX(observed_at) AS latest
-              FROM market_observations
-             WHERE provider='cftc'
-               AND series_id LIKE 'GOLD:%:noncommercial_net'
-            """
-        ).fetchone()
-        news = conn.execute(
-            """
-            SELECT COUNT(*) AS n, MAX(published_at) AS latest
-              FROM market_news
-             WHERE provider='gdelt'
-               AND published_at >= NOW() - INTERVAL '7 days'
-            """
-        ).fetchone()
+    rows, cot, news = [], None, None
+    database_status = "connected"
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                """SELECT series_id, MAX(observed_at) AS latest
+                     FROM market_observations
+                    WHERE provider='fred' AND series_id = ANY(%s)
+                    GROUP BY series_id""",
+                (list(required),),
+            ).fetchall()
+            cot = conn.execute(
+                """SELECT MAX(observed_at) AS latest
+                     FROM market_observations
+                    WHERE provider='cftc'
+                      AND series_id LIKE 'GOLD:%:noncommercial_net'"""
+            ).fetchone()
+            news = conn.execute(
+                """SELECT COUNT(*) AS n, MAX(published_at) AS latest
+                     FROM market_news
+                    WHERE provider='gdelt'
+                      AND published_at >= NOW() - INTERVAL '7 days'"""
+            ).fetchone()
+    except Exception as exc:
+        database_status = f"unavailable: {type(exc).__name__}: {exc}"
 
     latest = {row["series_id"]: row["latest"] for row in rows}
     fresh, stale = {}, {}
@@ -132,23 +132,22 @@ def fundamental_preflight() -> dict[str, Any]:
     if cot_latest is not None and cot_latest.tzinfo is None:
         cot_latest = cot_latest.replace(tzinfo=timezone.utc)
 
-    result = {
+    essential = {"DFII10", "DTWEXBGS", "DFF"}
+    missing_essential = sorted(essential - set(fresh))
+    return {
+        "status": "complete" if not missing_essential and news_count else "degraded",
+        "database": database_status,
         "fresh_fred": fresh,
         "stale_or_missing_fred": stale,
+        "missing_essential_macro": missing_essential,
         "gdelt_articles_last_7d": news_count,
         "gdelt_latest": news_latest.isoformat() if news_latest else None,
         "cftc_latest": cot_latest.isoformat() if cot_latest else None,
+        "interpretation": (
+            "Macro observations are supporting context, not real-time prices. "
+            "Missing series are explicitly disclosed to the AI analyst."
+        ),
     }
-    # At least real-yield, dollar and Fed-rate context must be available.
-    essential = {"DFII10", "DTWEXBGS", "DFF"}
-    if not essential.issubset(fresh):
-        raise RuntimeError(
-            "Fundamental preflight failed; fresh real-yield, USD and Fed-rate "
-            f"series are required. Fresh={sorted(fresh)} stale/missing={stale}"
-        )
-    if news_count == 0:
-        raise RuntimeError("Fundamental preflight failed: no GDELT gold/macro news from the last 7 days.")
-    return result
 
 
 async def refresh_external_data(stop: asyncio.Event, events: Path) -> None:
@@ -241,6 +240,10 @@ async def main(hours: float, poll_seconds: float) -> int:
         raise RuntimeError("REQUIRE_HUMAN_APPROVAL must remain true.")
     if settings.mt5_symbols != ["XAUUSD"] or settings.mt5_symbol != "XAUUSD":
         raise RuntimeError("This runner is restricted to XAUUSD only.")
+    if not settings.ai_trader_enabled:
+        raise RuntimeError("AI_TRADER_ENABLED must be true; the fixed-rule-only runner is not permitted for this session.")
+    if not settings.llm_api_key.strip():
+        raise RuntimeError("LLM_API_KEY is missing. Configure Groq before starting the five-hour session.")
     if os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "").lower() not in {"1", "true", "yes", "on"}:
         raise RuntimeError("BULLIONYX_ENABLE_DEMO_TRADING=true is required.")
     if os.getenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "").lower() not in {"1", "true", "yes", "on"}:
@@ -273,6 +276,7 @@ async def main(hours: float, poll_seconds: float) -> int:
     if not isinstance(broker, MT5Broker) or not broker.demo_only:
         raise RuntimeError("A demo-only MT5 broker is required.")
     journal = TradeJournal()
+    analyst = AITradingAnalyst(settings, journal=journal)
     runner = AutonomousTrader(
         broker=broker,
         journal=journal,
@@ -353,6 +357,7 @@ async def main(hours: float, poll_seconds: float) -> int:
                 LOG.exception("Initial %s sync failed", name)
 
         external_snapshot = fundamental_preflight()
+        ai_preflight = await analyst.preflight()
         initial_balance = account.balance
         initial_equity = account.equity
 
@@ -377,6 +382,7 @@ async def main(hours: float, poll_seconds: float) -> int:
                 "min_lot": spec.min_lot, "lot_step": spec.lot_step,
             },
             "fundamentals": external_snapshot,
+            "ai_preflight": ai_preflight,
             "initial_external_sync": initial_sync,
             "risk_settings": {
                 "risk_per_trade_pct": settings.max_risk_per_trade_pct,
@@ -396,6 +402,27 @@ async def main(hours: float, poll_seconds: float) -> int:
         LOG.info("Terminal Algo Trading confirmed. XAUUSD candles=%s. Fundamentals=%s",
                  candle_counts, sorted(external_snapshot["fresh_fred"]))
 
+        journal.set_state("ai_session_status", {
+            "active": True,
+            "started_at": started.isoformat(),
+            "deadline": (started + timedelta(hours=hours)).isoformat(),
+            "symbol": "XAUUSD",
+            "mode": "groq_ai_primary",
+            "auto_execute": True,
+            "trades_executed": 0,
+            "analysis_cycles": 0,
+            "last_status": "AI analyst active",
+        })
+        journal.set_state("ai_pause_entries", False)
+        record_activity(journal, {
+            "category": "SYSTEM",
+            "title": "Five-hour XAUUSD AI demo session started",
+            "message": (
+                f"Groq {settings.llm_model}; live browser search and strict JSON output passed. "
+                f"MT5 server={account.server}. Session deadline={(started + timedelta(hours=hours)).isoformat()}."
+            ),
+            "status": "running",
+        })
         refresh_task = asyncio.create_task(refresh_external_data(stop_refresh, events_path))
         runner.status.running = True
         runner.status.started_at = started.isoformat()
@@ -407,6 +434,23 @@ async def main(hours: float, poll_seconds: float) -> int:
                     await broker.connect()
                 result = await runner.run_cycle()
                 cycles += 1
+                session_state = journal.get_state("ai_session_status", {})
+                if not isinstance(session_state, dict):
+                    session_state = {}
+                session_state.update({
+                    "active": True,
+                    "analysis_cycles": cycles,
+                    "trades_executed": runner.status.trades_executed,
+                    "trades_rejected": runner.status.trades_rejected,
+                    "last_cycle_at": cycle_started.isoformat(),
+                    "last_status": (
+                        "Entry scanning paused by account owner"
+                        if journal.get_state("ai_pause_entries", False)
+                        else "AI analyst monitoring XAUUSD"
+                    ),
+                    "latest_analysis": journal.get_state("ai_latest_analysis", {}),
+                })
+                journal.set_state("ai_session_status", session_state)
                 if result.get("status") == "halted" or result.get("halted"):
                     write_jsonl(events_path, {
                         "event": "risk_or_emergency_halt",
@@ -516,6 +560,8 @@ async def main(hours: float, poll_seconds: float) -> int:
             ],
             "runner_errors": errors,
             "fundamental_preflight": external_snapshot,
+            "ai_preflight": ai_preflight,
+            "latest_ai_analysis": journal.get_state("ai_latest_analysis", {}),
             "log_file": str(log_path),
             "event_log": str(events_path),
         }
@@ -535,6 +581,23 @@ async def main(hours: float, poll_seconds: float) -> int:
             except asyncio.CancelledError:
                 pass
         runner.status.running = False
+        try:
+            current_session = journal.get_state("ai_session_status", {})
+            if isinstance(current_session, dict) and current_session.get("active"):
+                current_session.update({
+                    "active": False,
+                    "finished_at": utc_now().isoformat(),
+                    "last_status": "Session finished or halted",
+                })
+                journal.set_state("ai_session_status", current_session)
+                record_activity(journal, {
+                    "category": "SYSTEM",
+                    "title": "Five-hour XAUUSD AI demo session stopped",
+                    "message": "The session runner has stopped. Review the final report and MT5 positions.",
+                    "status": "stopped",
+                })
+        except Exception:
+            LOG.exception("Could not persist final AI session status")
         try:
             if await broker.is_connected():
                 await broker.disconnect()
