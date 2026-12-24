@@ -377,8 +377,8 @@ async def connector_status() -> dict[str, Any]:
             "connected": False,
             "reason": (
                 "MT5_SERVER is empty. Configure the exact MT5 demo server from "
-                "the MT5 account details; the terminal's previous MetaQuotes-Demo "
-                "login is not accepted as the target account."
+                "the MT5 account details. Any selected MT5 demo server is acceptable "
+                "when its account identity and market data are verified."
             ),
             "failed_stage": "demo_server_configuration",
         })
