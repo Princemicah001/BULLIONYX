@@ -256,8 +256,11 @@ class AITradingAnalyst:
     async def preflight(self) -> dict[str, Any]:
         if not self.configured: raise RuntimeError("Groq key/model missing; configure LLM_API_KEY.")
         news = await self.refresh_news(force=True)
-        if news.get("status") not in {"ok","degraded"}:
-            raise RuntimeError("Groq browser search failed and no GDELT fallback is available.")
+        if news.get("status") != "ok" or news.get("provider") != "groq_browser_search":
+            raise RuntimeError(
+                "Live Groq browser search did not pass. The five-hour session requires "
+                "verified web research; GDELT headline metadata alone is not an acceptable substitute."
+            )
         schema = {"type":"object","additionalProperties":False,
                   "properties":{"ready":{"type":"boolean"},"model":{"type":"string"}},
                   "required":["ready","model"]}
