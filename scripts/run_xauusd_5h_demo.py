@@ -257,7 +257,7 @@ async def main(hours: float, poll_seconds: float) -> int:
         raise RuntimeError("BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true is required.")
 
     stamp = utc_now().strftime("%Y%m%dT%H%M%SZ")
-    out_dir = ROOT / "data" / "overnight"
+    out_dir = settings.data_dir / "overnight"
     log_path = out_dir / f"xauusd_ai_{stamp}.log"
     events_path = out_dir / f"xauusd_ai_{stamp}.jsonl"
     report_path = out_dir / f"xauusd_ai_{stamp}_report.json"
