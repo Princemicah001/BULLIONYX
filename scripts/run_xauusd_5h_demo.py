@@ -207,7 +207,7 @@ async def close_session_positions(runner: AutonomousTrader, journal: TradeJourna
     for trade_id in sorted(trade_ids):
         try:
             record = await journal.get_by_id(trade_id)
-            if record and record.status == TradeStatus.OPEN:
+            if record and record.status == TradeStatus.OPEN and str(record.symbol).upper().replace("/", "").startswith("XAUUSD"):
                 closed = await runner.execution.close_position(
                     trade_id, reason="account_owner_stop_or_scheduled_end"
                 )
