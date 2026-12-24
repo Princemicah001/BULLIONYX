@@ -242,10 +242,11 @@ class GroqKeyPool:
         self.max_concurrent = max(1, int(max_concurrent))
         self._lock = threading.RLock()
         self._global_slots = threading.BoundedSemaphore(self.max_concurrent)
-        # Two concurrent requests are allowed for the single account. The
-        # SQLite request/token ledger is the shared authority for every task.
+        # Multiple independent tasks may run concurrently against the one
+        # selected account. The shared SQLite ledger enforces aggregate RPM,
+        # RPD, TPM and TPD limits across every worker.
         self._key_slots = [
-            threading.BoundedSemaphore(max(1, min(2, self.max_concurrent)))
+            threading.BoundedSemaphore(self.max_concurrent)
             for _ in self.keys
         ]
         self._clients: dict[int, OpenAI] = {}
