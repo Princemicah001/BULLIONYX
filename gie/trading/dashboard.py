@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from ..config import get_settings
-from .broker import Broker, MT5Broker, create_broker
+from .broker import Broker, BrokerError, MT5Broker, create_broker
 from .decision import DecisionEngine
 from .execution import ExecutionEngine
 from .journal import TradeJournal
@@ -454,8 +454,15 @@ async def get_price(symbol: str | None = None):
     if not await broker.is_connected():
         raise HTTPException(status_code=503, detail="Broker not connected")
     await _require_expected_demo_server(broker)
-    px = await broker.get_price(sym)
-    spec = await broker.get_instrument_spec(sym)
+    try:
+        px = await broker.get_price(sym)
+        spec = await broker.get_instrument_spec(sym)
+    except BrokerError as exc:
+        log.info("Fresh %s quote unavailable: %s", sym, exc)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Fresh {sym} market data unavailable: {exc}",
+        ) from exc
     return {
         "symbol": px.symbol,
         "bid": px.bid,
@@ -486,7 +493,14 @@ async def get_candles(symbol: str | None = None, timeframe: str = "M15", count: 
         raise HTTPException(status_code=503, detail="Broker not connected")
     bounded = max(20, min(int(count), 500))
     await _require_expected_demo_server(broker)
-    candles = await broker.get_candles(sym, timeframe=timeframe, count=bounded)
+    try:
+        candles = await broker.get_candles(sym, timeframe=timeframe, count=bounded)
+    except BrokerError as exc:
+        log.info("Fresh %s %s candle data unavailable: %s", sym, timeframe, exc)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Fresh {sym} {timeframe} candle data unavailable: {exc}",
+        ) from exc
     return {
         "symbol": sym,
         "timeframe": timeframe,
