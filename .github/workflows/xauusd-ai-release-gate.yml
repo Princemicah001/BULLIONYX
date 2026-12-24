@@ -37,7 +37,7 @@ jobs:
           mkdir -p ai-test-results
           python -m compileall -q gie scripts tests 2>&1 | tee ai-test-results/compile.log
 
-      - name: Run AI analyst and independent Groq-account tests
+      - name: Run AI analyst and single-account Groq quota tests
         shell: bash
         run: |
           set +e
