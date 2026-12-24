@@ -4,21 +4,23 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>BULLIONYX — XAUUSD Autonomous Trading Terminal</title>
-<!-- Tailwind CSS (layout utilities only) -->
-<script src="https://cdn.tailwindcss.com"></script>
-<!-- Google Fonts: Inter (fallback for non-Apple devices) -->
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-<!-- Phosphor Icons -->
-<script src="https://unpkg.com/@phosphor-icons/web"></script>
+<!-- Tailwind configuration must exist before the CDN runtime initializes. -->
 <script>
+  tailwind = window.tailwind || {};
   tailwind.config = {
     theme: {
       extend: {
         fontFamily: { sans: ['-apple-system', 'BlinkMacSystemFont', 'SF Pro Display', 'Inter', 'sans-serif'] }
       }
     }
-  }
+  };
 </script>
+<!-- Tailwind CSS (layout utilities only) -->
+<script src="https://cdn.tailwindcss.com"></script>
+<!-- Google Fonts: Inter (fallback for non-Apple devices) -->
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+<!-- Phosphor Icons -->
+<script src="https://unpkg.com/@phosphor-icons/web"></script>
 <style>
 /* ══════════════════════════════════════════════════════════════════════════
    APPLE DESIGN SYSTEM — theme tokens (4 themes, original behavior preserved)
