@@ -277,9 +277,9 @@ start_mt5_stack() {
         return 1
       fi
       if [[ -n "$WINEPREFIX_VALUE" ]]; then
-        start_service mt5-terminal 0 0 env WINEPREFIX="$WINEPREFIX_VALUE" wine "$terminal"
+        start_service mt5-terminal 0 0 env WINEPREFIX="$WINEPREFIX_VALUE" wine "$terminal" || return 1
       else
-        start_service mt5-terminal 0 0 wine "$terminal"
+        start_service mt5-terminal 0 0 wine "$terminal" || return 1
       fi
       echo "  MT5 terminal: started; allow it to finish logging in to the configured demo account"
     elif port_open "$MT5_HOST" "$MT5_PORT"; then
@@ -307,9 +307,9 @@ start_mt5_stack() {
     return 1
   fi
   if [[ -n "$WINEPREFIX_VALUE" ]]; then
-    start_service mt5-bridge 0 0 env WINEPREFIX="$WINEPREFIX_VALUE" wine "$server" --port "$MT5_PORT"
+    start_service mt5-bridge 0 0 env WINEPREFIX="$WINEPREFIX_VALUE" wine "$server" --port "$MT5_PORT" || return 1
   else
-    start_service mt5-bridge 0 0 wine "$server" --port "$MT5_PORT"
+    start_service mt5-bridge 0 0 wine "$server" --port "$MT5_PORT" || return 1
   fi
   if ! wait_for_port "$MT5_HOST" "$MT5_PORT" 35; then
     echo "MT5 RPyC bridge did not open $MT5_HOST:$MT5_PORT." >&2
