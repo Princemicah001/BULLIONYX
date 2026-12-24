@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     mt5_path: str | None = None
     mt5_login: int | str | None = None
     mt5_password: str | None = None
-    mt5_server: str | None = None  # e.g. "Exness-MT5Demo7" or "Exness-MT5Demo8"
+    mt5_server: str | None = None  # exact MT5 demo server name from the active account
     mt5_symbol: str = "XAUUSD"
     mt5_symbols: list[str] = ["XAUUSD", "EURUSD", "GBPUSD", "USDJPY"]
 
@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     # Subtract this offset from raw MT5 timestamps to normalize them to UTC.
     mt5_server_utc_offset_hours: float = 0.0
 
-    # Exness demo server defaults (common Exness MT5 demo servers)
+    # Common Exness demo server names (optional convenience; not required for other brokers)
     exness_demo_servers: list[str] = [
         "Exness-MT5Demo7",
         "Exness-MT5Demo8",
