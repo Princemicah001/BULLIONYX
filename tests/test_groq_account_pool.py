@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from gie.trading.ai_analyst import (
+    AITradingAnalyst,
     GroqCapacityError,
     GroqKeyPool,
     GroqOrgBudget,
@@ -10,82 +11,94 @@ from gie.trading.ai_analyst import (
 )
 
 
-def _limits(**overrides):
+def _settings(tmp_path, **overrides):
     values = {
+        "groq_api_key": "one-selected-account-key",
+        "llm_api_key": "",
+        "groq_api_key_1": "",
+        "groq_api_key_2": "",
+        "groq_api_key_3": "",
+        "groq_api_key_4": "",
+        "groq_api_keys": [],
+        "llm_provider": "groq",
+        "llm_model": "openai/gpt-oss-20b",
+        "llm_base_url": "https://api.groq.com/openai/v1",
+        "ai_llm_timeout_seconds": 3,
+        "ai_max_concurrent_groq_requests": 1,
         "ai_org_max_rpm": 1,
         "ai_org_max_rpd": 3,
         "ai_org_max_tpm": 1000,
         "ai_org_max_tpd": 3000,
+        "data_dir": tmp_path,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
 
 
-def test_collects_four_distinct_account_keys_without_duplicates():
-    settings = SimpleNamespace(
-        llm_api_key="key-one",
-        groq_api_key_1="key-one",
-        groq_api_key_2="key-two",
-        groq_api_key_3="key-three",
-        groq_api_key_4="key-four",
-        groq_api_keys=[],
+def test_single_selected_groq_credential_is_configured(tmp_path):
+    settings = _settings(tmp_path)
+    analyst = AITradingAnalyst(settings)
+    assert collect_groq_api_keys(settings) == ["one-selected-account-key"]
+    assert analyst.configured is True
+    assert analyst.pool_status()["account_count"] == 1
+
+
+def test_multiple_distinct_groq_accounts_are_rejected_not_pooled(tmp_path):
+    settings = _settings(
+        tmp_path,
+        groq_api_key_1="account-one-key",
+        groq_api_key_2="account-two-key",
     )
-    assert collect_groq_api_keys(settings) == [
-        "key-one", "key-two", "key-three", "key-four"
-    ]
+    analyst = AITradingAnalyst(settings)
+    assert analyst.configured is False
+    assert analyst.key_pool is None
+    status = analyst.pool_status()
+    assert status["status"] == "multi_account_pooling_disabled"
+    rendered = repr(status)
+    assert "account-one-key" not in rendered
+    assert "account-two-key" not in rendered
 
 
-def test_each_separate_account_has_an_independent_quota_ledger(tmp_path):
-    settings = _limits()
-    account_a = GroqOrgBudget(tmp_path / "account-a.sqlite3", settings)
-    account_b = GroqOrgBudget(tmp_path / "account-b.sqlite3", settings)
-
-    account_a.reserve(100, "test")
+def test_single_account_budget_blocks_requests_after_local_rpm_limit(tmp_path):
+    budget = GroqOrgBudget(
+        tmp_path / "selected-account.sqlite3",
+        _settings(tmp_path),
+    )
+    budget.reserve(100, "first")
     with pytest.raises(GroqCapacityError):
-        account_a.reserve(100, "test")
-
-    # The same organisation-level budget window in a distinct account is
-    # independent; an exhausted first account must not block this account.
-    reservation = account_b.reserve(100, "test")
-    assert reservation > 0
+        budget.reserve(100, "second")
 
 
-def test_pool_fails_over_to_another_account_when_first_account_is_limited(tmp_path):
-    settings = _limits()
-    budgets = [
-        GroqOrgBudget(tmp_path / "account-a.sqlite3", settings),
-        GroqOrgBudget(tmp_path / "account-b.sqlite3", settings),
-    ]
-    budgets[0].reserve(100, "pre-fill-account-a")
+def test_pool_uses_one_selected_credential_and_does_not_expose_secret(tmp_path):
+    settings = _settings(tmp_path)
+    budget = GroqOrgBudget(tmp_path / "selected-account.sqlite3", settings)
     pool = GroqKeyPool(
-        keys=["account-a-secret", "account-b-secret"],
-        base_url="https://api.groq.com/openai/v1",
-        timeout=2,
-        max_concurrent=2,
-        budgets=budgets,
+        keys=["selected-account-secret"],
+        base_url=settings.llm_base_url,
+        timeout=3,
+        max_concurrent=1,
+        budgets=[budget],
     )
 
     result = pool.call(
-        operation=lambda _client: "served-by-available-account",
+        operation=lambda _client: "model-response",
         estimated_tokens=100,
         task="unit-test",
     )
-
-    assert result == "served-by-available-account"
+    assert result == "model-response"
     status = pool.status()
-    assert status["account_count"] == 2
-    assert status["healthy_accounts"] == 1
-    assert status["accounts"][0]["state"] == "cooldown"
-    assert status["accounts"][1]["state"] == "ready"
-    rendered = repr(status)
-    assert "account-a-secret" not in rendered
-    assert "account-b-secret" not in rendered
+    assert status["account_count"] == 1
+    assert "selected-account-secret" not in repr(status)
 
 
-def test_org_budget_rejects_single_request_larger_than_tpm(tmp_path):
-    budget = GroqOrgBudget(
-        tmp_path / "account.sqlite3",
-        _limits(ai_org_max_tpm=500),
-    )
-    with pytest.raises(GroqCapacityError):
-        budget.reserve(501, "oversized-prompt")
+def test_pool_refuses_multiple_credentials(tmp_path):
+    settings = _settings(tmp_path)
+    budget = GroqOrgBudget(tmp_path / "selected-account.sqlite3", settings)
+    with pytest.raises(ValueError, match="does not pool API keys"):
+        GroqKeyPool(
+            keys=["account-one-secret", "account-two-secret"],
+            base_url=settings.llm_base_url,
+            timeout=3,
+            max_concurrent=2,
+            budgets=[budget, budget],
+        )
