@@ -52,5 +52,21 @@ jobs:
       - name: Compile Python modules
         run: python -m compileall -q gie scripts tests
 
-      - name: Run test suite
-        run: pytest -q
+      - name: Run test suite with retained diagnostics
+        shell: bash
+        run: |
+          mkdir -p test-results
+          set +e
+          pytest -q --junitxml=test-results/junit.xml 2>&1 | tee test-results/pytest.log
+          test_status=${PIPESTATUS[0]}
+          printf '%s\n' "$test_status" > test-results/exit-code.txt
+          exit "$test_status"
+
+      - name: Upload Python test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-test-diagnostics-${{ github.run_id }}
+          path: test-results/
+          if-no-files-found: warn
+          retention-days: 7
