@@ -631,44 +631,177 @@ def _rsi(values: list[float], period: int = 14) -> float | None:
     return 100 - 100 / (1 + gain / loss)
 
 def summarize_candles(rows: list[Any], timeframe: str, now: datetime | None = None) -> dict[str, Any]:
+    """Summarise closed broker candles and measurable market-structure features."""
     now = now or utc_now()
-    mins = {"M1":1, "M5":5, "M15":15, "H1":60, "H4":240}.get(timeframe.upper(), 5)
+    mins = {"M1":1, "M5":5, "M15":15, "H1":60, "H4":240, "D1":1440, "W1":10080}.get(timeframe.upper(), 5)
     closed = []
     for row in rows or []:
         stamp = _as_utc(_value(row, "timestamp", "time"))
-        if stamp is None or (now - stamp).total_seconds() < mins * 60: continue
+        if stamp is None or (now - stamp).total_seconds() < mins * 60:
+            continue
         try:
             closed.append({
                 "t": stamp.isoformat(),
-                "o": float(_value(row, "open", "o")), "h": float(_value(row, "high", "h")),
-                "l": float(_value(row, "low", "l")), "c": float(_value(row, "close", "c")),
+                "o": float(_value(row, "open", "o")),
+                "h": float(_value(row, "high", "h")),
+                "l": float(_value(row, "low", "l")),
+                "c": float(_value(row, "close", "c")),
                 "v": float((_value(row, "volume", "v") or 0)),
             })
-        except (TypeError, ValueError): continue
+        except (TypeError, ValueError):
+            continue
     closed.sort(key=lambda x: x["t"])
     closes = [x["c"] for x in closed]
+    opens = [x["o"] for x in closed]
     highs = [x["h"] for x in closed]
     lows = [x["l"] for x in closed]
-    trs = [max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1])) for i in range(1,len(closed))]
-    atr = sum(trs[-14:]) / min(14,len(trs)) if trs else 0.0
-    e20, e50 = _ema(closes,20), _ema(closes,50)
+    volumes = [x["v"] for x in closed]
+    true_ranges = [
+        max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1]))
+        for i in range(1, len(closed))
+    ]
+    atr = sum(true_ranges[-14:]) / min(14, len(true_ranges)) if true_ranges else 0.0
+    ema9, ema20, ema50 = _ema(closes, 9), _ema(closes, 20), _ema(closes, 50)
     trend = "neutral"
-    if e20 is not None and e50 is not None and closes:
-        if e20 > e50 and closes[-1] > e20: trend = "bullish"
-        elif e20 < e50 and closes[-1] < e20: trend = "bearish"
+    if ema20 is not None and ema50 is not None and closes:
+        if ema20 > ema50 and closes[-1] > ema20:
+            trend = "bullish"
+        elif ema20 < ema50 and closes[-1] < ema20:
+            trend = "bearish"
+
+    # MACD(12,26,9), using close-only EMA series.
+    macd_line = []
+    if len(closes) >= 35:
+        fast_series = []
+        slow_series = []
+        for end_index in range(26, len(closes) + 1):
+            fast_series.append(_ema(closes[:end_index], 12))
+            slow_series.append(_ema(closes[:end_index], 26))
+        macd_line = [
+            f - s for f, s in zip(fast_series, slow_series)
+            if f is not None and s is not None
+        ]
+    macd_value = macd_signal = macd_histogram = None
+    if len(macd_line) >= 9:
+        macd_value = macd_line[-1]
+        macd_signal = _ema(macd_line, 9)
+        if macd_signal is not None:
+            macd_histogram = macd_value - macd_signal
+
+    # Bollinger bands and close-based rate of change.
+    bb_mid = bb_upper = bb_lower = bb_width_pct = None
+    if len(closes) >= 20:
+        last20 = closes[-20:]
+        bb_mid = sum(last20) / 20
+        variance = sum((value-bb_mid)**2 for value in last20) / 20
+        deviation = variance ** 0.5
+        bb_upper, bb_lower = bb_mid + 2*deviation, bb_mid - 2*deviation
+        if bb_mid:
+            bb_width_pct = (bb_upper-bb_lower) / bb_mid * 100
+    roc10 = ((closes[-1] / closes[-11]) - 1) * 100 if len(closes) >= 11 and closes[-11] else None
+
+    # Tick-volume VWAP is only a broker tick-volume proxy, not exchange volume.
+    volume_total = sum(volumes[-24:])
+    tick_vwap_proxy = (
+        sum(((closed[i]["h"]+closed[i]["l"]+closed[i]["c"])/3) * volumes[i]
+            for i in range(max(0, len(closed)-24), len(closed)))
+        / volume_total
+        if volume_total > 0 else None
+    )
+    recent_volume = sum(volumes[-5:]) / max(1, len(volumes[-5:])) if volumes else 0.0
+    baseline_volume = (
+        sum(volumes[-25:-5]) / len(volumes[-25:-5])
+        if len(volumes) >= 25 else 0.0
+    )
+    tick_volume_ratio = recent_volume / baseline_volume if baseline_volume > 0 else None
+
+    # Confirmed five-bar fractal swing points. A pivot is emitted only after
+    # two bars have formed to its right, avoiding look-ahead bias.
+    swing_highs = []
+    swing_lows = []
+    pivot_start = max(2, len(closed)-60)
+    for index in range(pivot_start, len(closed)-2):
+        if highs[index] > max(highs[index-2:index]) and highs[index] >= max(highs[index+1:index+3]):
+            swing_highs.append({"at": closed[index]["t"], "price": round(highs[index], 3)})
+        if lows[index] < min(lows[index-2:index]) and lows[index] <= min(lows[index+1:index+3]):
+            swing_lows.append({"at": closed[index]["t"], "price": round(lows[index], 3)})
+
+    # Three-candle fair-value-gap candidates; the model must decide whether
+    # the gap remains open and is meaningful in the broader structure.
+    bullish_fvg = []
+    bearish_fvg = []
+    for index in range(max(2, len(closed)-30), len(closed)):
+        if lows[index] > highs[index-2]:
+            bullish_fvg.append({
+                "from": closed[index-2]["t"], "to": closed[index]["t"],
+                "lower": round(highs[index-2], 3), "upper": round(lows[index], 3),
+            })
+        if highs[index] < lows[index-2]:
+            bearish_fvg.append({
+                "from": closed[index-2]["t"], "to": closed[index]["t"],
+                "lower": round(highs[index], 3), "upper": round(lows[index-2], 3),
+            })
+
+    liquidity_sweep = "none_detected"
+    if len(closed) >= 22:
+        prior_high = max(highs[-21:-1])
+        prior_low = min(lows[-21:-1])
+        if highs[-1] > prior_high and closes[-1] < prior_high:
+            liquidity_sweep = "possible_buy_side_sweep_rejection"
+        elif lows[-1] < prior_low and closes[-1] > prior_low:
+            liquidity_sweep = "possible_sell_side_sweep_reclaim"
+
+    last_candle = None
+    if closed:
+        last = closed[-1]
+        body = abs(last["c"] - last["o"])
+        candle_range = max(1e-9, last["h"] - last["l"])
+        last_candle = {
+            "direction": "bullish" if last["c"] > last["o"] else "bearish" if last["c"] < last["o"] else "doji_like",
+            "body_to_range": round(body / candle_range, 3),
+            "upper_wick_to_range": round((last["h"] - max(last["o"], last["c"])) / candle_range, 3),
+            "lower_wick_to_range": round((min(last["o"], last["c"]) - last["l"]) / candle_range, 3),
+        }
+
+    def rounded(value, digits=3):
+        return round(value, digits) if value is not None else None
+
     return {
-        "timeframe": timeframe, "closed_candles": len(closed),
+        "timeframe": timeframe,
+        "closed_candles": len(closed),
         "latest_closed_at": closed[-1]["t"] if closed else None,
-        "last_close": round(closes[-1],2) if closes else None,
-        "ema20": round(e20,3) if e20 is not None else None,
-        "ema50": round(e50,3) if e50 is not None else None,
-        "rsi14": round(_rsi(closes),2) if len(closes)>14 else None,
-        "atr14_usd": round(atr,3) if atr else None,
+        "last_close": rounded(closes[-1], 3) if closes else None,
+        "ema9": rounded(ema9),
+        "ema20": rounded(ema20),
+        "ema50": rounded(ema50),
+        "rsi14": rounded(_rsi(closes), 2) if len(closes) > 14 else None,
+        "macd_12_26_9": {
+            "line": rounded(macd_value, 4),
+            "signal": rounded(macd_signal, 4),
+            "histogram": rounded(macd_histogram, 4),
+        },
+        "roc10_pct": rounded(roc10, 3),
+        "atr14_usd": rounded(atr),
+        "bollinger_20_2": {
+            "middle": rounded(bb_mid),
+            "upper": rounded(bb_upper),
+            "lower": rounded(bb_lower),
+            "width_pct": rounded(bb_width_pct, 3),
+        },
+        "tick_volume_ratio_vs_prior_20": rounded(tick_volume_ratio, 2),
+        "tick_volume_vwap_proxy": rounded(tick_vwap_proxy, 3),
         "trend_hint": trend,
-        "range_20_high": round(max(highs[-20:]),2) if highs else None,
-        "range_20_low": round(min(lows[-20:]),2) if lows else None,
+        "range_20_high": rounded(max(highs[-20:])) if highs else None,
+        "range_20_low": rounded(min(lows[-20:])) if lows else None,
+        "confirmed_swing_highs": swing_highs[-8:],
+        "confirmed_swing_lows": swing_lows[-8:],
+        "possible_bullish_fvgs": bullish_fvg[-5:],
+        "possible_bearish_fvgs": bearish_fvg[-5:],
+        "possible_liquidity_sweep": liquidity_sweep,
+        "last_candle_shape": last_candle,
         "recent_closed_ohlcv": [
-            {k: (round(v,3) if k != "v" else round(v,1)) if isinstance(v,float) else v for k,v in row.items()}
+            {k: (round(v, 3) if k != "v" else round(v, 1)) if isinstance(v, float) else v
+             for k, v in row.items()}
             for row in closed[-16:]
         ],
     }
