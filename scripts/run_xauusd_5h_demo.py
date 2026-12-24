@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""Five-hour XAUUSD-only autonomous MT5 demo session.
+
+Runs the existing SETUP/SCALP engine with the deterministic risk and
+execution layers. It records each cycle, refreshes external context, and
+closes only positions opened by this session at the deadline.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import fcntl
+import json
+import logging
+import os
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from gie.config import get_settings
+from gie.db import connect
+from gie.market_intelligence import (
+    sync_cftc_gold,
+    sync_fred,
+    sync_gdelt_news,
+    sync_twelve_data,
+)
+from gie.trading.broker import MT5Broker, create_broker
+from gie.trading.journal import TradeJournal
+from gie.trading.runner import AutonomousTrader
+from gie.trading.types import TradeStatus
+
+LOG = logging.getLogger("bullionyx.overnight")
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def json_default(value: Any):
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    if hasattr(value, "value"):
+        return value.value
+    return str(value)
+
+
+def write_jsonl(path: Path, event: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(event, ensure_ascii=False, default=json_default) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def configure_logging(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    formatter = logging.Formatter("%(asctime)sZ %(levelname)s %(name)s: %(message)s")
+    formatter.converter = time.gmtime
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+    for handler in (logging.StreamHandler(sys.stdout), logging.FileHandler(path, encoding="utf-8")):
+        handler.setFormatter(formatter)
+        root.addHandler(handler)
+
+
+def fundamental_preflight() -> dict[str, Any]:
+    """Require PostgreSQL and recent macro/news inputs used by the decision layer."""
+    now = utc_now()
+    required = {
+        "DFII10": 14,
+        "DTWEXBGS": 14,
+        "DFF": 14,
+        "VIXCLS": 14,
+        "CPIAUCSL": 180,
+        "UNRATE": 180,
+    }
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT series_id, MAX(observed_at) AS latest
+              FROM market_observations
+             WHERE provider='fred' AND series_id = ANY(%s)
+             GROUP BY series_id
+            """,
+            (list(required),),
+        ).fetchall()
+        cot = conn.execute(
+            """
+            SELECT MAX(observed_at) AS latest
+              FROM market_observations
+             WHERE provider='cftc'
+               AND series_id LIKE 'GOLD:%:noncommercial_net'
+            """
+        ).fetchone()
+        news = conn.execute(
+            """
+            SELECT COUNT(*) AS n, MAX(published_at) AS latest
+              FROM market_news
+             WHERE provider='gdelt'
+               AND published_at >= NOW() - INTERVAL '7 days'
+            """
+        ).fetchone()
+
+    latest = {row["series_id"]: row["latest"] for row in rows}
+    fresh, stale = {}, {}
+    for series, max_age_days in required.items():
+        stamp = latest.get(series)
+        if stamp is None:
+            stale[series] = "missing"
+            continue
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        age_days = max(0.0, (now - stamp).total_seconds() / 86400.0)
+        if age_days <= max_age_days:
+            fresh[series] = stamp.isoformat()
+        else:
+            stale[series] = f"{age_days:.1f} days old"
+
+    news_count = int(news["n"] or 0) if news else 0
+    news_latest = news["latest"] if news else None
+    if news_latest is not None and news_latest.tzinfo is None:
+        news_latest = news_latest.replace(tzinfo=timezone.utc)
+    cot_latest = cot["latest"] if cot else None
+    if cot_latest is not None and cot_latest.tzinfo is None:
+        cot_latest = cot_latest.replace(tzinfo=timezone.utc)
+
+    result = {
+        "fresh_fred": fresh,
+        "stale_or_missing_fred": stale,
+        "gdelt_articles_last_7d": news_count,
+        "gdelt_latest": news_latest.isoformat() if news_latest else None,
+        "cftc_latest": cot_latest.isoformat() if cot_latest else None,
+    }
+    # At least real-yield, dollar and Fed-rate context must be available.
+    essential = {"DFII10", "DTWEXBGS", "DFF"}
+    if not essential.issubset(fresh):
+        raise RuntimeError(
+            "Fundamental preflight failed; fresh real-yield, USD and Fed-rate "
+            f"series are required. Fresh={sorted(fresh)} stale/missing={stale}"
+        )
+    if news_count == 0:
+        raise RuntimeError("Fundamental preflight failed: no GDELT gold/macro news from the last 7 days.")
+    return result
+
+
+async def refresh_external_data(stop: asyncio.Event, events: Path) -> None:
+    """Refresh news/price context periodically; provider errors are logged."""
+    next_fred = time.monotonic() + 7200
+    next_cftc = time.monotonic() + 14400
+    next_news_price = time.monotonic() + 1800
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=20)
+            return
+        except asyncio.TimeoutError:
+            pass
+        now = time.monotonic()
+        tasks = []
+        if now >= next_news_price:
+            tasks.extend([("gdelt", sync_gdelt_news()), ("twelve_data", sync_twelve_data(outputsize=250))])
+            next_news_price = now + 1800
+        if now >= next_fred:
+            tasks.append(("fred", sync_fred((utc_now() - timedelta(days=365)).date().isoformat())))
+            next_fred = now + 7200
+        if now >= next_cftc:
+            tasks.append(("cftc", sync_cftc_gold()))
+            next_cftc = now + 14400
+        for name, task in tasks:
+            try:
+                result = await task
+                write_jsonl(events, {
+                    "event": "external_data_refresh",
+                    "provider": name,
+                    "at": utc_now().isoformat(),
+                    "result": result,
+                })
+                LOG.info("External data refresh %s: %s", name, result.get("status"))
+            except Exception as exc:
+                write_jsonl(events, {
+                    "event": "external_data_refresh_error",
+                    "provider": name,
+                    "at": utc_now().isoformat(),
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+                LOG.exception("External data refresh failed: %s", name)
+
+
+async def close_session_positions(runner: AutonomousTrader, journal: TradeJournal,
+                                  trade_ids: set[str], events: Path) -> None:
+    """Close only positions whose trade IDs were opened by this run."""
+    try:
+        await runner.execution.monitor_positions()
+    except Exception:
+        LOG.exception("Final broker reconciliation failed")
+
+    for trade_id in sorted(trade_ids):
+        try:
+            record = await journal.get_by_id(trade_id)
+            if record and record.status == TradeStatus.OPEN:
+                closed = await runner.execution.close_position(
+                    trade_id, reason="five_hour_demo_session_end"
+                )
+                write_jsonl(events, {
+                    "event": "session_end_close",
+                    "at": utc_now().isoformat(),
+                    "trade_id": trade_id,
+                    "result": (
+                        {
+                            "status": closed.status.value,
+                            "pnl_usd": closed.pnl_usd,
+                            "close_price": closed.close_price,
+                            "exit_reason": closed.exit_reason,
+                        } if closed else {"status": "not_closed"}
+                    ),
+                })
+        except Exception as exc:
+            LOG.exception("Could not close session trade %s", trade_id)
+            write_jsonl(events, {
+                "event": "session_end_close_error",
+                "at": utc_now().isoformat(),
+                "trade_id": trade_id,
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+
+
+async def main(hours: float, poll_seconds: float) -> int:
+    settings = get_settings()
+    if settings.broker_type != "mt5_demo":
+        raise RuntimeError("BROKER_TYPE must be mt5_demo.")
+    if settings.allow_live_trading:
+        raise RuntimeError("ALLOW_LIVE_TRADING must remain false.")
+    if not settings.require_human_approval:
+        raise RuntimeError("REQUIRE_HUMAN_APPROVAL must remain true.")
+    if settings.mt5_symbols != ["XAUUSD"] or settings.mt5_symbol != "XAUUSD":
+        raise RuntimeError("This runner is restricted to XAUUSD only.")
+    if os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "").lower() not in {"1", "true", "yes", "on"}:
+        raise RuntimeError("BULLIONYX_ENABLE_DEMO_TRADING=true is required.")
+    if os.getenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "").lower() not in {"1", "true", "yes", "on"}:
+        raise RuntimeError("BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true is required.")
+
+    stamp = utc_now().strftime("%Y%m%dT%H%M%SZ")
+    out_dir = ROOT / "data" / "overnight"
+    log_path = out_dir / f"xauusd_5h_{stamp}.log"
+    events_path = out_dir / f"xauusd_5h_{stamp}.jsonl"
+    report_path = out_dir / f"xauusd_5h_{stamp}_report.json"
+    configure_logging(log_path)
+
+    lock_path = out_dir / "xauusd_5h.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_handle = lock_path.open("w")
+    try:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise RuntimeError("Another BULLIONYX five-hour runner is already active.") from exc
+
+    broker = create_broker(symbol="XAUUSD")
+    if not isinstance(broker, MT5Broker) or not broker.demo_only:
+        raise RuntimeError("A demo-only MT5 broker is required.")
+    journal = TradeJournal()
+    runner = AutonomousTrader(
+        broker=broker,
+        journal=journal,
+        mode="both",
+        symbols=["XAUUSD"],
+        poll_seconds=poll_seconds,
+        auto_execute=True,
+        settings=settings,
+    )
+
+    stop_refresh = asyncio.Event()
+    refresh_task = None
+    connected_here = False
+    session_trade_ids: set[str] = set()
+    cycles = 0
+    proposals = 0
+    no_trade = 0
+    executions = 0
+    errors = 0
+    started = utc_now()
+    deadline = time.monotonic() + hours * 3600
+    initial_balance = None
+    initial_equity = None
+    external_snapshot: dict[str, Any] = {}
+
+    try:
+        await broker.connect()
+        connected_here = True
+        account = await broker.get_account()
+        if str(account.server or "").casefold() != str(settings.mt5_server or "").casefold():
+            raise RuntimeError(f"Wrong MT5 server: {account.server!r}; expected {settings.mt5_server!r}.")
+        if not account.trade_allowed:
+            raise RuntimeError("MT5 account trade permission is disabled.")
+
+        terminal = await broker.get_terminal_status()
+        if not terminal.get("connected") or not terminal.get("trade_allowed") or terminal.get("tradeapi_disabled"):
+            raise RuntimeError(
+                "MT5 terminal has Algo Trading/API disabled. Enable Algo Trading in MT5 first. "
+                f"Terminal status: {terminal}"
+            )
+
+        quote = await broker.get_price("XAUUSD")
+        spec = await broker.get_instrument_spec("XAUUSD")
+        if not spec.trade_allowed:
+            raise RuntimeError("Broker has disabled trading on XAUUSD.")
+        if quote.spread_points > settings.max_spread_points:
+            raise RuntimeError(
+                f"Current gold spread {quote.spread_points:.1f} exceeds "
+                f"limit {settings.max_spread_points:.1f}."
+            )
+        candle_counts = {}
+        for tf in ("M5", "M15", "H1", "H4"):
+            bars = await broker.get_candles("XAUUSD", timeframe=tf, count=120)
+            candle_counts[tf] = len(bars)
+            if len(bars) < 60:
+                raise RuntimeError(f"Insufficient fresh {tf} broker candles: {len(bars)}.")
+
+        # Refresh source data before assessing fundamental readiness.
+        initial_sync = {}
+        for name, task in (
+            ("fred", sync_fred((utc_now() - timedelta(days=365)).date().isoformat())),
+            ("gdelt", sync_gdelt_news()),
+            ("cftc", sync_cftc_gold()),
+            ("twelve_data", sync_twelve_data(outputsize=500)),
+        ):
+            try:
+                initial_sync[name] = await task
+            except Exception as exc:
+                initial_sync[name] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+                LOG.exception("Initial %s sync failed", name)
+
+        external_snapshot = fundamental_preflight()
+        initial_balance = account.balance
+        initial_equity = account.equity
+
+        preflight = {
+            "event": "session_started",
+            "at": started.isoformat(),
+            "deadline": (started + timedelta(hours=hours)).isoformat(),
+            "server": account.server,
+            "balance": account.balance,
+            "equity": account.equity,
+            "terminal": terminal,
+            "symbol": "XAUUSD",
+            "quote": {
+                "bid": quote.bid, "ask": quote.ask,
+                "spread_points": quote.spread_points,
+                "timestamp": quote.timestamp.isoformat(),
+            },
+            "candles": candle_counts,
+            "instrument": {
+                "digits": spec.digits, "point": spec.point,
+                "contract_size": spec.contract_size,
+                "min_lot": spec.min_lot, "lot_step": spec.lot_step,
+            },
+            "fundamentals": external_snapshot,
+            "initial_external_sync": initial_sync,
+            "risk_settings": {
+                "risk_per_trade_pct": settings.max_risk_per_trade_pct,
+                "daily_loss_pct": settings.max_daily_loss_pct,
+                "max_drawdown_pct": settings.max_drawdown_pct,
+                "max_positions": settings.max_simultaneous_positions,
+                "min_rr": settings.min_risk_reward_ratio,
+                "max_spread_points": settings.max_spread_points,
+                "max_slippage_points": settings.max_slippage_points,
+                "mandatory_stop_loss": settings.mandatory_stop_loss,
+            },
+        }
+        write_jsonl(events_path, preflight)
+        LOG.info("Five-hour XAUUSD demo session starting. Account=%s equity=%.2f", account.server, account.equity)
+        LOG.info("Terminal Algo Trading confirmed. XAUUSD candles=%s. Fundamentals=%s",
+                 candle_counts, sorted(external_snapshot["fresh_fred"]))
+
+        refresh_task = asyncio.create_task(refresh_external_data(stop_refresh, events_path))
+        runner.status.running = True
+        runner.status.started_at = started.isoformat()
+
+        while time.monotonic() < deadline:
+            cycle_started = utc_now()
+            try:
+                if not await broker.is_connected():
+                    await broker.connect()
+                result = await runner.run_cycle()
+                cycles += 1
+                cycle_proposals = result.get("proposals", [])
+                proposals += len(cycle_proposals)
+                no_trade += sum(1 for p in cycle_proposals if p.get("direction") == "no_trade")
+                cycle_execs = result.get("executions", [])
+                executions += len(cycle_execs)
+
+                for item in cycle_execs:
+                    if item.get("status") == "open" and item.get("trade_id"):
+                        session_trade_ids.add(str(item["trade_id"]))
+
+                write_jsonl(events_path, {
+                    "event": "analysis_cycle",
+                    "cycle": cycles,
+                    "at": cycle_started.isoformat(),
+                    "result": result,
+                    "runner_status": runner.status.to_dict(),
+                })
+                if result.get("error") or runner.status.consecutive_errors:
+                    errors += 1
+                if cycles % 6 == 0:
+                    account_now = await broker.get_account()
+                    LOG.info(
+                        "Progress: cycles=%d proposals=%d executions=%d equity=%.2f runner_errors=%d",
+                        cycles, proposals, executions, account_now.equity,
+                        runner.status.consecutive_errors,
+                    )
+                if runner.status.consecutive_errors >= 8:
+                    raise RuntimeError(
+                        "Stopping after 8 consecutive runner errors: "
+                        + str(runner.status.last_error)
+                    )
+            except Exception as exc:
+                errors += 1
+                write_jsonl(events_path, {
+                    "event": "runner_error",
+                    "at": utc_now().isoformat(),
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+                LOG.exception("Session cycle failed")
+                if runner.status.consecutive_errors >= 8:
+                    break
+
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(min(max(1.0, poll_seconds), remaining))
+
+        stop_refresh.set()
+        if refresh_task:
+            await refresh_task
+
+        if not await broker.is_connected():
+            await broker.connect()
+
+        # Reconcile broker SL/TP closures, then close only session-created positions.
+        await close_session_positions(runner, journal, session_trade_ids, events_path)
+        final_account = await broker.get_account()
+        records = [await journal.get_by_id(tid) for tid in sorted(session_trade_ids)]
+        records = [record for record in records if record is not None]
+        closed_records = [record for record in records if record.status == TradeStatus.CLOSED]
+        open_records = [record for record in records if record.status == TradeStatus.OPEN]
+        realized_pnl = round(sum(float(record.pnl_usd or 0.0) for record in closed_records), 2)
+
+        report = {
+            "started_at": started.isoformat(),
+            "finished_at": utc_now().isoformat(),
+            "duration_hours": round((utc_now() - started).total_seconds() / 3600.0, 3),
+            "account_server": account.server,
+            "symbol": "XAUUSD",
+            "initial_balance": initial_balance,
+            "initial_equity": initial_equity,
+            "final_balance": final_account.balance,
+            "final_equity": final_account.equity,
+            "equity_change_usd": round(final_account.equity - float(initial_equity or 0), 2),
+            "analysis_cycles": cycles,
+            "proposals": proposals,
+            "no_trade_proposals": no_trade,
+            "execution_records": executions,
+            "session_trade_ids": sorted(session_trade_ids),
+            "closed_trades": len(closed_records),
+            "open_trades_remaining": len(open_records),
+            "realized_pnl_usd_from_session_records": realized_pnl,
+            "trades": [
+                {
+                    "trade_id": record.trade_id,
+                    "direction": record.direction.value,
+                    "status": record.status.value,
+                    "entry": record.entry_price,
+                    "exit": record.close_price,
+                    "sl": record.stop_loss,
+                    "tp": record.take_profit,
+                    "lots": record.position_size_lots,
+                    "pnl_usd": record.pnl_usd,
+                    "exit_reason": record.exit_reason,
+                    "rejection_reason": record.rejection_reason,
+                } for record in records
+            ],
+            "runner_errors": errors,
+            "fundamental_preflight": external_snapshot,
+            "log_file": str(log_path),
+            "event_log": str(events_path),
+        }
+        report_path.write_text(json.dumps(report, indent=2, default=json_default), encoding="utf-8")
+        write_jsonl(events_path, {"event": "session_finished", "at": utc_now().isoformat(), "report": report})
+        LOG.info("Session finished. cycles=%d trades=%d closed=%d realized_session_pnl=%.2f equity_change=%.2f",
+                 cycles, len(records), len(closed_records), realized_pnl, report["equity_change_usd"])
+        LOG.info("Report: %s", report_path)
+        return 0
+
+    finally:
+        stop_refresh.set()
+        if refresh_task and not refresh_task.done():
+            refresh_task.cancel()
+            try:
+                await refresh_task
+            except asyncio.CancelledError:
+                pass
+        runner.status.running = False
+        try:
+            if await broker.is_connected():
+                await broker.disconnect()
+        except Exception:
+            pass
+        lock_handle.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--hours", type=float, default=5.0)
+    parser.add_argument("--poll-seconds", type=float, default=10.0)
+    args = parser.parse_args()
+    if not (0.25 <= args.hours <= 12.0):
+        raise SystemExit("--hours must be between 0.25 and 12.")
+    if not (5.0 <= args.poll_seconds <= 60.0):
+        raise SystemExit("--poll-seconds must be between 5 and 60.")
+    raise SystemExit(asyncio.run(main(args.hours, args.poll_seconds)))
