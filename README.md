@@ -20,18 +20,18 @@ chmod +x launch.sh
 ./launch.sh start --hours 5
 ```
 
-The launcher starts/checks PostgreSQL, discovers and opens the project-local
-MT5 terminal and RPyC bridge launcher where available (with optional explicit
-path overrides), starts the research API and trading dashboard, runs the
-non-trading preflight, then starts the autonomous XAUUSD demo trader. MCP starts
+The launcher starts/checks PostgreSQL, calls the project's
+`scripts/mt5_bridge.py` manager to launch/reuse the MetaTrader 5 terminal and
+local RPyC bridge, starts the research API and trading dashboard, runs the
+non-trading preflight, then starts the autonomous XAUUSD demo trader. The MT5
+manager uses the project's documented Wine prefix (`~/.mt5`) by default and
+installs its pinned bridge server dependency only when it is missing. MCP starts
 only when explicitly enabled and OAuth credentials are configured.
 
-For an unusual project-local MT5 bridge launcher, set
-`MT5_LINUX_LAUNCHER_PATH` in `.env`. Otherwise `launch.sh` searches the
-project's `mt5_agent/`, `mt5/`, `mt5linux/`, and `scripts/` directories
-plus the repository root for MT5 launcher scripts. It passes the configured
-`MT5_LINUX_HOST` and `MT5_LINUX_PORT` to the detected launcher and waits for
-the bridge port before continuing.
+Set `MT5_TERMINAL_EXE`, `MT5_SERVER_EXE`, or `WINEPREFIX` in `.env` only
+when using a non-default installation. The legacy `MT5_TERMINAL_PATH` value
+is accepted only when it names `terminal64.exe` or `terminal.exe`;
+`mt5setup.exe` is recognised as an installer and ignored.
 
 Open:
 
