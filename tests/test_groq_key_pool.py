@@ -1,10 +1,13 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from gie.trading.ai_analyst import (
     GroqKeyPool,
     GroqOrgBudget,
     collect_groq_api_keys,
+    get_groq_key_pool,
 )
 
 
@@ -40,20 +43,20 @@ class FakeClient:
         )
 
 
-def _pool(tmp_path: Path, count=4):
+def _pool(tmp_path: Path, keys=None):
     settings = SimpleNamespace(
         ai_org_max_rpm=6,
         ai_org_max_rpd=80,
         ai_org_max_tpm=6500,
         ai_org_max_tpd=180000,
     )
-    keys = [f"credential-{index}" for index in range(count)]
+    active_keys = list(keys or ["single-account-credential"])
     budgets = [
         GroqOrgBudget(tmp_path / f"account-{index}.sqlite3", settings)
-        for index in range(count)
+        for index, _key in enumerate(active_keys)
     ]
     return GroqKeyPool(
-        keys=keys,
+        keys=active_keys,
         base_url="https://api.groq.com/openai/v1",
         timeout=2,
         max_concurrent=4,
@@ -61,54 +64,60 @@ def _pool(tmp_path: Path, count=4):
     )
 
 
-def test_probe_checks_each_independent_account_and_model(tmp_path):
-    pool = _pool(tmp_path, count=4)
-    clients = [FakeClient() for _ in range(4)]
-    pool._client = lambda index: clients[index]
+def test_single_account_probe_verifies_model_and_keeps_key_private(tmp_path):
+    pool = _pool(tmp_path)
+    client = FakeClient()
+    pool._client = lambda _index: client
 
-    checks = pool.probe_accounts("openai/gpt-oss-20b")
+    result = pool.probe_account("openai/gpt-oss-20b")
 
-    assert [item["account"] for item in checks] == [
-        "account_1", "account_2", "account_3", "account_4"
-    ]
-    assert all(item["status"] == "ready" for item in checks)
-    assert all(client.chat.completions.calls == 1 for client in clients)
-    assert all(budget.status()["requests_last_24h"] == 1 for budget in pool.budgets)
-    # Credential material must never be included in diagnostics.
-    assert all("credential-" not in str(item) for item in checks)
-    assert all("credential-" not in str(item) for item in pool.status())
+    assert result["status"] == "ready"
+    assert result["credential"] == "configured_account"
+    assert result["model"] == "openai/gpt-oss-20b"
+    assert client.chat.completions.calls == 1
+    assert pool.budgets[0].status()["requests_last_24h"] == 1
+    assert "single-account-credential" not in str(result)
+    assert "single-account-credential" not in str(pool.status())
 
 
-def test_probe_disables_only_an_account_with_invalid_credentials(tmp_path):
-    pool = _pool(tmp_path, count=4)
-    clients = [
-        FakeClient(),
-        FakeClient(error=FakeCompletionError(401)),
-        FakeClient(),
-        FakeClient(),
-    ]
-    pool._client = lambda index: clients[index]
+def test_probe_disables_the_configured_account_on_invalid_credentials(tmp_path):
+    pool = _pool(tmp_path)
+    client = FakeClient(error=FakeCompletionError(401))
+    pool._client = lambda _index: client
 
-    checks = pool.probe_accounts("openai/gpt-oss-20b")
+    result = pool.probe_account("openai/gpt-oss-20b")
 
-    assert [item["status"] for item in checks] == [
-        "ready", "authentication_failed", "ready", "ready"
-    ]
-    account_states = [item["state"] for item in pool.status()["accounts"]]
-    assert account_states == ["ready", "disabled", "ready", "ready"]
+    assert result["status"] == "authentication_failed"
+    assert pool.status()["accounts"][0]["state"] == "disabled"
 
 
+def test_probe_cools_down_the_configured_account_on_rate_limit(tmp_path):
+    pool = _pool(tmp_path)
+    client = FakeClient(error=FakeCompletionError(429))
+    pool._client = lambda _index: client
 
-def test_four_account_keys_take_precedence_over_legacy_single_key():
+    result = pool.probe_account("openai/gpt-oss-20b")
+
+    assert result["status"] == "rate_limited"
+    assert pool.status()["accounts"][0]["state"] == "cooldown"
+
+
+def test_pool_rejects_multiple_account_credentials(tmp_path):
+    with pytest.raises(ValueError, match="exactly one active Groq account"):
+        _pool(tmp_path, keys=["account-one-key", "account-two-key"])
+
+
+def test_collection_preserves_multiple_keys_so_runtime_can_reject_them():
     settings = SimpleNamespace(
-        llm_api_key="legacy-account-key",
-        groq_api_key_1="account-key-1",
-        groq_api_key_2="account-key-2",
-        groq_api_key_3="account-key-3",
-        groq_api_key_4="account-key-4",
+        groq_api_key="account-key-1",
+        llm_api_key="",
+        groq_api_key_1="account-key-2",
+        groq_api_key_2="account-key-3",
+        groq_api_key_3="account-key-4",
+        groq_api_key_4="",
         groq_api_keys=[],
+        data_dir=Path("unused-test-data"),
     )
-
     keys = collect_groq_api_keys(settings)
 
     assert keys == [
@@ -117,10 +126,13 @@ def test_four_account_keys_take_precedence_over_legacy_single_key():
         "account-key-3",
         "account-key-4",
     ]
+    with pytest.raises(ValueError, match="Exactly one Groq API key"):
+        get_groq_key_pool(settings)
 
 
 def test_legacy_single_key_remains_a_fallback():
     settings = SimpleNamespace(
+        groq_api_key="",
         llm_api_key="legacy-account-key",
         groq_api_key_1="",
         groq_api_key_2="",
@@ -130,23 +142,3 @@ def test_legacy_single_key_remains_a_fallback():
     )
 
     assert collect_groq_api_keys(settings) == ["legacy-account-key"]
-
-
-
-def test_probe_cools_down_only_the_rate_limited_groq_account(tmp_path):
-    pool = _pool(tmp_path, count=4)
-    clients = [
-        FakeClient(),
-        FakeClient(error=FakeCompletionError(429)),
-        FakeClient(),
-        FakeClient(),
-    ]
-    pool._client = lambda index: clients[index]
-
-    checks = pool.probe_accounts("openai/gpt-oss-20b")
-
-    assert [item["status"] for item in checks] == [
-        "ready", "rate_limited", "ready", "ready"
-    ]
-    states = [item["state"] for item in pool.status()["accounts"]]
-    assert states == ["ready", "cooldown", "ready", "ready"]
