@@ -1355,90 +1355,146 @@ function renderRunner(r) {
 async function refreshAll() {
   if (refreshInFlight) return;
   refreshInFlight = true;
+  const jobs = await Promise.allSettled([
+    fetch(`${BASE}/health`, {cache:'no-store', credentials:'same-origin'}).then(async response => {
+      const raw = await response.text();
+      let body = {};
+      try { body = raw ? JSON.parse(raw) : {}; } catch (_) {}
+      if (!response.ok) throw new Error(body.detail || body.message || `Health check failed (${response.status})`);
+      return body;
+    }),
+    api('/account'),
+    api('/price'),
+    api('/positions'),
+    api('/proposals?limit=20'),
+    api('/journal?limit=30'),
+    api('/performance'),
+    api('/runner/status'),
+  ]);
+
+  const names = ['health','account','price','positions','proposals','journal','performance','runner'];
+  const values = jobs.map((job, index) => {
+    if (job.status === 'fulfilled') return job.value;
+    console.warn(`BULLIONYX dashboard ${names[index]} request failed:`, job.reason);
+    return null;
+  });
+  const [h, acc, px, pos, props, journal, perf, run] = values;
+
   try {
-    const [h, acc, px, pos, props, journal, perf, run] = await Promise.all([
-      fetch(`${BASE}/health`, {cache:'no-store', credentials:'same-origin'}).then(async r => {
-        if (!r.ok) throw new Error(`Health check failed (${r.status})`);
-        return r.json();
-      }),
-      api('/account'), api('/price'), api('/positions'),
-      api('/proposals?limit=20'), api('/journal?limit=30'),
-      api('/performance'), api('/runner/status'),
-    ]);
-    killActive = !!h.emergency_shutdown;
-    document.getElementById('killBtn').textContent = `Kill switch: ${killActive ? 'ACTIVE' : 'OFF'}`;
-    document.getElementById('envInfo').textContent = `${h.broker_type} • ${h.symbol} • Journal: ${h.journal_backend}`;
-    document.getElementById('balance').textContent = acc.balance.toFixed(2);
-    document.getElementById('acctMeta').textContent = `${acc.currency} • ${acc.server || '—'} • 1:${acc.leverage || '?'}`;
-    document.getElementById('equity').textContent = acc.equity.toFixed(2);
-    const d = acc.equity - acc.balance;
-    document.getElementById('equityDelta').textContent = `${d >= 0 ? '+' : ''}${d.toFixed(2)} USD floating`;
-    document.getElementById('freeMargin').textContent = acc.free_margin.toFixed(2);
-    document.getElementById('marginLvl').textContent = `Level: ${acc.margin_level ? acc.margin_level.toFixed(1) + '%' : '—'}`;
-    document.getElementById('dailyLoss').textContent = `$${(acc.daily_loss_usd || 0).toFixed(2)}`;
-    document.getElementById('peakEq').textContent = `$${(acc.peak_equity || acc.equity).toFixed(2)}`;
-    document.getElementById('priceDisplay').textContent = px.mid.toFixed(2);
-    document.getElementById('bidAsk').textContent = `Bid ${px.bid.toFixed(2)} / Ask ${px.ask.toFixed(2)}`;
-    document.getElementById('spreadBadge').textContent = `Spread: ${px.spread_points.toFixed(1)} pts ($${px.spread_price.toFixed(2)})`;
-    renderRunner(run);
+    if (h) {
+      killActive = !!h.emergency_shutdown;
+      document.getElementById('killBtn').textContent = `Kill switch: ${killActive ? 'ACTIVE' : 'OFF'}`;
+      document.getElementById('envInfo').textContent = `${h.broker_type} • ${h.symbol} • Journal: ${h.journal_backend}`;
+      setConnected(!!h.broker_connected);
+    } else {
+      setConnected(false);
+      document.getElementById('envInfo').textContent = 'Backend health unavailable';
+    }
 
-    /* Proposals */
-    document.getElementById('proposalsBody').innerHTML = props.length === 0
-      ? '<tr><td colspan="11" style="text-align:center;color:var(--muted)">No proposals yet</td></tr>'
-      : props.map(p => `<tr>
-          <td>${esc(p.proposal_id.slice(-8))}</td>
-          <td>${esc(p.setup_type)}/${esc(p.timeframe)}</td>
-          <td><span class="badge ${esc(p.direction)}">${esc(p.direction.toUpperCase())}</span></td>
-          <td>${p.entry_price ?? '—'}</td><td>${p.stop_loss ?? '—'}</td><td>${p.take_profit ?? '—'}</td>
-          <td>${p.position_size_lots}</td><td>${p.risk_reward_ratio}</td><td>${(p.confidence * 100).toFixed(0)}%</td>
-          <td><span class="badge ${esc(p.status)}">${esc(p.status)}</span></td>
-          <td>${p.status === 'pending_approval'
-            ? `<button class="btn-success" onclick="approveProp('${esc(p.proposal_id)}')">Approve</button> <button class="btn-danger" onclick="rejectProp('${esc(p.proposal_id)}')">Reject</button>`
-            : (p.status === 'approved' ? `<button class="btn-primary" onclick="executeProp('${esc(p.proposal_id)}')">Execute</button>` : '—')}</td>
-        </tr>`).join('');
+    if (acc) {
+      document.getElementById('balance').textContent = Number(acc.balance).toFixed(2);
+      document.getElementById('acctMeta').textContent = `${acc.currency} • ${acc.server || '—'} • 1:${acc.leverage || '?'}`;
+      document.getElementById('equity').textContent = Number(acc.equity).toFixed(2);
+      const delta = Number(acc.equity) - Number(acc.balance);
+      document.getElementById('equityDelta').textContent = `${delta >= 0 ? '+' : ''}${delta.toFixed(2)} USD floating`;
+      document.getElementById('freeMargin').textContent = Number(acc.free_margin).toFixed(2);
+      document.getElementById('marginLvl').textContent = `Level: ${acc.margin_level ? Number(acc.margin_level).toFixed(1) + '%' : '—'}`;
+      document.getElementById('dailyLoss').textContent = `${Number(acc.daily_loss_usd || 0).toFixed(2)}`;
+      document.getElementById('peakEq').textContent = `${Number(acc.peak_equity || acc.equity).toFixed(2)}`;
+    } else {
+      for (const id of ['balance','equity','freeMargin','dailyLoss','peakEq']) document.getElementById(id).textContent = '—';
+      document.getElementById('acctMeta').textContent = 'Account data unavailable';
+      document.getElementById('equityDelta').textContent = 'Unavailable';
+      document.getElementById('marginLvl').textContent = 'Unavailable';
+    }
 
-    /* Positions */
-    document.getElementById('positionsBody').innerHTML = pos.length === 0
-      ? '<tr><td colspan="8" style="text-align:center;color:var(--muted)">No open positions</td></tr>'
-      : pos.map(p => `<tr>
-          <td>#${esc(p.ticket)}</td><td>${esc(p.symbol)}</td>
-          <td><span class="badge ${esc(p.type)}">${esc(p.type.toUpperCase())}</span></td>
-          <td>${p.volume}</td><td>${p.price_open.toFixed(2)}</td><td>${p.price_current.toFixed(2)}</td>
-          <td>${p.sl ? p.sl.toFixed(2) : '—'} / ${p.tp ? p.tp.toFixed(2) : '—'}</td>
-          <td class="${p.profit >= 0 ? 'pos' : 'neg'}">${p.profit >= 0 ? '+' : ''}${p.profit.toFixed(2)}</td>
-        </tr>`).join('');
-    const pc = document.getElementById('positionsCount'); if (pc) pc.textContent = pos.length;
+    if (px) {
+      document.getElementById('priceDisplay').textContent = Number(px.mid).toFixed(2);
+      document.getElementById('bidAsk').textContent = `Bid ${Number(px.bid).toFixed(2)} / Ask ${Number(px.ask).toFixed(2)}`;
+      document.getElementById('spreadBadge').textContent = `Spread: ${Number(px.spread_points).toFixed(1)} pts (${Number(px.spread_price).toFixed(2)})`;
+    } else {
+      document.getElementById('priceDisplay').textContent = '—';
+      document.getElementById('bidAsk').textContent = 'No fresh XAUUSD quote';
+      document.getElementById('spreadBadge').textContent = 'Spread unavailable · trading blocked';
+      const feed = document.getElementById('chartFeedStatus');
+      if (feed) feed.innerHTML = '<span class="dot off"></span> Market data unavailable · market closed or quote stale';
+    }
 
-    /* Performance */
-    document.getElementById('perfPnl').textContent = `${perf.total_pnl_usd >= 0 ? '+' : ''}$${perf.total_pnl_usd.toFixed(2)}`;
-    document.getElementById('perfWin').textContent = `${(perf.win_rate * 100).toFixed(1)}%`;
-    document.getElementById('perfPF').textContent = perf.profit_factor == null ? '∞' : Number(perf.profit_factor).toFixed(2);
-    document.getElementById('perfDD').textContent = `${perf.max_drawdown_pct.toFixed(2)}%`;
-    document.getElementById('perfSharpe').textContent = perf.sharpe_ratio == null ? '—' : Number(perf.sharpe_ratio).toFixed(2);
-    document.getElementById('coveragePct').textContent = `${(perf.win_rate * 100).toFixed(1)}%`;
-    const edb = document.getElementById('equityDeltaBadge');
-    if (edb) edb.textContent = `${perf.total_pnl_usd >= 0 ? '+' : ''}$${perf.total_pnl_usd.toFixed(0)}`;
+    if (run) renderRunner(run);
+    else document.getElementById('runnerStats').textContent = 'Runner status unavailable';
 
-    /* Journal */
-    document.getElementById('journalBody').innerHTML = journal.length === 0
-      ? '<tr><td colspan="10" style="text-align:center;color:var(--muted)">No trades yet</td></tr>'
-      : journal.map(r => `<tr>
-          <td>${r.created_at ? new Date(r.created_at).toLocaleTimeString() : '—'}</td>
-          <td>${esc(r.setup_type || 'setup')}</td><td>${esc(r.symbol)}</td>
-          <td><span class="badge ${esc(r.direction)}">${esc(r.direction)}</span></td>
-          <td>${r.position_size_lots}</td><td>${r.entry_price ?? '—'}</td><td>${r.close_price ?? '—'}</td>
-          <td class="${(r.pnl_usd ?? 0) >= 0 ? 'pos' : 'neg'}">${r.pnl_usd == null ? '—' : (r.pnl_usd >= 0 ? '+' : '') + r.pnl_usd.toFixed(2)}</td>
-          <td><span class="badge ${esc(r.status)}">${esc(r.status)}</span></td>
-          <td class="sub">${esc((r.exit_reason || r.rejection_reason || '').slice(0, 48))}</td>
-        </tr>`).join('');
-    const jc = document.getElementById('journalCount'); if (jc) jc.textContent = journal.length;
+    if (props) {
+      document.getElementById('proposalsBody').innerHTML = props.length === 0
+        ? '<tr><td colspan="11" style="text-align:center;color:var(--muted)">No proposals yet</td></tr>'
+        : props.map(p => `<tr>
+            <td>${esc((p.proposal_id || '').slice(-8))}</td>
+            <td>${esc(p.setup_type)}/${esc(p.timeframe)}</td>
+            <td><span class="badge ${esc(p.direction)}">${esc((p.direction || '').toUpperCase())}</span></td>
+            <td>${p.entry_price ?? '—'}</td><td>${p.stop_loss ?? '—'}</td><td>${p.take_profit ?? '—'}</td>
+            <td>${p.position_size_lots}</td><td>${p.risk_reward_ratio}</td><td>${(Number(p.confidence || 0) * 100).toFixed(0)}%</td>
+            <td><span class="badge ${esc(p.status)}">${esc(p.status)}</span></td>
+            <td>${p.status === 'pending_approval'
+              ? `<button class="btn-success" onclick="approveProp('${esc(p.proposal_id)}')">Approve</button> <button class="btn-danger" onclick="rejectProp('${esc(p.proposal_id)}')">Reject</button>`
+              : (p.status === 'approved' ? `<button class="btn-primary" onclick="executeProp('${esc(p.proposal_id)}')">Execute</button>` : '—')}</td>
+          </tr>`).join('');
+    } else {
+      document.getElementById('proposalsBody').innerHTML = '<tr><td colspan="11" class="sub">Proposals temporarily unavailable</td></tr>';
+    }
 
-    /* Donut + equity spark driven by journal/perf */
-    updateDistribution(journal, perf);
-    setConnected(true);
+    if (pos) {
+      document.getElementById('positionsBody').innerHTML = pos.length === 0
+        ? '<tr><td colspan="8" style="text-align:center;color:var(--muted)">No open positions</td></tr>'
+        : pos.map(p => `<tr>
+            <td>#${esc(p.ticket)}</td><td>${esc(p.symbol)}</td>
+            <td><span class="badge ${esc(p.type)}">${esc((p.type || '').toUpperCase())}</span></td>
+            <td>${p.volume}</td><td>${Number(p.price_open).toFixed(2)}</td><td>${Number(p.price_current).toFixed(2)}</td>
+            <td>${p.sl ? Number(p.sl).toFixed(2) : '—'} / ${p.tp ? Number(p.tp).toFixed(2) : '—'}</td>
+            <td class="${p.profit >= 0 ? 'pos' : 'neg'}">${p.profit >= 0 ? '+' : ''}${Number(p.profit).toFixed(2)}</td>
+          </tr>`).join('');
+      const pc = document.getElementById('positionsCount'); if (pc) pc.textContent = pos.length;
+    } else {
+      document.getElementById('positionsBody').innerHTML = '<tr><td colspan="8" class="sub">Position data unavailable</td></tr>';
+    }
+
+    if (perf) {
+      const pnl = Number(perf.total_pnl_usd || 0);
+      const winRate = Number(perf.win_rate || 0);
+      document.getElementById('perfPnl').textContent = `${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}`;
+      document.getElementById('perfWin').textContent = `${(winRate * 100).toFixed(1)}%`;
+      document.getElementById('perfPF').textContent = perf.profit_factor == null ? '∞' : Number(perf.profit_factor).toFixed(2);
+      document.getElementById('perfDD').textContent = `${Number(perf.max_drawdown_pct || 0).toFixed(2)}%`;
+      document.getElementById('perfSharpe').textContent = perf.sharpe_ratio == null ? '—' : Number(perf.sharpe_ratio).toFixed(2);
+      document.getElementById('coveragePct').textContent = `${(winRate * 100).toFixed(1)}%`;
+      const edb = document.getElementById('equityDeltaBadge');
+      if (edb) edb.textContent = `${pnl >= 0 ? '+' : ''}${pnl.toFixed(0)}`;
+    } else {
+      for (const id of ['perfPnl','perfWin','perfPF','perfDD','perfSharpe','coveragePct']) document.getElementById(id).textContent = '—';
+      const edb = document.getElementById('equityDeltaBadge'); if (edb) edb.textContent = '—';
+    }
+
+    if (journal) {
+      document.getElementById('journalBody').innerHTML = journal.length === 0
+        ? '<tr><td colspan="10" style="text-align:center;color:var(--muted)">No trades yet</td></tr>'
+        : journal.map(row => `<tr>
+            <td>${row.created_at ? new Date(row.created_at).toLocaleTimeString() : '—'}</td>
+            <td>${esc(row.setup_type || 'setup')}</td><td>${esc(row.symbol)}</td>
+            <td><span class="badge ${esc(row.direction)}">${esc(row.direction)}</span></td>
+            <td>${row.position_size_lots}</td><td>${row.entry_price ?? '—'}</td><td>${row.close_price ?? '—'}</td>
+            <td class="${(row.pnl_usd ?? 0) >= 0 ? 'pos' : 'neg'}">${row.pnl_usd == null ? '—' : (row.pnl_usd >= 0 ? '+' : '') + Number(row.pnl_usd).toFixed(2)}</td>
+            <td><span class="badge ${esc(row.status)}">${esc(row.status)}</span></td>
+            <td class="sub">${esc((row.exit_reason || row.rejection_reason || '').slice(0, 48))}</td>
+          </tr>`).join('');
+      const jc = document.getElementById('journalCount'); if (jc) jc.textContent = journal.length;
+    } else {
+      document.getElementById('journalBody').innerHTML = '<tr><td colspan="10" class="sub">Journal temporarily unavailable</td></tr>';
+    }
+
+    updateDistribution(journal || [], perf || {});
+    if (jobs.some(job => job.status === 'rejected')) {
+      console.warn('BULLIONYX dashboard loaded with one or more unavailable sections.');
+    }
   } catch (e) {
-    setConnected(false);
-    console.warn('Dashboard refresh failed:', e);
+    console.error('Unexpected dashboard rendering error:', e);
   } finally {
     refreshInFlight = false;
   }
@@ -1570,14 +1626,20 @@ function connectWS() {
   catch (e) { scheduleWSReconnect(); return; }
   ws.onopen = () => {
     wsReconnectDelay = 1500;
-    setConnected(true);
     const f = document.getElementById('chartFeedStatus');
-    if (f) { f.innerHTML = '<span class="dot"></span> Live · MT5 quote stream'; }
+    if (f) { f.innerHTML = '<span class="dot off"></span> Stream connected · waiting for a fresh XAUUSD tick'; }
   };
   ws.onmessage = ev => {
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { console.warn('Ignored malformed market-stream message:', e); return; }
+    if (m.type === 'error') {
+      setConnected(false);
+      const feed = document.getElementById('chartFeedStatus');
+      if (feed) feed.innerHTML = '<span class="dot off"></span> Market data unavailable · ' + esc(m.message || 'waiting for fresh quote');
+      return;
+    }
     if (m.type === 'tick' && m.price && m.account) {
+      setConnected(true);
       document.getElementById('priceDisplay').textContent = m.price.mid.toFixed(2);
       document.getElementById('bidAsk').textContent = `Bid ${m.price.bid.toFixed(2)} / Ask ${m.price.ask.toFixed(2)}`;
       document.getElementById('spreadBadge').textContent = `Spread: ${m.price.spread_points.toFixed(1)} pts ($${m.price.spread_price.toFixed(2)})`;
