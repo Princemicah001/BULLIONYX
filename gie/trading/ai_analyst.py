@@ -183,6 +183,17 @@ class GroqOrgBudget:
         with self._connect() as conn:
             conn.execute("DELETE FROM groq_org_usage WHERE id=?", (int(reservation_id),))
 
+    def settle(self, reservation_id: int | None, billable_tokens: int) -> None:
+        """Replace a successful request's estimate with measured billable usage."""
+        if not reservation_id:
+            return
+        tokens = max(0, int(billable_tokens))
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE groq_org_usage SET estimated_tokens=? WHERE id=?",
+                (tokens, int(reservation_id)),
+            )
+
     def set_provider_cooldown(self, seconds: float) -> None:
         until = time.time() + max(1.0, min(float(seconds), 86400.0))
         with self._connect() as conn:
@@ -306,6 +317,39 @@ class GroqKeyPool:
                     continue
         return None
 
+    @staticmethod
+    def _usage_field(value: Any, name: str, default=None):
+        if isinstance(value, dict):
+            return value.get(name, default)
+        return getattr(value, name, default)
+
+    @classmethod
+    def _billable_usage_tokens(cls, response: Any) -> int | None:
+        """Read Groq usage and exclude prompt-cache hits from local accounting."""
+        usage = cls._usage_field(response, "usage")
+        if usage is None:
+            return None
+        total = cls._usage_field(usage, "total_tokens")
+        if total is None:
+            prompt = cls._usage_field(usage, "prompt_tokens")
+            completion = cls._usage_field(usage, "completion_tokens")
+            if prompt is None and completion is None:
+                return None
+            total = int(prompt or 0) + int(completion or 0)
+        try:
+            total = int(total)
+        except (TypeError, ValueError):
+            return None
+        if total <= 0:
+            return None
+        prompt_details = cls._usage_field(usage, "prompt_tokens_details", {})
+        cached = cls._usage_field(prompt_details, "cached_tokens", 0)
+        try:
+            cached = max(0, int(cached or 0))
+        except (TypeError, ValueError):
+            cached = 0
+        return max(0, total - cached)
+
     def call(
         self,
         operation: Callable[[OpenAI], Any],
@@ -341,6 +385,16 @@ class GroqKeyPool:
                     reservation = budget.reserve(estimated_tokens, task)
                     attempted.append(index)
                     response = operation(self._client(index))
+                    measured_tokens = self._billable_usage_tokens(response)
+                    if measured_tokens is not None:
+                        # Browser Search can execute several server-side stages.
+                        # Keep its conservative reservation floor even when the
+                        # final completion's usage field reports fewer tokens.
+                        reservation_floor = estimated_tokens if task == "news_research" else 0
+                        budget.settle(
+                            reservation,
+                            max(measured_tokens, reservation_floor),
+                        )
                     with self._lock:
                         health["consecutive_failures"] = 0
                         health["cooldown_until"] = 0.0
@@ -427,9 +481,14 @@ class GroqKeyPool:
                 if not h["disabled"] and h["cooldown_until"] > time.time()
             ]
             retry = min(retry_delays) if retry_delays else (min(ready_at) - time.time() if ready_at else 60.0)
+            cause = (
+                f" Last cause: {type(last_error).__name__}: {str(last_error)[:260]}"
+                if last_error is not None else ""
+            )
             raise GroqCapacityError(
                 "The configured Groq account is currently rate-limited, cooling down or busy. "
-                "The request was not dropped; the caller should retry with bounded backoff.",
+                "The request was not dropped; the caller should retry with bounded backoff."
+                + cause,
                 max(1.0, retry),
             ) from last_error
 
