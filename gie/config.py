@@ -74,19 +74,19 @@ class Settings(BaseSettings):
     ai_trader_enabled: bool = True
     ai_min_confidence: float = 0.62
     ai_max_stop_atr: float = 3.5
-    ai_analysis_interval_seconds: int = 900
-    ai_news_refresh_seconds: int = 1800
+    ai_analysis_interval_seconds: int = 3600
+    ai_news_refresh_seconds: int = 7200
     ai_news_poll_seconds: int = 300
     ai_llm_timeout_seconds: int = 45
     ai_min_review_interval_seconds: int = 300
-    ai_position_review_interval_seconds: int = 1800
+    ai_position_review_interval_seconds: int = 3600
     ai_exit_min_confidence: float = 0.80
     ai_event_atr_fraction: float = 0.35
     ai_org_max_rpm: int = 6
     ai_org_max_rpd: int = 80
     ai_org_max_tpm: int = 6500
     ai_org_max_tpd: int = 180000
-    ai_max_concurrent_groq_requests: int = 2
+    ai_max_concurrent_groq_requests: int = 4
 
     # --- BULLIONYX trading system settings (Stages 3-7) ---
     broker_type: str = "mock"  # mock | mt5_demo | mt5_live
