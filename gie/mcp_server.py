@@ -130,7 +130,7 @@ async def _demo_broker() -> MT5Broker:
         raise RuntimeError(
             "SAFETY BLOCK: MT5_SERVER is empty. Set the exact MT5 demo server "
             "shown in MT5; BULLIONYX will not silently use the terminal's default "
-            "account (the current MetaQuotes-Demo account is not the intended demo account)."
+            "account. Configure the exact server of the demo account you want BULLIONYX to use."
         )
     broker = await trading_dashboard.get_broker()
     if not isinstance(broker, MT5Broker) or not bool(getattr(broker, "demo_only", False)):
