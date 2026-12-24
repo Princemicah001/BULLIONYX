@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +21,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from ..config import get_settings
-from .broker import Broker, create_broker
+from .broker import Broker, MT5Broker, create_broker
 from .decision import DecisionEngine
 from .execution import ExecutionEngine
 from .journal import TradeJournal
@@ -87,6 +88,36 @@ async def get_broker() -> Broker:
         return _broker
     finally:
         _state_lock.release()
+
+
+async def _require_safe_demo_writes() -> Broker:
+    """Fail closed for every dashboard route capable of changing broker state."""
+    settings = get_settings()
+    if settings.broker_type != "mt5_demo":
+        raise HTTPException(status_code=403, detail="Only MT5 demo accounts are permitted.")
+    if settings.allow_live_trading:
+        raise HTTPException(status_code=403, detail="Execution blocked: ALLOW_LIVE_TRADING must be false.")
+    if not settings.require_human_approval:
+        raise HTTPException(status_code=403, detail="Execution blocked: REQUIRE_HUMAN_APPROVAL must be true.")
+    expected_server = str(settings.mt5_server or "").strip()
+    if not expected_server:
+        raise HTTPException(status_code=403, detail="Execution blocked: MT5_SERVER must identify the intended Exness demo server.")
+    enabled = os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower()
+    if enabled not in {"1", "true", "yes", "on"}:
+        raise HTTPException(status_code=403, detail="Demo order writes are disabled.")
+    broker = await get_broker()
+    if not isinstance(broker, MT5Broker) or not bool(getattr(broker, "demo_only", False)):
+        raise HTTPException(status_code=403, detail="Execution blocked: active broker is not demo-only.")
+    if not await broker.is_connected():
+        raise HTTPException(status_code=503, detail="Execution blocked: MT5 heartbeat failed.")
+    account = await broker.get_account()
+    actual_server = str(account.server or "").strip()
+    if actual_server.casefold() != expected_server.casefold():
+        raise HTTPException(
+            status_code=403,
+            detail=f"Execution blocked: expected MT5 server {expected_server!r}, received {actual_server!r}.",
+        )
+    return broker
 
 
 def get_journal() -> TradeJournal:
@@ -451,6 +482,7 @@ async def evaluate_market(
 
 @dashboard_app.post("/api/v1/approve")
 async def approve(req: ApproveRequest):
+    await _require_safe_demo_writes()
     exec_engine = await get_execution()
     proposal = exec_engine.approve_proposal(req.proposal_id, approved_by=req.approved_by)
     if not proposal:
@@ -469,6 +501,7 @@ async def reject(req: RejectRequest):
 
 @dashboard_app.post("/api/v1/execute")
 async def execute(req: ExecuteRequest):
+    await _require_safe_demo_writes()
     exec_engine = await get_execution()
     proposal = exec_engine.get_proposal(req.proposal_id)
     if not proposal:
@@ -496,6 +529,7 @@ async def execute(req: ExecuteRequest):
 
 @dashboard_app.post("/api/v1/close")
 async def close_position(req: CloseRequest):
+    await _require_safe_demo_writes()
     exec_engine = await get_execution()
     record = await exec_engine.close_position(req.trade_id, reason=req.reason)
     if not record:
@@ -517,9 +551,13 @@ async def runner_status():
 
 @dashboard_app.post("/api/v1/runner/start")
 async def runner_start(req: RunnerStartRequest):
+    await _require_safe_demo_writes()
+    if req.auto_execute:
+        raise HTTPException(
+            status_code=403,
+            detail="Autonomous execution is disabled while human approval is required. Start in read-only mode with auto_execute=false.",
+        )
     settings = get_settings()
-    if settings.broker_type == "mt5_live" and not settings.allow_live_trading:
-        raise HTTPException(status_code=403, detail="Autonomous live trading is disabled by safety gate")
     runner = await get_runner()
     runner.mode = req.mode.lower()
     runner.auto_execute = bool(req.auto_execute)
@@ -543,6 +581,7 @@ async def runner_stop():
 
 @dashboard_app.post("/api/v1/runner/cycle")
 async def runner_cycle():
+    await _require_safe_demo_writes()
     runner = await get_runner()
     result = await runner.run_cycle()
     return {"cycle": result, "runner": runner.status.to_dict()}
@@ -550,6 +589,7 @@ async def runner_cycle():
 
 @dashboard_app.post("/api/v1/monitor")
 async def monitor_positions():
+    await _require_safe_demo_writes()
     exec_engine = await get_execution()
     closed = await exec_engine.monitor_positions()
     return {
