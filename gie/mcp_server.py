@@ -31,21 +31,26 @@ load_dotenv()
 log = logging.getLogger("bullionyx.mcp")
 
 SERVER_INSTRUCTIONS = """
-BULLIONYX provides direct, broker-sourced MT5 demo-account tools.
+BULLIONYX provides broker-sourced MT5 DEMO tools only.
 Always inspect connector_status before analysis. Require status=connected,
 account_server_verified=true and market_data_verified=true; otherwise stop and
-report that the expected broker/account or market data is unverified. Never reuse
-a prior or public quote as a substitute for current MT5 data. Use
+report that the configured MT5 demo account or market data is unverified. Never
+reuse a prior or public quote as a substitute for current MT5 data. Use
 get_market_snapshot, get_candles, get_account, get_positions and get_pending_orders
 as needed. Use generate_trade_proposal for strategy/risk-engine analysis; do not
 invent quotes, lot sizes, broker status or fills. A proposal is not an order.
-Never approve or execute unless execution_safety_verified=true and trading_ready=true.
-For each order, require separate explicit user authorization for the exact proposal
-approval and then the exact execution.
-Before an order, present the exact symbol, direction, volume, entry, SL, TP,
-estimated USD risk and proposal ID. Obtain the user's explicit approval,
-call approve_trade_proposal, then obtain explicit execution confirmation
-before execute_approved_trade. Never bypass the server risk engine.
+For manual one-off trades, require explicit proposal approval and a separate
+execution confirmation exactly as before.
+An independent autonomous mode is permitted only when the user has explicitly
+requested it, BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true, connector_status reports
+autonomous_trading_ready=true, and start_autonomous_demo_trading succeeds.
+During that explicitly started autonomous DEMO session, the runner may analyze
+and execute eligible scalp/setup trades on the configured MT5_SYMBOLS universe
+without per-order prompts. It must obey the deterministic risk engine, mandatory
+stop-loss, account/server checks, fresh quote/candle checks, exposure limits,
+daily-loss/drawdown limits, spread/slippage limits, news filters and emergency
+kill switch. Do not expand beyond configured symbols or manage unrelated/manual
+positions. Stop autonomous operation when asked.
 Demo-only. Never enable or route live-account trading.
 """
 
@@ -93,6 +98,12 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _autonomous_demo_enabled() -> bool:
+    return os.getenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
 def _iso(value: Any) -> str | None:
     return value.isoformat() if hasattr(value, "isoformat") else (str(value) if value is not None else None)
 
@@ -117,9 +128,9 @@ async def _demo_broker() -> MT5Broker:
         )
     if not settings.mt5_server or not str(settings.mt5_server).strip():
         raise RuntimeError(
-            "SAFETY BLOCK: MT5_SERVER is empty. Set the exact Exness demo server "
+            "SAFETY BLOCK: MT5_SERVER is empty. Set the exact MT5 demo server "
             "shown in MT5; BULLIONYX will not silently use the terminal's default "
-            "account (the current MetaQuotes-Demo account is not the intended Exness account)."
+            "account (the current MetaQuotes-Demo account is not the intended demo account)."
         )
     broker = await trading_dashboard.get_broker()
     if not isinstance(broker, MT5Broker) or not bool(getattr(broker, "demo_only", False)):
@@ -341,6 +352,8 @@ async def connector_status() -> dict[str, Any]:
         "human_approval_required": settings.require_human_approval,
         "execution_safety_verified": execution_safety_verified,
         "demo_writes_enabled": demo_writes_enabled,
+        "autonomous_demo_enabled": _autonomous_demo_enabled(),
+        "autonomous_trading_ready": False,
         "trading_ready": False,
         "broker_heartbeat_verified": False,
         "demo_mode_verified": False,
@@ -363,8 +376,8 @@ async def connector_status() -> dict[str, Any]:
             "status": "blocked",
             "connected": False,
             "reason": (
-                "MT5_SERVER is empty. Configure the exact Exness demo server from "
-                "the trading account details; the terminal's previous MetaQuotes-Demo "
+                "MT5_SERVER is empty. Configure the exact MT5 demo server from "
+                "the MT5 account details; the terminal's previous MetaQuotes-Demo "
                 "login is not accepted as the target account."
             ),
             "failed_stage": "demo_server_configuration",
@@ -394,7 +407,7 @@ async def connector_status() -> dict[str, Any]:
                 "account_server": actual_server,
                 "reason": (
                     "MT5_SERVER is empty. The terminal's current demo login is not "
-                    "accepted as the target account. Set the exact Exness demo server "
+                    "accepted as the target account. Set the exact MT5 demo server "
                     "name in .env before requesting quotes or trading analysis."
                 ),
                 "failed_stage": "demo_server_configuration",
@@ -478,6 +491,9 @@ async def connector_status() -> dict[str, Any]:
         and result["execution_safety_verified"]
         and result["demo_writes_enabled"]
         and not settings.emergency_shutdown
+    )
+    result["autonomous_trading_ready"] = bool(
+        result["trading_ready"] and _autonomous_demo_enabled()
     )
     if not result["execution_safety_verified"]:
         result["execution_safety_block"] = (
@@ -623,6 +639,99 @@ async def list_trade_proposals(status: str = "", limit: int = 20) -> list[dict[s
         raise ValueError(f"Invalid status. Allowed: {', '.join(sorted(allowed_statuses))}")
     rows = trading_dashboard.get_journal().list_proposals(status=chosen, limit=max(1, min(int(limit), 100)))
     return [_proposal_dict(p) for p in rows]
+
+
+@mcp.tool()
+async def autonomous_demo_runner_status() -> dict[str, Any]:
+    """Return the current autonomous MT5 demo runner status without changing account state."""
+    runner = await trading_dashboard.get_runner()
+    return {
+        "enabled": _autonomous_demo_enabled(),
+        "broker_type": get_settings().broker_type,
+        "runner": runner.status.to_dict(),
+    }
+
+
+@mcp.tool()
+async def start_autonomous_demo_trading(
+    user_confirmed: bool,
+    mode: str = "both",
+    symbols: list[str] | None = None,
+    poll_seconds: float = 10.0,
+) -> dict[str, Any]:
+    """Start autonomous scalp/setup analysis and execution on the explicitly configured MT5 demo symbol universe."""
+    if user_confirmed is not True:
+        raise RuntimeError("Autonomous trading was not started: explicit user authorization is required.")
+    _require_demo_writes_enabled()
+    if not _autonomous_demo_enabled():
+        raise RuntimeError(
+            "Autonomous demo mode is disabled. Set BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true "
+            "and restart BULLIONYX before starting it."
+        )
+    selected_mode = mode.strip().lower()
+    if selected_mode not in {"setup", "scalp", "both"}:
+        raise ValueError("mode must be one of: setup, scalp, both.")
+    settings = get_settings()
+    broker = await _demo_broker()
+    status = await connector_status()
+    if not status.get("autonomous_trading_ready"):
+        raise RuntimeError(
+            "Autonomous trading preflight failed. connector_status must report "
+            "autonomous_trading_ready=true before the runner can start."
+        )
+
+    requested_symbols = symbols if symbols else (settings.mt5_symbols or [settings.mt5_symbol])
+    selected_symbols = list(dict.fromkeys(_allowed_symbol(s) for s in requested_symbols))
+    if not selected_symbols:
+        raise RuntimeError("No MT5 symbols are configured for autonomous analysis.")
+
+    # Validate executable broker data for every selected symbol before starting.
+    for symbol in selected_symbols:
+        quote = await broker.get_price(symbol)
+        spec = await broker.get_instrument_spec(symbol)
+        if quote.is_stale(settings.max_tick_age_seconds):
+            raise RuntimeError(f"Autonomous start blocked: {symbol} quote is stale.")
+        if not spec.trade_allowed:
+            raise RuntimeError(f"Autonomous start blocked: broker reports {symbol} is not tradable.")
+        candles = await broker.get_candles(symbol, timeframe="M1", count=3)
+        if not candles:
+            raise RuntimeError(f"Autonomous start blocked: no fresh M1 candles for {symbol}.")
+
+    runner = await trading_dashboard.get_runner()
+    if runner.status.running:
+        raise RuntimeError("Autonomous runner is already running. Stop it before changing its configuration.")
+    runner.mode = selected_mode
+    runner.symbols = selected_symbols
+    runner.symbol = selected_symbols[0]
+    runner.poll_seconds = max(1.0, min(float(poll_seconds), 120.0))
+    runner.auto_execute = True
+    runner.status.mode = selected_mode
+    runner.status.symbol = runner.symbol
+    runner.status.symbols = list(selected_symbols)
+    runner.status.auto_execute = True
+    runner.start_background()
+    return {
+        "status": "starting",
+        "mode": selected_mode,
+        "symbols": selected_symbols,
+        "poll_seconds": runner.poll_seconds,
+        "auto_execute": True,
+        "demo_only": True,
+        "runner": runner.status.to_dict(),
+        "message": "Autonomous MT5 demo runner started. It will apply the server risk engine to every proposed trade.",
+    }
+
+
+@mcp.tool()
+async def stop_autonomous_demo_trading() -> dict[str, Any]:
+    """Stop the autonomous MT5 demo runner. Existing open positions are not force-closed."""
+    runner = await trading_dashboard.get_runner()
+    runner.stop()
+    return {
+        "status": "stopping",
+        "runner": runner.status.to_dict(),
+        "message": "New autonomous cycles stopped. Existing positions remain protected by their broker-side SL/TP.",
+    }
 
 
 @mcp.tool()
