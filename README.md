@@ -20,11 +20,18 @@ chmod +x launch.sh
 ./launch.sh start --hours 5
 ```
 
-The launcher starts/checks PostgreSQL, opens the MT5 terminal and local RPyC
-bridge when their paths are configured, starts the research API and trading
-dashboard, runs the non-trading preflight, then starts the autonomous XAUUSD
-demo trader. MCP starts only when explicitly enabled and OAuth credentials are
-configured.
+The launcher starts/checks PostgreSQL, discovers and opens the project-local
+MT5 terminal and RPyC bridge launcher where available (with optional explicit
+path overrides), starts the research API and trading dashboard, runs the
+non-trading preflight, then starts the autonomous XAUUSD demo trader. MCP starts
+only when explicitly enabled and OAuth credentials are configured.
+
+For an unusual project-local MT5 bridge launcher, set
+`MT5_LINUX_LAUNCHER_PATH` in `.env`. Otherwise `launch.sh` searches the
+project's `mt5_agent/`, `mt5/`, `mt5linux/`, and `scripts/` directories
+plus the repository root for MT5 launcher scripts. It passes the configured
+`MT5_LINUX_HOST` and `MT5_LINUX_PORT` to the detected launcher and waits for
+the bridge port before continuing.
 
 Open:
 
