@@ -986,6 +986,21 @@ class MT5Broker(Broker):
             raise BrokerError(f"MT5 ({backend}) connected but account_info() returned None")
 
         if self.demo_only:
+            expected_server = str(self.server or "").strip()
+            actual_server = str(getattr(info, "server", "") or "").strip()
+            if not expected_server:
+                mt5.shutdown()
+                raise BrokerError(
+                    "SAFETY BLOCK: MT5_SERVER must be explicitly configured to the intended "
+                    "Exness demo server; refusing to inherit the terminal's previous account."
+                )
+            if actual_server.casefold() != expected_server.casefold():
+                mt5.shutdown()
+                raise BrokerError(
+                    f"SAFETY BLOCK: MT5 account server mismatch. Expected {expected_server!r}, "
+                    f"received {actual_server!r}. Refusing to continue."
+                )
+
             demo_mode = getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", None)
             trade_mode = getattr(info, "trade_mode", None)
             try:
