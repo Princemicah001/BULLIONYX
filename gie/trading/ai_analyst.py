@@ -261,24 +261,34 @@ class AITradingAnalyst:
                 "Live Groq browser search did not pass. The five-hour session requires "
                 "verified web research; GDELT headline metadata alone is not an acceptable substitute."
             )
-        schema = {"type":"object","additionalProperties":False,
-                  "properties":{"ready":{"type":"boolean"},"model":{"type":"string"}},
-                  "required":["ready","model"]}
+        # Exercise the exact decision schema used during live analysis.
+        # Without market data, the only acceptable preflight output is NO_TRADE.
         def call():
             return self._client().chat.completions.create(
                 model=self.model,
-                messages=[{"role":"system","content":"Return readiness JSON."},
-                          {"role":"user","content":"Confirm structured output is working. Set ready=true and model to the configured model ID."}],
-                response_format={"type":"json_schema","json_schema":{"name":"bullionyx_preflight","strict":True,"schema":schema}},
-                max_completion_tokens=120,
+                messages=[
+                    {"role":"system","content":ANALYST_SYSTEM},
+                    {"role":"user","content":(
+                        "This is a schema-only preflight. No market quote, candles or "
+                        "verified event data have been supplied. Return a complete, "
+                        "schema-valid NO_TRADE response. Do not invent market facts."
+                    )},
+                ],
+                response_format={"type":"json_schema","json_schema":{
+                    "name":"xauusd_trade_decision","strict":True,"schema":DECISION_SCHEMA}},
+                max_completion_tokens=900,
                 extra_body={"reasoning_effort":"low","include_reasoning":False},
             )
         response = await asyncio.to_thread(call)
         result = json.loads(response.choices[0].message.content or "{}")
-        if result.get("ready") is not True or result.get("model") != self.model:
-            raise RuntimeError(f"Unexpected Groq structured-output preflight: {result}")
+        missing = set(DECISION_SCHEMA["required"]) - set(result)
+        if missing:
+            raise RuntimeError(f"Groq omitted required decision fields: {sorted(missing)}")
+        if result.get("action") != "no_trade":
+            raise RuntimeError("Groq schema preflight must return NO_TRADE when no market data is supplied.")
         payload = {"status":"ready","provider":"groq","model":self.model,
-                   "structured_output":"verified","browser_search":news.get("status"),
+                   "structured_output":"live_trade_schema_verified",
+                   "browser_search":news.get("status"),
                    "news_retrieved_at":news.get("retrieved_at")}
         self._set("ai_preflight",payload)
         record_activity(self.journal,{"category":"SYSTEM","title":"AI trader preflight passed",
