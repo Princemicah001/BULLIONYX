@@ -425,12 +425,41 @@ class AutonomousTrader:
             self.status.consecutive_errors = 0
             self.status.last_cycle_at = now.isoformat()
             self.status.last_error = None
+            try:
+                session_state = self.journal.get_state("ai_session_status", {})
+                if isinstance(session_state, dict) and session_state.get("active"):
+                    session_state.update({
+                        "analysis_cycles": self.status.cycles_completed,
+                        "trades_executed": self.status.trades_executed,
+                        "trades_rejected": self.status.trades_rejected,
+                        "last_cycle_at": now.isoformat(),
+                        "last_status": (
+                            "Entry scanning paused by account owner"
+                            if self.journal.get_state("ai_pause_entries", False)
+                            else "AI trader monitoring XAUUSD"
+                        ),
+                        "latest_analysis": self.journal.get_state("ai_latest_analysis", {}),
+                    })
+                    self.journal.set_state("ai_session_status", session_state)
+            except Exception:
+                log.debug("Could not persist AI session dashboard snapshot", exc_info=True)
             return cycle_summary
         except Exception as exc:
             log.exception("Autonomous cycle error: %s", exc)
             self.status.consecutive_errors += 1
             self.status.last_error = str(exc)
             cycle_summary["error"] = str(exc)
+            try:
+                session_state = self.journal.get_state("ai_session_status", {})
+                if isinstance(session_state, dict) and session_state.get("active"):
+                    session_state.update({
+                        "last_error": str(exc),
+                        "last_status": "Runner error; retry/backoff active",
+                        "last_cycle_at": now.isoformat(),
+                    })
+                    self.journal.set_state("ai_session_status", session_state)
+            except Exception:
+                log.debug("Could not persist AI runner error snapshot", exc_info=True)
             return cycle_summary
 
     async def run_forever(self, max_cycles: int | None = None) -> list[dict[str, Any]]:
