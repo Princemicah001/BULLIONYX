@@ -31,6 +31,13 @@ from .types import SetupType, TradeStatus
 
 log = logging.getLogger(__name__)
 
+
+def _autonomous_demo_enabled() -> bool:
+    return os.getenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
 @asynccontextmanager
 async def _dashboard_lifespan(_app: FastAPI):
     yield
@@ -99,7 +106,7 @@ async def _require_expected_demo_server(broker: Broker) -> None:
     if not expected_server:
         raise HTTPException(
             status_code=403,
-            detail="MT5_SERVER must identify the intended Exness demo server before market data can be used.",
+            detail="MT5_SERVER must identify the intended MT5 demo server before market data can be used.",
         )
     if not isinstance(broker, MT5Broker) or not bool(getattr(broker, "demo_only", False)):
         raise HTTPException(status_code=403, detail="Active broker is not an MT5 demo-only broker.")
@@ -128,7 +135,7 @@ async def _require_safe_demo_writes() -> Broker:
         raise HTTPException(status_code=403, detail="Execution blocked: REQUIRE_HUMAN_APPROVAL must be true.")
     expected_server = str(settings.mt5_server or "").strip()
     if not expected_server:
-        raise HTTPException(status_code=403, detail="Execution blocked: MT5_SERVER must identify the intended Exness demo server.")
+        raise HTTPException(status_code=403, detail="Execution blocked: MT5_SERVER must identify the intended MT5 demo server.")
     enabled = os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower()
     if enabled not in {"1", "true", "yes", "on"}:
         raise HTTPException(status_code=403, detail="Demo order writes are disabled.")
@@ -606,15 +613,24 @@ async def runner_status():
 @dashboard_app.post("/api/v1/runner/start")
 async def runner_start(req: RunnerStartRequest):
     await _require_safe_demo_writes()
-    if req.auto_execute:
-        raise HTTPException(
-            status_code=403,
-            detail="Autonomous execution is disabled while human approval is required. Start in read-only mode with auto_execute=false.",
-        )
     settings = get_settings()
+    if req.auto_execute:
+        if settings.broker_type != "mt5_demo" or not _autonomous_demo_enabled():
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Autonomous execution is available only on MT5 demo after "
+                    "BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true is explicitly enabled."
+                ),
+            )
     runner = await get_runner()
     runner.mode = req.mode.lower()
     runner.auto_execute = bool(req.auto_execute)
+    if req.auto_execute:
+        preflight_reason = await runner.execution._demo_write_block_reason()
+        if preflight_reason:
+            runner.auto_execute = False
+            raise HTTPException(status_code=503, detail=f"Autonomous demo preflight failed: {preflight_reason}")
     if req.symbols:
         runner.symbols = [s.strip() for s in req.symbols if s and s.strip()]
         runner.symbol = runner.symbols[0]
