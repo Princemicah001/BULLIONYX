@@ -76,6 +76,11 @@ class AutonomousTrader:
         settings=None,
     ):
         self.settings = settings or get_settings()
+        if auto_execute and self.settings.broker_type != "mock":
+            raise BrokerError(
+                "Autonomous execution is disabled for real broker adapters. "
+                "MT5 demo proposals must receive explicit human approval."
+            )
         if symbols:
             self.symbols = [s.strip() for s in symbols if s and s.strip()]
         elif symbol:
@@ -124,8 +129,13 @@ class AutonomousTrader:
 
     async def run_cycle(self) -> dict[str, Any]:
         """Run one monitoring + evaluation + optional execution cycle."""
-        if self.settings.broker_type == "mt5_live" and not self.settings.allow_live_trading:
-            raise BrokerError("Autonomous runner blocked on mt5_live while ALLOW_LIVE_TRADING=false")
+        if self.settings.broker_type != "mock" and self.auto_execute:
+            raise BrokerError(
+                "Autonomous execution is disabled for real broker adapters; "
+                "use read-only mode and obtain explicit human approval."
+            )
+        if self.settings.broker_type == "mt5_live":
+            raise BrokerError("Autonomous runner cannot use live MT5 accounts.")
 
         if self.settings.emergency_shutdown or self.journal.get_state("emergency_shutdown", False):
             self.status.last_error = "Emergency shutdown active"
