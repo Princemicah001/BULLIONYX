@@ -74,14 +74,15 @@ native MT5/RPyC call from occupying the MCP process's broker thread.
 
 Defaults are:
 
-- MT5_CONNECT_TIMEOUT_SECONDS=22: maximum time allowed for MT5 agent startup.
-- MT5_REQUEST_TIMEOUT_SECONDS=10: maximum RPyC/MT5 request duration.
+- MT5_CONNECT_TIMEOUT_SECONDS=30: maximum time allowed for MT5 agent startup.
+- MT5_INITIALIZE_TIMEOUT_MS=20000: MetaTrader's native IPC initialization deadline.
+- MT5_REQUEST_TIMEOUT_SECONDS=10: maximum normal RPyC/MT5 request duration.
 - MT5_HEARTBEAT_TIMEOUT_SECONDS=5: deadline for a terminal/account heartbeat.
 - MT5_PROCESS_ISOLATION=true: keep the broker client in a killable child process.
 
 A timed-out or unresponsive agent is terminated. The next broker access creates
 a fresh agent and performs demo-account verification again. The MT5 terminal
-itself is not automatically logged out or restarted.
+itself is not automatically logged out or restarted. The native initialize() call is separately capped at 20 seconds so the connector does not wait through MetaTrader's longer default IPC timeout.
 
 connector_status now requires a real terminal/account heartbeat, a verified
 DEMO account, a valid fresh bid/ask and a usable fresh M1 candle response before
