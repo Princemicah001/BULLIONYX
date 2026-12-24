@@ -1,12 +1,27 @@
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
+
+from dotenv import load_dotenv
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+# Load process-level feature flags from the repository's private .env file.
+# Pydantic reads .env values for Settings, but os.getenv() in guarded execution
+# paths does not. Keep real shell variables higher priority than .env values.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ENV_FILE = PROJECT_ROOT / ".env"
+load_dotenv(dotenv_path=PROJECT_ENV_FILE, override=False)
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", env_ignore_empty=True)
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+        env_ignore_empty=True,
+    )
 
     database_url: str = "postgresql://gie:gie_local_password_change_me@localhost:5434/gie"
     data_dir: Path = Path("./data")
