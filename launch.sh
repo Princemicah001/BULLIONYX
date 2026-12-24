@@ -396,7 +396,21 @@ start_project_mt5_launcher() {
       start_service mt5-bridge 0 0 env "${env_args[@]}" bash "$launcher" || return 1
       ;;
     *.py)
-      start_service mt5-bridge 0 0 env "${env_args[@]}" "$PYTHON" "$launcher" || return 1
+      # Run package entry points as modules so relative imports keep working.
+      case "$launcher" in
+        "$ROOT"/mt5_agent/__main__.py)
+          start_service mt5-bridge 0 0 env "${env_args[@]}" "$PYTHON" -m mt5_agent || return 1
+          ;;
+        "$ROOT"/mt5_agent/*.py)
+          local module_path="${launcher#"$ROOT"/}"
+          module_path="${module_path%.py}"
+          module_path="${module_path//\//.}"
+          start_service mt5-bridge 0 0 env "${env_args[@]}" "$PYTHON" -m "$module_path" || return 1
+          ;;
+        *)
+          start_service mt5-bridge 0 0 env "${env_args[@]}" "$PYTHON" "$launcher" || return 1
+          ;;
+      esac
       ;;
     *.ps1)
       if ! command -v pwsh >/dev/null 2>&1; then
@@ -423,11 +437,12 @@ start_project_mt5_launcher() {
 start_mt5_stack() {
   echo "BULLIONYX: preparing MetaTrader 5..."
   local terminal server
+  terminal="$(find_mt5_terminal || true)"
   if pgrep -fi 'terminal64\.exe|terminal\.exe' >/dev/null 2>&1; then
     echo "  MT5 terminal: an instance is already running"
   else
-    terminal="$(find_mt5_terminal || true)"
     if [[ -n "$terminal" ]]; then
+      MT5_TERMINAL_PATH="$terminal"
       if ! command -v wine >/dev/null 2>&1; then
         echo "Wine is required to launch $terminal; install Wine or start MT5 manually." >&2
         return 1
