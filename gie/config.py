@@ -151,7 +151,7 @@ class Settings(BaseSettings):
     max_slippage_points: float = 10.0            # max slippage / deviation in MT5 points
     max_tick_age_seconds: float = 30.0           # reject stale quotes older than this
     mandatory_stop_loss: bool = True             # every trade must have SL
-    require_human_approval: bool = True          # human must approve before execution
+    require_human_approval: bool = False         # autonomous demo execution still requires both explicit demo flags
     emergency_shutdown: bool = False             # kill switch
     allow_live_trading: bool = False             # explicit gate before mt5_live is ever permitted
     news_blackout_minutes_before: int = 30       # minutes before high-impact news
