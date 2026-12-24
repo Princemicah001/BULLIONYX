@@ -138,18 +138,22 @@ async def _demo_broker() -> MT5Broker:
 
 def _require_demo_writes_enabled() -> None:
     settings = get_settings()
-    enabled = os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower()
-    if enabled not in {"1", "true", "yes", "on"}:
-        raise RuntimeError(
-            "Demo order writes are disabled. Set BULLIONYX_ENABLE_DEMO_TRADING=true "
-            "in the local .env to enable explicitly confirmed demo actions."
-        )
+    # Check invariant violations before the optional write toggle so the
+    # actual reason for a safety block is never hidden by a disabled-write flag.
     if settings.broker_type != "mt5_demo":
         raise RuntimeError("SAFETY BLOCK: only broker_type=mt5_demo is permitted.")
     if settings.allow_live_trading:
         raise RuntimeError("SAFETY BLOCK: ALLOW_LIVE_TRADING must remain false.")
     if not settings.require_human_approval:
         raise RuntimeError("SAFETY BLOCK: REQUIRE_HUMAN_APPROVAL must remain true.")
+    if not settings.mt5_server or not str(settings.mt5_server).strip():
+        raise RuntimeError("SAFETY BLOCK: MT5_SERVER must identify the intended demo server.")
+    enabled = os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower()
+    if enabled not in {"1", "true", "yes", "on"}:
+        raise RuntimeError(
+            "Demo order writes are disabled. Keep this disabled until account identity, "
+            "live quotes, candles and all safety checks have been verified."
+        )
 
 
 def _account_dict(account: Any) -> dict[str, Any]:
