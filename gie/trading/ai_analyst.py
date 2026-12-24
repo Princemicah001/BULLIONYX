@@ -1103,7 +1103,30 @@ class AITradingAnalyst:
             return payload
 
     async def preflight(self) -> dict[str, Any]:
-        if not self.configured: raise RuntimeError("Groq key/model missing; configure LLM_API_KEY.")
+        if not self.configured:
+            raise RuntimeError(
+                "Groq key/model missing; configure GROQ_API_KEY_1..4 and LLM_MODEL."
+            )
+        if len(self.api_keys) != 4:
+            raise RuntimeError(
+                f"Expected four distinct Groq account credentials for this trial; "
+                f"found {len(self.api_keys)}. Configure GROQ_API_KEY_1..4."
+            )
+        account_checks = await asyncio.to_thread(
+            self.key_pool.probe_accounts, self.model
+        )
+        failed_accounts = [
+            item for item in account_checks if item.get("status") != "ready"
+        ]
+        if failed_accounts:
+            summary = "; ".join(
+                f"{item.get('account')}: {item.get('status')} ({item.get('error')})"
+                for item in failed_accounts
+            )
+            raise RuntimeError(
+                "Groq account/model preflight failed. All four accounts must be "
+                f"available before the unattended trial: {summary}"
+            )
         news = await self.refresh_news(force=True)
         if news.get("status") != "ok" or news.get("provider") != "groq_browser_search":
             raise RuntimeError(
@@ -1141,6 +1164,8 @@ class AITradingAnalyst:
         if result.get("action") != "no_trade":
             raise RuntimeError("Groq schema preflight must return NO_TRADE when no market data is supplied.")
         payload = {"status":"ready","provider":"groq","model":self.model,
+                   "verified_account_count":len(account_checks),
+                   "account_checks":account_checks,
                    "structured_output":"live_trade_schema_verified",
                    "browser_search":news.get("status"),
                    "news_retrieved_at":news.get("retrieved_at")}
