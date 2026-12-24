@@ -678,8 +678,9 @@ class MT5Broker(Broker):
         deviation_points: int = 10,
         server_utc_offset_hours: float = 0.0,
         request_timeout_seconds: float = 10.0,
-        connect_timeout_seconds: float = 22.0,
+        connect_timeout_seconds: float = 30.0,
         heartbeat_timeout_seconds: float = 5.0,
+        initialize_timeout_ms: int = 20000,
         process_isolated: bool = False,
     ):
         self.symbol = symbol
@@ -697,6 +698,7 @@ class MT5Broker(Broker):
         self.request_timeout_seconds = max(0.25, float(request_timeout_seconds))
         self.connect_timeout_seconds = max(1.0, float(connect_timeout_seconds))
         self.heartbeat_timeout_seconds = max(0.25, float(heartbeat_timeout_seconds))
+        self.initialize_timeout_ms = max(1000, int(initialize_timeout_ms))
         self.process_isolated = bool(process_isolated)
         self._agent_process = None
         self._agent_connection = None
@@ -710,6 +712,7 @@ class MT5Broker(Broker):
             "request_timeout_seconds": self.request_timeout_seconds,
             "connect_timeout_seconds": self.connect_timeout_seconds,
             "heartbeat_timeout_seconds": self.heartbeat_timeout_seconds,
+            "initialize_timeout_ms": self.initialize_timeout_ms,
         }
         self._mt5: Any = None
         self._connected = False
@@ -719,15 +722,19 @@ class MT5Broker(Broker):
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mt5-bridge")
         self._lock = asyncio.Lock()
 
-    async def _run(self, fn, *args, **kwargs):
+    async def _run(self, fn, *args, timeout: float | None = None, **kwargs):
         """Run blocking MT5 calls with a bounded await."""
+        operation_timeout = max(
+            0.25,
+            float(timeout) if timeout is not None else self.request_timeout_seconds,
+        )
         loop = asyncio.get_running_loop()
         future = loop.run_in_executor(self._executor, lambda: fn(*args, **kwargs))
         try:
-            return await asyncio.wait_for(future, timeout=self.request_timeout_seconds + 0.5)
+            return await asyncio.wait_for(future, timeout=operation_timeout + 0.5)
         except asyncio.TimeoutError as exc:
             self._connected = False
-            raise BrokerError(f"MT5 operation timed out after {self.request_timeout_seconds:.1f}s") from exc
+            raise BrokerError(f"MT5 operation timed out after {operation_timeout:.1f}s") from exc
 
     async def _start_agent(self) -> None:
         if self._agent_process is not None and self._agent_process.is_alive() and self._connected:
@@ -904,7 +911,14 @@ class MT5Broker(Broker):
         for candidate in candidates:
             config = getattr(candidate, "_config", None)
             if isinstance(config, dict):
-                config["sync_request_timeout"] = self.request_timeout_seconds
+                # MT5 initialize() has its own millisecond timeout. Keep
+                # RPyC alive long enough for that native timeout to return;
+                # the parent process imposes the shorter deadline on normal
+                # runtime requests and kills a wedged agent.
+                config["sync_request_timeout"] = max(
+                    self.request_timeout_seconds,
+                    self.connect_timeout_seconds + 5.0,
+                )
                 return
         log.warning("Could not locate mt5linux RPyC config; Python watchdog remains active")
 
@@ -956,6 +970,9 @@ class MT5Broker(Broker):
             init_kwargs["password"] = str(self.password)
         if self.server is not None:
             init_kwargs["server"] = str(self.server)
+        # Bound MetaTrader's native IPC handshake rather than waiting for its
+        # much longer default. This lets a dead/unready terminal fail cleanly.
+        init_kwargs["timeout"] = self.initialize_timeout_ms
 
         ok = mt5.initialize(**init_kwargs)
         if not ok:
@@ -999,7 +1016,10 @@ class MT5Broker(Broker):
         async with self._lock:
             if self._connected and self._mt5 is not None:
                 return
-            mt5, backend = await self._run(self._connect_sync)
+            mt5, backend = await self._run(
+                self._connect_sync,
+                timeout=max(1.0, self.connect_timeout_seconds - 3.0),
+            )
             self._mt5 = mt5
             self._backend = backend
             self._connected = True
