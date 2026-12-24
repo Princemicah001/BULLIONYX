@@ -1015,8 +1015,8 @@ def compact_decision_context(context: dict[str, Any],
             continue
         summary = dict(raw_summary)
         bar_limit = (
-            2 if aggressive else 4
-        ) if timeframe in {"M5", "M15"} else (0 if aggressive else 2)
+            2 if aggressive else 3
+        ) if timeframe in {"M5", "M15"} else (0 if aggressive else 1)
         for key in (
             "recent_closed_ohlcv",
             "confirmed_swing_highs",
@@ -1033,7 +1033,7 @@ def compact_decision_context(context: dict[str, Any],
 
     macro_rows = context.get("raw_macro_observations") or []
     compact["raw_macro_observations"] = (
-        macro_rows[:4 if aggressive else 8] if isinstance(macro_rows, list) else []
+        macro_rows[:4 if aggressive else 6] if isinstance(macro_rows, list) else []
     )
 
     macro = dict(context.get("stored_macro_assessment") or {})
@@ -1050,7 +1050,7 @@ def compact_decision_context(context: dict[str, Any],
             for key in ("status", "provider", "retrieved_at", "model")
             if news.get(key) is not None
         }
-        compact_news["briefing"] = str(news.get("briefing") or "")[:900 if aggressive else 1600]
+        compact_news["briefing"] = str(news.get("briefing") or "")[:700 if aggressive else 1000]
         compact_news["headlines"] = [
             {
                 "title": str(row.get("title") or "")[:140],
@@ -1058,7 +1058,7 @@ def compact_decision_context(context: dict[str, Any],
                 "published_at": str(row.get("published_at") or "")[:40],
                 "url": str(row.get("url") or "")[:220],
             }
-            for row in (news.get("headlines") or [])[:2 if aggressive else 4]
+            for row in (news.get("headlines") or [])[:2 if aggressive else 3]
             if isinstance(row, dict)
         ]
         compact["recent_news"] = compact_news
@@ -1070,7 +1070,7 @@ def compact_decision_context(context: dict[str, Any],
             "source": str(row.get("source") or "")[:80],
             "published_at": str(row.get("published_at") or "")[:40],
             "scope": str(row.get("scope") or "")[:60],
-            "passage": str(row.get("passage") or "")[:220 if aggressive else 360],
+            "passage": str(row.get("passage") or "")[:220 if aggressive else 300],
         }
         for row in research[:2 if aggressive else 3]
         if isinstance(row, dict)
@@ -1078,7 +1078,7 @@ def compact_decision_context(context: dict[str, Any],
 
     guidance = context.get("owner_guidance") or []
     compact["owner_guidance"] = [
-        str(item)[:180 if aggressive else 240] for item in guidance[-3 if aggressive else -5:]
+        str(item)[:180 if aggressive else 240] for item in guidance[-3:]
     ] if isinstance(guidance, list) else []
 
     return compact
