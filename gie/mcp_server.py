@@ -105,12 +105,18 @@ def _allowed_symbol(symbol: str | None) -> str:
 
 
 async def _demo_broker() -> MT5Broker:
-    """Return a connected, positively demo-only MT5 broker or fail closed."""
+    """Return the exact configured demo server; never inherit an arbitrary terminal login."""
     settings = get_settings()
     if settings.broker_type != "mt5_demo":
         raise RuntimeError(
             f"Trading connector is configured as broker_type={settings.broker_type!r}; "
             "set broker_type=mt5_demo. Mock and live brokers are not accepted."
+        )
+    if not settings.mt5_server or not str(settings.mt5_server).strip():
+        raise RuntimeError(
+            "SAFETY BLOCK: MT5_SERVER is empty. Set the exact Exness demo server "
+            "shown in MT5; BULLIONYX will not silently use the terminal's default "
+            "account (the current MetaQuotes-Demo account is not the intended Exness account)."
         )
     broker = await trading_dashboard.get_broker()
     if not isinstance(broker, MT5Broker) or not bool(getattr(broker, "demo_only", False)):
@@ -118,6 +124,15 @@ async def _demo_broker() -> MT5Broker:
     if not await broker.is_connected():
         detail = getattr(trading_dashboard, "_broker_last_error", None)
         raise RuntimeError(f"MT5 demo terminal is not connected: {detail or 'connection unavailable'}")
+    account = await broker.get_account()
+    expected_server = str(settings.mt5_server).strip()
+    actual_server = str(account.server or "").strip()
+    if actual_server.casefold() != expected_server.casefold():
+        raise RuntimeError(
+            "SAFETY BLOCK: MT5 account server mismatch. "
+            f"Expected {expected_server!r}, received {actual_server!r}. "
+            "No market analysis or trading operation is permitted on the wrong demo server."
+        )
     return broker
 
 
