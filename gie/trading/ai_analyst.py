@@ -391,10 +391,20 @@ class GroqKeyPool:
                         # Keep its conservative reservation floor even when the
                         # final completion's usage field reports fewer tokens.
                         reservation_floor = estimated_tokens if task == "news_research" else 0
-                        budget.settle(
-                            reservation,
-                            max(measured_tokens, reservation_floor),
-                        )
+                        try:
+                            budget.settle(
+                                reservation,
+                                max(measured_tokens, reservation_floor),
+                            )
+                        except Exception:
+                            # A bookkeeping failure must not discard a valid
+                            # model response. The original reservation remains,
+                            # which is the safer accounting fallback.
+                            log.warning(
+                                "Could not reconcile Groq usage for task=%s; retaining estimate",
+                                task,
+                                exc_info=True,
+                            )
                     with self._lock:
                         health["consecutive_failures"] = 0
                         health["cooldown_until"] = 0.0
