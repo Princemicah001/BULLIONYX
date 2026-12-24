@@ -819,7 +819,7 @@ def summarize_candles(rows: list[Any], timeframe: str, now: datetime | None = No
         "recent_closed_ohlcv": [
             {k: (round(v, 3) if k != "v" else round(v, 1)) if isinstance(v, float) else v
              for k, v in row.items()}
-            for row in closed[-16:]
+            for row in closed[-12:]
         ],
     }
 
@@ -943,14 +943,14 @@ class AITradingAnalyst:
                         max_completion_tokens=1800,
                         extra_body={"reasoning_effort":"low","include_reasoning":False},
                     ),
-                    estimated_tokens=max(1200, (len(prompt) + 1800 * 4) // 3),
+                    estimated_tokens=max(1000, (len(prompt) + 1800 * 4) // 4),
                     task="news_research",
                 )
             response = await asyncio.to_thread(call)
             briefing = str(response.choices[0].message.content or "").strip()
             payload = {"retrieved_at":utc_now().isoformat(),"provider":"groq_browser_search",
                        "status":"ok" if briefing else ("degraded" if headlines else "unavailable"),
-                       "briefing":briefing[:6500],"headlines":headlines,"model":self.model}
+                       "briefing":briefing[:3500],"headlines":headlines,"model":self.model}
             self._set("ai_news_cache",payload)
             record_activity(self.journal,{"category":"MARKET_RESEARCH","title":"Market/news briefing refreshed",
                 "message":briefing[:1400] or "Browser search returned an empty briefing.",
@@ -1045,13 +1045,13 @@ class AITradingAnalyst:
     def _research(self) -> list[dict[str, Any]]:
         try:
             from ..rag import retrieve
-            rows = retrieve("Gold XAUUSD drivers, real yields, dollar, Federal Reserve, intraday market structure and volatility research",top_k=4)
+            rows = retrieve("Gold XAUUSD drivers, real yields, dollar, Federal Reserve, intraday market structure and volatility research",top_k=3)
             return [{"title":r.get("title"),"url":r.get("canonical_url"),
                      "source":r.get("source_name") or r.get("source_domain"),
                      "published_at":str(r.get("published_at") or ""),
                      "score":r.get("combined_score"),
                      "scope":r.get("evidence_scope") or r.get("content_type"),
-                     "passage":str(r.get("content") or "")[:900]} for r in rows]
+                     "passage":str(r.get("content") or "")[:650]} for r in rows]
         except Exception as exc:
             log.debug("RAG evidence skipped: %s",exc)
             return []
@@ -1215,7 +1215,7 @@ class AITradingAnalyst:
                         max_completion_tokens=1200,
                         extra_body={"reasoning_effort":"low","include_reasoning":False},
                     ),
-                    estimated_tokens=max(1800, (len(ANALYST_SYSTEM) + len(prompt) + 1200 * 4) // 3),
+                    estimated_tokens=max(1400, (len(ANALYST_SYSTEM) + len(prompt) + 1200 * 4) // 4),
                     task="trade_analysis",
                 )
             response = await asyncio.to_thread(call)
@@ -1368,7 +1368,7 @@ Return only the strict JSON schema."""
                         max_completion_tokens=700,
                         extra_body={"reasoning_effort": "low", "include_reasoning": False},
                     ),
-                    estimated_tokens=max(1200, (len(system) + len(prompt) + 700 * 4) // 3),
+                    estimated_tokens=max(1000, (len(system) + len(prompt) + 700 * 4) // 4),
                     task="position_review",
                 )
             response = await asyncio.to_thread(request)
@@ -1485,18 +1485,18 @@ Return only the strict JSON schema."""
                 "status": raw_news.get("status"),
                 "provider": raw_news.get("provider"),
                 "retrieved_at": raw_news.get("retrieved_at"),
-                "briefing": str(raw_news.get("briefing") or "")[:4200],
-                "headlines": (raw_news.get("headlines", []) or [])[:8],
+                "briefing": str(raw_news.get("briefing") or "")[:2800],
+                "headlines": (raw_news.get("headlines", []) or [])[:5],
             },
             "activity_log": [
                 {
                     "at": row.get("at"),
                     "category": row.get("category"),
                     "title": row.get("title"),
-                    "message": str(row.get("message") or "")[:450],
+                    "message": str(row.get("message") or "")[:280],
                     "status": row.get("status"),
                 }
-                for row in (context.get("activity_log", []) or [])[-45:]
+                for row in (context.get("activity_log", []) or [])[-20:]
                 if isinstance(row, dict)
             ],
             "preflight": context.get("preflight", {}),
@@ -1504,13 +1504,13 @@ Return only the strict JSON schema."""
             "emergency_shutdown": context.get("emergency_shutdown"),
         }
         system=(CHAT_SYSTEM+"\n\nVERIFIED OPERATIONS SNAPSHOT:\n"+
-                json.dumps(compact_context,ensure_ascii=False,default=str)[:24000]+
+                json.dumps(compact_context,ensure_ascii=False,default=str)[:13500]+
                 "\n\nACCOUNT-OWNER GUIDANCE:\n"+
-                json.dumps(guidance[-12:],ensure_ascii=False,default=str)[:5000])
+                json.dumps(guidance[-8:],ensure_ascii=False,default=str)[:2500])
         messages=[{"role":"system","content":system}]
-        for item in history[-12:]:
+        for item in history[-8:]:
             if item.get("role") in {"user","assistant"} and isinstance(item.get("content"),str):
-                messages.append({"role":item["role"],"content":item["content"][:4000]})
+                messages.append({"role":item["role"],"content":item["content"][:1800]})
         messages.append({"role":"user","content":message[:4000]})
         prompt_characters = sum(
             len(str(item.get("content") or "")) for item in messages
@@ -1520,7 +1520,7 @@ Return only the strict JSON schema."""
                 lambda client: client.chat.completions.create(
                     model=self.model,messages=messages,max_completion_tokens=900,
                     extra_body={"reasoning_effort":"low","include_reasoning":False}),
-                estimated_tokens=max(1200, (prompt_characters + 900 * 4) // 3),
+                estimated_tokens=max(1000, (prompt_characters + 900 * 4) // 4),
                 task="owner_chat",
             )
         response=await asyncio.to_thread(call)
