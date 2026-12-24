@@ -635,7 +635,15 @@ async def runner_start(req: RunnerStartRequest):
     runner.mode = req.mode.lower()
     runner.auto_execute = bool(req.auto_execute)
     if req.auto_execute:
-        if get_journal().get_state("emergency_shutdown", False):
+        journal = get_journal()
+        active_session = journal.get_state("ai_session_status", {})
+        if isinstance(active_session, dict) and active_session.get("active"):
+            runner.auto_execute = False
+            raise HTTPException(
+                status_code=409,
+                detail="An autonomous XAUUSD session is already marked active. Stop/reconcile it before starting another runner.",
+            )
+        if journal.get_state("emergency_shutdown", False):
             runner.auto_execute = False
             raise HTTPException(status_code=409, detail="Emergency shutdown is active; clear the kill switch before starting.")
         preflight_reason = await runner.execution._demo_write_block_reason()
