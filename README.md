@@ -4,6 +4,25 @@
 
 Stage 1 is a standalone Python project. It can be run on Windows or Linux and is designed to become the research layer of the wider Gold Intelligence Engine. It does not place trades and has no broker credentials or order-execution code.
 
+## XAUUSD autonomous demo trial
+
+The five-hour MT5 demo procedure, four-account Groq configuration, non-trading
+preflight, one-shot broker execution smoke test, local trader chat and stop
+controls are documented in [XAUUSD_5H_TRIAL.md](XAUUSD_5H_TRIAL.md).
+
+Run the non-trading preflight before any unattended session:
+
+```bash
+python scripts/run_xauusd_5h_demo.py --preflight-only
+```
+
+Only after the preflight passes and the MT5 demo order path has been separately
+verified should the five-hour run be started:
+
+```bash
+python scripts/run_xauusd_5h_demo.py --hours 5 --poll-seconds 10
+```
+
 ## What is included
 
 - Controlled source discovery from a curated YAML allowlist.
