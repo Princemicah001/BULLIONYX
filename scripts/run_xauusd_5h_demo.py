@@ -534,8 +534,24 @@ async def main(hours: float, poll_seconds: float) -> int:
         if not await broker.is_connected():
             await broker.connect()
 
-        # Reconcile broker SL/TP closures, then close only session-created positions.
-        await close_session_positions(runner, journal, session_trade_ids, events_path)
+        # Reconcile broker SL/TP closures, then orderly-stop only positions
+        # opened by this session. An emergency stop never submits fresh closes.
+        emergency_active = (
+            bool(settings.emergency_shutdown)
+            or bool(journal.get_state("emergency_shutdown", False))
+        )
+        if emergency_active:
+            LOG.critical(
+                "Emergency stop is active. No additional close orders will be sent; "
+                "inspect any remaining XAUUSD positions and rely on their broker-side SL/TP."
+            )
+            write_jsonl(events_path, {
+                "event": "emergency_stop_no_auto_close",
+                "at": utc_now().isoformat(),
+                "session_trade_ids": sorted(session_trade_ids),
+            })
+        else:
+            await close_session_positions(runner, journal, session_trade_ids, events_path)
         final_account = await broker.get_account()
         records = [await journal.get_by_id(tid) for tid in sorted(session_trade_ids)]
         records = [record for record in records if record is not None]
