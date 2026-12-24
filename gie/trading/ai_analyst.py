@@ -1412,7 +1412,7 @@ class AITradingAnalyst:
             result["_cache_hit"] = True
             result["_next_review_in_seconds"] = max(0.0, periodic_interval - seconds_since_review)
             return result
-        if isinstance(cache, dict) and cache.get("decision") and not new_bar and seconds_since_review < min_gap:
+        if isinstance(cache, dict) and cache.get("decision") and not new_bar_structure_event and seconds_since_review < min_gap:
             result = dict(cache["decision"])
             result["_cache_hit"] = True
             result["_event_deferred"] = True
