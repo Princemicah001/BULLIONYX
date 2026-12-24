@@ -18,7 +18,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..config import get_settings
 from .broker import Broker, MT5Broker, create_broker
@@ -27,6 +27,7 @@ from .execution import ExecutionEngine
 from .journal import TradeJournal
 from .backtest import BacktestEngine
 from .runner import AutonomousTrader
+from .ai_analyst import AITradingAnalyst, record_activity
 from .types import SetupType, TradeStatus
 
 log = logging.getLogger(__name__)
@@ -252,6 +253,13 @@ class BacktestRequest(BaseModel):
     equity: float = 10000.0
     walk_forward: bool = False
     oos_split: float | None = None
+
+class AIChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+class AIControlRequest(BaseModel):
+    action: str = Field(min_length=3, max_length=32)
 
 
 def _serialize_proposal(proposal) -> dict[str, Any]:
@@ -767,6 +775,202 @@ async def run_backtest(req: BacktestRequest):
 
     metrics = bt.run(start_date=req.start, end_date=req.end, candles=candles)
     return {"symbol": sym, "timeframe": req.timeframe, "setup_type": req.setup_type, **metrics.to_dict()}
+
+
+def _ai_trade_stats(records) -> dict[str, Any]:
+    closed = [r for r in records if r.status == TradeStatus.CLOSED and r.pnl_usd is not None]
+    winners = [r for r in closed if float(r.pnl_usd or 0) > 0]
+    losers = [r for r in closed if float(r.pnl_usd or 0) < 0]
+    net = round(sum(float(r.pnl_usd or 0) for r in closed), 2)
+    gross_profit = sum(float(r.pnl_usd or 0) for r in winners)
+    gross_loss = abs(sum(float(r.pnl_usd or 0) for r in losers))
+    return {
+        "closed_trades": len(closed),
+        "wins": len(winners),
+        "losses": len(losers),
+        "breakeven": len(closed) - len(winners) - len(losers),
+        "win_rate_pct": round(100 * len(winners) / len(closed), 1) if closed else None,
+        "realized_net_pnl_usd": net,
+        "profit_factor": round(gross_profit / gross_loss, 2) if gross_loss else (None if not gross_profit else "infinite"),
+        "open_journal_trades": sum(1 for r in records if r.status == TradeStatus.OPEN),
+    }
+
+
+async def _ai_operational_context() -> dict[str, Any]:
+    settings = get_settings()
+    journal = get_journal()
+    try:
+        records = await journal.get_all(limit=500)
+    except Exception:
+        records = []
+    stats = _ai_trade_stats(records)
+    live = {"connected": False, "broker_type": settings.broker_type}
+    try:
+        broker = await get_broker()
+        live["connected"] = await broker.is_connected()
+        if live["connected"]:
+            await _require_expected_demo_server(broker)
+            account = await broker.get_account()
+            quote = await broker.get_price("XAUUSD")
+            positions = await broker.get_positions("XAUUSD")
+            live.update({
+                "server": account.server,
+                "balance": account.balance,
+                "equity": account.equity,
+                "free_margin": account.free_margin,
+                "trade_allowed": account.trade_allowed,
+                "quote": {
+                    "bid": quote.bid, "ask": quote.ask, "spread_points": quote.spread_points,
+                    "timestamp": quote.timestamp.isoformat(),
+                    "stale": quote.is_stale(settings.max_tick_age_seconds),
+                },
+                "positions": [{
+                    "ticket": p.ticket, "direction": p.type, "volume": p.volume,
+                    "entry": p.price_open, "current": p.price_current,
+                    "sl": p.sl, "tp": p.tp, "floating_pnl": p.profit,
+                } for p in positions],
+            })
+    except Exception as exc:
+        live["error"] = f"{type(exc).__name__}: {exc}"
+    session = journal.get_state("ai_session_status", {})
+    return {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "instrument": "XAUUSD",
+        "ai_enabled": bool(settings.ai_trader_enabled),
+        "provider": settings.llm_provider,
+        "model": settings.llm_model,
+        "llm_configured": bool(settings.llm_api_key.strip()),
+        "preflight": journal.get_state("ai_preflight", {}),
+        "session": session,
+        "entry_scanning_paused": bool(journal.get_state("ai_pause_entries", False)),
+        "emergency_shutdown": bool(settings.emergency_shutdown or journal.get_state("emergency_shutdown", False)),
+        "latest_analysis": journal.get_state("ai_latest_analysis", {}),
+        "news": journal.get_state("ai_news_cache", {}),
+        "latest_activity": journal.get_state("ai_last_activity", {}),
+        "statistics": stats,
+        "live": live,
+    }
+
+
+@dashboard_app.get("/ai", response_class=HTMLResponse)
+async def ai_trader_console():
+    html_path = Path(__file__).parent / "ai_chat.html"
+    if not html_path.exists():
+        raise HTTPException(status_code=404, detail="AI trader console page is not installed.")
+    return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+
+@dashboard_app.get("/api/v1/ai/status")
+async def ai_trader_status():
+    return await _ai_operational_context()
+
+
+@dashboard_app.get("/api/v1/ai/activity")
+async def ai_trader_activity(limit: int = 100):
+    journal = get_journal()
+    rows = journal.get_state("ai_activity", [])
+    if not isinstance(rows, list):
+        rows = []
+    return {"events": rows[-max(1, min(int(limit), 200)):][::-1]}
+
+
+@dashboard_app.get("/api/v1/ai/chat/history")
+async def ai_chat_history():
+    history = get_journal().get_state("ai_chat_history", [])
+    return {"messages": history[-60:] if isinstance(history, list) else []}
+
+
+@dashboard_app.post("/api/v1/ai/chat")
+async def ai_chat(req: AIChatRequest):
+    message = req.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message cannot be blank.")
+    journal = get_journal()
+    history = journal.get_state("ai_chat_history", [])
+    if not isinstance(history, list):
+        history = []
+
+    # Prefixes explicitly identify account-owner guidance. Advice is stored
+    # for future model reviews, but it cannot alter risk limits or place orders.
+    guidance_prefixes = ("advice:", "guidance:", "for future trades:")
+    is_guidance = message.lower().startswith(guidance_prefixes)
+    if is_guidance:
+        guidance_text = message.split(":", 1)[-1].strip()
+        if guidance_text:
+            guidance = journal.get_state("ai_user_guidance", [])
+            if not isinstance(guidance, list):
+                guidance = []
+            guidance.append({
+                "at": datetime.now(timezone.utc).isoformat(),
+                "advice": guidance_text[:2000],
+            })
+            journal.set_state("ai_user_guidance", guidance[-30:])
+            record_activity(journal, {
+                "category": "OWNER_GUIDANCE",
+                "title": "Account-owner strategy guidance received",
+                "message": guidance_text[:1200],
+                "status": "saved_for_future_reviews",
+            })
+
+    context = await _ai_operational_context()
+    analyst = AITradingAnalyst(get_settings(), journal=journal)
+    try:
+        answer = await analyst.chat(message, history, context)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"AI chat unavailable: {type(exc).__name__}: {exc}") from exc
+
+    now = datetime.now(timezone.utc).isoformat()
+    history.extend([
+        {"role": "user", "content": message, "at": now},
+        {"role": "assistant", "content": answer, "at": now},
+    ])
+    journal.set_state("ai_chat_history", history[-60:])
+    record_activity(journal, {
+        "category": "ACCOUNT_OWNER_CHAT",
+        "title": "Trader responded to account owner",
+        "message": answer[:1000],
+        "status": "answered",
+        "guidance": is_guidance,
+    })
+    return {"answer": answer, "at": now, "guidance_saved": is_guidance}
+
+
+@dashboard_app.post("/api/v1/ai/control")
+async def ai_trader_control(req: AIControlRequest):
+    action = req.action.strip().lower()
+    journal = get_journal()
+    if action == "pause_entries":
+        journal.set_state("ai_pause_entries", True)
+        record_activity(journal, {
+            "category": "OWNER_CONTROL", "title": "New entries paused by account owner",
+            "message": "Existing positions will continue to be monitored and managed. No new positions will be opened.",
+            "status": "paused",
+        })
+        return {"status": "paused", "position_management": "continues"}
+    if action == "resume_entries":
+        if journal.get_state("emergency_shutdown", False) or get_settings().emergency_shutdown:
+            raise HTTPException(status_code=409, detail="Emergency shutdown is active. Clear it through the dedicated safety procedure before resuming.")
+        session = journal.get_state("ai_session_status", {})
+        if not isinstance(session, dict) or not session.get("active", False):
+            raise HTTPException(status_code=409, detail="No active AI trading session is running. Resume does not start a new session.")
+        journal.set_state("ai_pause_entries", False)
+        record_activity(journal, {
+            "category": "OWNER_CONTROL", "title": "New-entry scanning resumed",
+            "message": "The active XAUUSD session may evaluate new entries again, subject to every deterministic safety gate.",
+            "status": "resumed",
+        })
+        return {"status": "resumed"}
+    if action == "emergency_stop":
+        journal.set_state("emergency_shutdown", True)
+        if _runner is not None:
+            _runner.stop()
+        record_activity(journal, {
+            "category": "OWNER_CONTROL", "title": "EMERGENCY SHUTDOWN ACTIVATED",
+            "message": "New autonomous entries are blocked. The active runner will halt on its next safety check. Review any open MT5 positions directly.",
+            "status": "halted",
+        })
+        return {"status": "emergency_shutdown"}
+    raise HTTPException(status_code=400, detail="Supported actions: pause_entries, resume_entries, emergency_stop.")
 
 
 @dashboard_app.websocket("/api/v1/stream")
