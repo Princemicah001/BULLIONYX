@@ -69,13 +69,73 @@ html{background:var(--bg)}body{background:var(--bg);color:var(--text);font-size:
 @media(max-width:560px){.shell{padding:10px}.top{position:static;align-items:flex-start}.toplinks{justify-content:flex-start}.metrics{grid-template-columns:repeat(2,1fr)}.chatpanel{height:70vh;min-height:520px}.bubble{max-width:96%}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 
+
+/* Shared BULLIONYX appearance themes */
+:root[data-theme="dark"]{
+ color-scheme:dark;--bg:#0b0f14;--panel:#111821;--panel2:#0e151d;--line:#25313e;--muted:#8997a7;--text:#e8edf3;--gold:#8db7df;--green:#26a69a;--red:#e76868;--blue:#4b91d1;--surface-soft:#151f2a;--header:rgba(11,15,20,.92)
+}
+:root[data-theme="light"]{
+ color-scheme:light;--bg:#f2f5f8;--panel:#fff;--panel2:#f3f6f9;--line:#dce3ea;--muted:#657382;--text:#17212b;--gold:#276cae;--green:#0e8877;--red:#d64f57;--blue:#276cae;--surface-soft:#f7f9fb;--header:rgba(242,245,248,.95)
+}
+:root[data-theme="evening"]{
+ color-scheme:dark;--bg:#171624;--panel:#211f31;--panel2:#1c1a2a;--line:#39354e;--muted:#aaa4be;--text:#f0edf7;--gold:#b9a0ec;--green:#69c7a4;--red:#ed8188;--blue:#a994df;--surface-soft:#29263b;--header:rgba(23,22,36,.95)
+}
+:root[data-theme="morning"]{
+ color-scheme:light;--bg:#f6f1e9;--panel:#fffdf9;--panel2:#f3ece1;--line:#e7dccd;--muted:#82776a;--text:#302c27;--gold:#a56d3e;--green:#39836b;--red:#c45c51;--blue:#a56d3e;--surface-soft:#faf5ed;--header:rgba(246,241,233,.95)
+}
+html{background:var(--bg);color-scheme:inherit}
+body{background:var(--bg);color:var(--text)}
+.top{background:var(--header);border-color:var(--line)}
+.brand h1{color:var(--text)}
+.brand p,.smallnote,.hint,.metric label,.metric small,.panelhead h2{color:var(--muted)}
+.panel,.metric,.detail,.chatlog,.composer,.quickprompts,.news{background:var(--panel);border-color:var(--line)}
+.panelhead,.composer{border-color:var(--line)}
+.panelhead h2{color:var(--muted)}
+.metric{background:var(--panel2)}
+.thesis{background:var(--surface-soft);border-color:var(--line)}
+.thesishead strong,.thesistxt,.detail p,.eventmsg,.news{color:var(--text)}
+.detail{background:var(--panel2)}
+.detail label,.eventtime,.bubble .time{color:var(--muted)}
+.event{border-color:var(--line)}
+.bubble.ai{background:var(--surface-soft);border-color:var(--line);color:var(--text)}
+.bubble.user{background:color-mix(in srgb,var(--blue) 14%,var(--panel));border-color:color-mix(in srgb,var(--blue) 38%,var(--line));color:var(--text)}
+.composer textarea{background:var(--panel2);border-color:var(--line);color:var(--text)}
+.quickprompts button{background:var(--surface-soft);border-color:var(--line);color:var(--text)}
+.pill,.link,.btn{background:var(--surface-soft);border-color:var(--line);color:var(--text)}
+.btn.gold{background:var(--gold);border-color:var(--gold);color:#fff}
+.btn.danger{background:color-mix(in srgb,var(--red) 23%,var(--panel));border-color:var(--red);color:var(--text)}
+.theme-pick{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11px;white-space:nowrap}
+.theme-pick select{min-height:34px;background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:6px 9px;color:var(--text);font:inherit}
+@media(max-width:940px){.grid{grid-template-columns:minmax(0,1fr)}.chatpanel{position:relative;top:auto;height:68vh;min-height:540px;max-height:780px}}
+@media(max-width:560px){
+ .shell{padding:9px}.top{position:relative;align-items:flex-start;flex-wrap:wrap;gap:10px}
+ .toplinks{width:100%;justify-content:flex-start;gap:7px;flex-wrap:wrap}
+ .theme-pick{margin-left:auto}.theme-pick select{max-width:108px}
+ .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .metric{padding:10px}.metric strong{font-size:17px}
+ .chatpanel{height:72vh;min-height:500px}.chatlog{padding:11px;min-height:260px}
+ .panelbody{padding:11px}.bubble{max-width:96%}.controls .btn{flex:1 1 46%}
+ .composer form{align-items:stretch}.composer .btn{min-width:64px}
+}
+@media(max-width:360px){.toplinks .link,.toplinks .btn{font-size:10px;padding:7px 8px}.theme-pick{font-size:10px}.theme-pick select{max-width:92px}}
+
 </style>
 </head>
 <body>
 <div class="shell">
   <header class="top">
     <div class="brand"><div class="mark">BX</div><div><h1>BULLIONYX / AI TRADER</h1><p>XAUUSD account desk · demo execution only</p></div></div>
-    <nav class="toplinks"><button class="btn" id="alertsBtn" type="button">Enable alerts</button><a class="link" href="/dashboard">Trading dashboard</a><span class="statusline"><i id="dot" class="dot"></i><span id="liveStatus">Checking system…</span></span></nav>
+    <nav class="toplinks">
+      <label class="theme-pick" for="themeSelect">Theme
+        <select id="themeSelect" aria-label="Choose dashboard theme">
+          <option value="dark">Dark</option><option value="light">Light</option>
+          <option value="evening">Evening</option><option value="morning">Morning</option>
+        </select>
+      </label>
+      <button class="btn" id="alertsBtn" type="button">Enable alerts</button>
+      <a class="link" href="/dashboard">Trading dashboard</a>
+      <span class="statusline"><i id="dot" class="dot"></i><span id="liveStatus">Checking system…</span></span>
+    </nav>
   </header>
 
   <section class="metrics">
@@ -142,6 +202,18 @@ html{background:var(--bg)}body{background:var(--bg);color:var(--text);font-size:
 <script>
 (function(){
   const $=function(id){return document.getElementById(id);};
+  const themeSelect=$("themeSelect");
+  let initialTheme="dark";
+  try{initialTheme=localStorage.getItem("bullionyx-theme")||"dark";}catch(err){}
+  const themes=["dark","light","evening","morning"];
+  function setTheme(value){
+    const theme=themes.indexOf(value)>=0?value:"dark";
+    document.documentElement.dataset.theme=theme;
+    if(themeSelect)themeSelect.value=theme;
+    try{localStorage.setItem("bullionyx-theme",theme);}catch(err){}
+  }
+  setTheme(initialTheme);
+  if(themeSelect)themeSelect.addEventListener("change",function(){setTheme(themeSelect.value);});
   const API_PREFIX=window.location.pathname.indexOf("/dashboard/")===0?"/dashboard":"";
   const dashboardLink=document.querySelector('.toplinks .link');
   if(dashboardLink)dashboardLink.href=API_PREFIX?"/dashboard":"/";
