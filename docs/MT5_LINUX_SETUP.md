@@ -63,7 +63,7 @@ REQUIRE_HUMAN_APPROVAL=true
 ALLOW_LIVE_TRADING=false
 ~~~
 
-If MT5 is already logged into Exness, login fields may remain blank. Otherwise set the exact demo server name shown in the terminal; do not guess it.
+The MCP connector now requires MT5_SERVER to be explicitly set to the exact Exness demo server name, even when MT5 is already logged in. The connector compares the account server returned by MT5 against this value and blocks broker data/trading tools if they differ. MT5_LOGIN and MT5_PASSWORD may remain blank only when the terminal is already logged into that same configured Exness demo account.
 
 ### Connection supervision and data freshness
 
