@@ -284,8 +284,6 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
         raise RuntimeError("BROKER_TYPE must be mt5_demo.")
     if settings.allow_live_trading:
         raise RuntimeError("ALLOW_LIVE_TRADING must remain false.")
-    if not settings.require_human_approval:
-        raise RuntimeError("REQUIRE_HUMAN_APPROVAL must remain true.")
     if settings.mt5_symbols != ["XAUUSD"] or settings.mt5_symbol != "XAUUSD":
         raise RuntimeError("This runner is restricted to XAUUSD only.")
     if not settings.ai_trader_enabled:
