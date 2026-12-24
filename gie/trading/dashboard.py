@@ -635,10 +635,22 @@ async def runner_start(req: RunnerStartRequest):
     runner.mode = req.mode.lower()
     runner.auto_execute = bool(req.auto_execute)
     if req.auto_execute:
+        if journal_emergency := get_journal().get_state("emergency_shutdown", False):
+            runner.auto_execute = False
+            raise HTTPException(status_code=409, detail="Emergency shutdown is active; clear the kill switch before starting.")
         preflight_reason = await runner.execution._demo_write_block_reason()
         if preflight_reason:
             runner.auto_execute = False
             raise HTTPException(status_code=503, detail=f"Autonomous demo preflight failed: {preflight_reason}")
+        if settings.ai_trader_enabled:
+            try:
+                await runner.decision.ai_analyst.preflight()
+            except Exception as exc:
+                runner.auto_execute = False
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Groq AI trader preflight failed; autonomous session not started: {type(exc).__name__}: {exc}",
+                ) from exc
     if req.symbols:
         runner.symbols = [s.strip() for s in req.symbols if s and s.strip()]
         runner.symbol = runner.symbols[0]
