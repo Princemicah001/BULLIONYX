@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -21,6 +22,12 @@ from .journal import TradeJournal
 from .types import SetupType, TradeDirection, TradeStatus
 
 log = logging.getLogger(__name__)
+
+
+def _autonomous_demo_enabled() -> bool:
+    return os.getenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
 
 
 @dataclass
@@ -76,11 +83,19 @@ class AutonomousTrader:
         settings=None,
     ):
         self.settings = settings or get_settings()
-        if auto_execute and self.settings.broker_type != "mock":
-            raise BrokerError(
-                "Autonomous execution is disabled for real broker adapters. "
-                "MT5 demo proposals must receive explicit human approval."
-            )
+        if auto_execute and self.settings.broker_type not in {"mock", "mt5_demo"}:
+            raise BrokerError("Autonomous execution is disabled for live and non-MT5 broker adapters.")
+        if auto_execute and self.settings.broker_type == "mt5_demo":
+            if not _autonomous_demo_enabled():
+                raise BrokerError(
+                    "MT5 demo autonomy is disabled. Set BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true "
+                    "after verifying the configured demo account."
+                )
+            if self.settings.allow_live_trading or not self.settings.require_human_approval:
+                raise BrokerError(
+                    "Unsafe autonomy configuration: keep ALLOW_LIVE_TRADING=false "
+                    "and REQUIRE_HUMAN_APPROVAL=true."
+                )
         if symbols:
             self.symbols = [s.strip() for s in symbols if s and s.strip()]
         elif symbol:
@@ -129,13 +144,16 @@ class AutonomousTrader:
 
     async def run_cycle(self) -> dict[str, Any]:
         """Run one monitoring + evaluation + optional execution cycle."""
-        if self.settings.broker_type != "mock" and self.auto_execute:
-            raise BrokerError(
-                "Autonomous execution is disabled for real broker adapters; "
-                "use read-only mode and obtain explicit human approval."
-            )
         if self.settings.broker_type == "mt5_live":
             raise BrokerError("Autonomous runner cannot use live MT5 accounts.")
+        if self.settings.broker_type == "mt5_demo" and self.auto_execute:
+            if not _autonomous_demo_enabled():
+                raise BrokerError("BULLIONYX_ENABLE_AUTONOMOUS_DEMO is not enabled.")
+            preflight_reason = await self.execution._demo_write_block_reason()
+            if preflight_reason:
+                raise BrokerError(f"Autonomous demo preflight failed: {preflight_reason}")
+        elif self.settings.broker_type != "mock" and self.auto_execute:
+            raise BrokerError("Autonomous execution is allowed only on MT5 demo accounts.")
 
         if self.settings.emergency_shutdown or self.journal.get_state("emergency_shutdown", False):
             self.status.last_error = "Emergency shutdown active"
@@ -266,6 +284,11 @@ class AutonomousTrader:
                             proposal.approved_by = f"autonomous_{st.value}"
                             proposal.approved_at = now
                             self.journal.save_proposal(proposal)
+                            if self.settings.broker_type == "mt5_demo":
+                                self.journal.set_state(
+                                    f"autonomous_execution_authorized:{proposal.proposal_id}",
+                                    {"authorized": True, "authorized_at": now.isoformat(), "mode": st.value},
+                                )
                             news_blackout = (
                                 proposal.fundamental_assessment is not None
                                 and proposal.fundamental_assessment.news_risk == "high"
