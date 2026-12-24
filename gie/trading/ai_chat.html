@@ -101,13 +101,13 @@ html{background:var(--bg)}body{background:var(--bg);color:var(--text);font-size:
             </div>
           </div>
           <div class="controls">
-            <button class="btn gold" id="startBtn">Start autonomous session</button>
+            <button class="btn gold" id="startBtn">Start AutoTrading</button>
             <button class="btn" id="pauseBtn">Pause new entries</button>
             <button class="btn" id="resumeBtn">Resume entries</button>
-            <button class="btn" id="gracefulStopBtn">Stop session</button>
+            <button class="btn" id="gracefulStopBtn">Stop automation</button>
             <button class="btn danger" id="stopBtn">Emergency stop</button>
           </div>
-          <p class="smallnote">Pausing stops new entries but keeps open-position monitoring active. Emergency stop halts the runner; check any open position directly in MT5. Controls do not change risk limits.</p>
+          <p class="smallnote">Autotrading runs continuously until stopped. Pause Entries keeps managing current positions. Stop Automation halts AI reviews and trailing management but leaves open MT5 positions with their existing broker-side SL/TP. Emergency stop is the immediate kill switch. Risk limits cannot be changed here.</p>
         </div>
       </section>
 
@@ -358,14 +358,14 @@ html{background:var(--bg)}body{background:var(--bg);color:var(--text);font-size:
     catch(err){bubble("assistant","Control request was not applied: "+err.message);}
   }
   $("startBtn").addEventListener("click",async function(){
-    if(!window.confirm("Start autonomous XAUUSD trading on the verified MT5 DEMO account? BULLIONYX will manage entries and session-owned exits under the configured risk limits."))return;
+    if(!window.confirm("Start continuous autonomous XAUUSD trading on the verified MT5 DEMO account? BULLIONYX will evaluate the market, open eligible trades and manage its positions until you stop automation."))return;
     $("startBtn").disabled=true;
     try{
       const result=await api("/api/v1/runner/start",{
         method:"POST",
         body:JSON.stringify({mode:"both",symbols:["XAUUSD"],auto_execute:true,poll_seconds:10})
       });
-      bubble("assistant","Autonomous XAUUSD demo session start accepted. Runner status: "+JSON.stringify(result));
+      bubble("assistant","Continuous autonomous XAUUSD trading started. It will run until you stop automation. Runner status: "+JSON.stringify(result));
       refreshStatus();refreshFeed();
     }catch(err){
       bubble("assistant","Session did not start. Preflight response: "+err.message);
@@ -374,7 +374,7 @@ html{background:var(--bg)}body{background:var(--bg);color:var(--text);font-size:
   });
   $("pauseBtn").addEventListener("click",function(){control("pause_entries");});
   $("resumeBtn").addEventListener("click",function(){control("resume_entries");});
-  $("gracefulStopBtn").addEventListener("click",function(){control("stop_session","Stop this BULLIONYX session? New entries will stop and only positions opened by this session will be closed through the guarded MT5 demo adapter. Positions not owned by this session will not be touched.");});
+  $("gracefulStopBtn").addEventListener("click",function(){control("stop_autotrading","Stop autonomous trading? No new entries will be opened. Existing positions will remain open at MT5 with their existing broker-side SL/TP; AI review and trailing management will pause until you restart automation.");});
   $("stopBtn").addEventListener("click",function(){control("emergency_stop","Emergency stop halts new autonomous activity without submitting new position closes. Existing broker-side SL/TP remain. Inspect MT5 positions immediately. Continue?");});
   loadHistory();refreshStatus();refreshFeed();connectEngineFeed();
   setInterval(refreshStatus,5000);setInterval(refreshFeed,8000);setInterval(refreshChatEvents,5000);
