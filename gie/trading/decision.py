@@ -161,10 +161,27 @@ class DecisionEngine:
 
         # --- Step 2: Pull live broker candles (fallback to DB inside strategy if empty) ---
         if broker_candles is None:
-            entry_candles = await self.broker.get_candles(trade_symbol, cfg.entry_timeframe, count=200)
             trend_candles: dict[str, list] = {}
+            try:
+                entry_candles = await self.broker.get_candles(
+                    trade_symbol, cfg.entry_timeframe, count=200
+                )
+            except Exception as exc:
+                if not settings.ai_trader_enabled:
+                    raise
+                entry_candles = []
+                log.warning(
+                    "AI market review has no %s broker history: %s",
+                    cfg.entry_timeframe, exc,
+                )
             for tf in cfg.trend_timeframes:
-                tf_bars = await self.broker.get_candles(trade_symbol, tf, count=120)
+                try:
+                    tf_bars = await self.broker.get_candles(trade_symbol, tf, count=120)
+                except Exception as exc:
+                    if not settings.ai_trader_enabled:
+                        raise
+                    tf_bars = []
+                    log.warning("AI market review has no %s broker history: %s", tf, exc)
                 if tf_bars:
                     trend_candles[tf] = tf_bars
         else:
@@ -230,9 +247,17 @@ class DecisionEngine:
                 ai_candles.update({tf: list(rows) for tf, rows in trend_candles.items()})
                 for ai_tf in ("M1", "M5", "M15", "H1", "H4", "D1"):
                     if ai_tf not in ai_candles:
-                        ai_candles[ai_tf] = await self.broker.get_candles(
-                            trade_symbol, ai_tf, count=180 if ai_tf in {"M1", "M5"} else 150
-                        )
+                        try:
+                            ai_candles[ai_tf] = await self.broker.get_candles(
+                                trade_symbol, ai_tf,
+                                count=180 if ai_tf in {"M1", "M5"} else 150,
+                            )
+                        except Exception as exc:
+                            ai_candles[ai_tf] = []
+                            log.warning(
+                                "AI market review cannot fetch optional/core %s history: %s",
+                                ai_tf, exc,
+                            )
 
         # --- Step 3: Fundamental assessment for both SETUP and SCALP ---
         fundamental = await self._assess_fundamental(trade_symbol, account, price)
