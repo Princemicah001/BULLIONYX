@@ -18,6 +18,7 @@ from ..config import get_settings
 from .broker import Broker, create_broker, normalize_volume
 from .journal import TradeJournal
 from .risk import RiskEngine
+from .ai_analyst import AITradingAnalyst, summarize_candles
 from .strategy import (
     StrategyConfig,
     StrategyEngine,
@@ -28,6 +29,8 @@ from .types import (
     BrokerAccount,
     BrokerPrice,
     FundamentalAssessment,
+    MarketCondition,
+    MarketConditions,
     SetupType,
     TradeDirection,
     TradeProposal,
@@ -57,6 +60,7 @@ class DecisionEngine:
             trend_timeframes=self.settings.setup_trend_timeframes,
         ))
         self.risk = RiskEngine(self.settings)
+        self.ai_analyst = AITradingAnalyst(self.settings, journal=self.journal)
 
     async def evaluate_market(
         self,
@@ -198,10 +202,130 @@ class DecisionEngine:
                 live_ask=price.ask,
             )
 
+        # Gather the broker's own multi-timeframe bars for the AI analyst.
+        # A caller-supplied dry-run snapshot is used verbatim; no database candle
+        # fallback is allowed to masquerade as live broker data.
+        ai_candles: dict[str, list] = {}
+        if settings.ai_trader_enabled:
+            if broker_candles is not None:
+                ai_candles = {tf: list(rows) for tf, rows in broker_candles.items()}
+            else:
+                ai_candles = {cfg.entry_timeframe: list(entry_candles or [])}
+                ai_candles.update({tf: list(rows) for tf, rows in trend_candles.items()})
+                for ai_tf in ("M5", "M15", "H1", "H4"):
+                    if ai_tf not in ai_candles:
+                        ai_candles[ai_tf] = await self.broker.get_candles(
+                            trade_symbol, ai_tf, count=150
+                        )
+
         # --- Step 3: Fundamental assessment for both SETUP and SCALP ---
-        # Every entry type receives the same stored macro/CFTC/news assessment;
-        # technical signals are not evaluated in isolation.
         fundamental = await self._assess_fundamental(trade_symbol, account, price)
+
+        # The Groq analyst is the primary decision-maker when enabled. The
+        # original fixed-weight strategy remains available only as an explicitly
+        # disabled-AI fallback; it is not used to veto or manufacture AI signals.
+        ai_decision: dict | None = None
+        if settings.ai_trader_enabled:
+            ai_decision = await self.ai_analyst.analyze_market(
+                price=price,
+                spec=spec,
+                candles=ai_candles,
+                fundamental=fundamental,
+            )
+            action = str(ai_decision.get("action", "no_trade")).lower()
+            ai_setup = SetupType(str(ai_decision.get("setup_type", "setup")))
+            ai_timeframe = str(ai_decision.get("timeframe", "M15")).upper()
+            if ai_timeframe not in {"M5", "M15"}:
+                ai_timeframe = "M15"
+            ai_summary = summarize_candles(ai_candles.get(ai_timeframe, []), ai_timeframe)
+            ai_atr = float(ai_summary.get("atr14_usd") or 0.0)
+            ai_confidence = max(0.0, min(1.0, float(ai_decision.get("confidence") or 0.0)))
+            live_entry = price.ask if action == "buy" else price.bid
+            valid_plan, plan_reason = self.ai_analyst.validate_trade_plan(
+                decision=ai_decision,
+                entry_price=live_entry,
+                atr=ai_atr,
+                minimum_rr=float(settings.min_risk_reward_ratio),
+                minimum_confidence=float(settings.ai_min_confidence),
+                maximum_stop_atr=float(settings.ai_max_stop_atr),
+            )
+            if stale:
+                valid_plan, plan_reason = False, (
+                    f"Broker quote is stale (> {settings.max_tick_age_seconds:.0f}s); no entry."
+                )
+            direction = (
+                TradeDirection.BUY if action == "buy" and valid_plan
+                else TradeDirection.SELL if action == "sell" and valid_plan
+                else TradeDirection.NO_TRADE
+            )
+            entry_price = live_entry if direction != TradeDirection.NO_TRADE else None
+            stop_loss = take_profit = None
+            if direction == TradeDirection.BUY:
+                stop_loss = round(live_entry - float(ai_decision["stop_distance_usd"]), spec.digits)
+                take_profit = round(live_entry + float(ai_decision["target_distance_usd"]), spec.digits)
+            elif direction == TradeDirection.SELL:
+                stop_loss = round(live_entry + float(ai_decision["stop_distance_usd"]), spec.digits)
+                take_profit = round(live_entry - float(ai_decision["target_distance_usd"]), spec.digits)
+
+            regime_map = {
+                "trending": MarketCondition.TRENDING,
+                "ranging": MarketCondition.RANGING,
+                "volatile": MarketCondition.VOLATILE,
+                "unstable": MarketCondition.UNSTABLE,
+            }
+            market_conditions = MarketConditions(
+                condition=regime_map.get(
+                    str(ai_decision.get("market_regime", "unstable")).lower(),
+                    MarketCondition.UNSTABLE,
+                ),
+                trend_direction=str(ai_decision.get("trend_direction", "neutral")),
+                trend_strength=float(ai_decision.get("trend_strength") or 0.0),
+                volatility=min(1.0, ai_atr / max(float(price.mid), 1.0)),
+                session="unknown",
+                spread=float(price.spread_points),
+                timestamp=datetime.now(timezone.utc),
+            )
+            thesis = str(ai_decision.get("thesis") or "AI analyst supplied no thesis.")
+            if action in {"buy", "sell"} and not valid_plan:
+                thesis += f" AI plan rejected by deterministic pre-check: {plan_reason}"
+            if direction == TradeDirection.NO_TRADE and action == "no_trade":
+                plan_reason = thesis
+            evidence = [
+                f"AI model={self.ai_analyst.model}; conviction={ai_confidence:.2f} (not calibrated win probability)",
+                f"Market regime={ai_decision.get('market_regime')}; trend={ai_decision.get('trend_direction')}",
+                f"AI evidence quality={ai_decision.get('evidence_quality')}; news risk={ai_decision.get('news_risk')}",
+                *[str(x) for x in ai_decision.get("supporting_factors", [])[:8]],
+                *[f"Opposing: {x}" for x in ai_decision.get("opposing_factors", [])[:8]],
+                *[f"Catalyst: {x}" for x in ai_decision.get("catalysts", [])[:6]],
+            ]
+            if direction == TradeDirection.NO_TRADE:
+                evidence.append(f"No-entry reason: {plan_reason}")
+            signal = TradeSignal(
+                signal_id=f"ai-{uuid.uuid4().hex[:12]}",
+                symbol="XAUUSD",
+                direction=direction,
+                entry_price=entry_price,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                confidence=ai_confidence,
+                reasoning=thesis if direction != TradeDirection.NO_TRADE else f"{thesis} No-entry: {plan_reason}",
+                evidence=evidence,
+                market_conditions=market_conditions,
+                timeframe_alignment={
+                    tf: summaries.get(tf, {}).get("trend_hint")
+                    for tf, summaries in ai_decision.get("_timeframes", {}).items()
+                } if ai_decision.get("_timeframes") else {
+                    tf: summarize_candles(rows, tf).get("trend_hint")
+                    for tf, rows in ai_candles.items() if tf in {"M5", "M15", "H1", "H4"}
+                },
+                technical_score=ai_confidence,
+                setup_type=ai_setup,
+                timeframe=ai_timeframe,
+                invalidation=str(ai_decision.get("invalidation") or "No active setup."),
+                atr=ai_atr,
+                timestamp=datetime.now(timezone.utc),
+                source="groq_ai_analyst",
+            )
 
         # --- Step 4: Build TradeProposal with exact broker-normalized lot sizing ---
         proposal_id = f"prop-{uuid.uuid4().hex[:12]}"
@@ -263,8 +387,19 @@ class DecisionEngine:
             if (direction == TradeDirection.BUY and fundamental.net_bias == "bearish") or (
                 direction == TradeDirection.SELL and fundamental.net_bias == "bullish"
             ):
-                # Penalize every entry type when macro bias conflicts with its technical direction.
                 signal.confidence = round(max(0.0, signal.confidence * 0.85), 3)
+
+        # Macro conflict can reduce an AI proposal below its minimum conviction.
+        if (
+            settings.ai_trader_enabled
+            and direction in (TradeDirection.BUY, TradeDirection.SELL)
+            and signal.confidence < float(settings.ai_min_confidence)
+        ):
+            direction = TradeDirection.NO_TRADE
+            signal.direction = TradeDirection.NO_TRADE
+            signal.reasoning += "; No entry: macro conflict reduced conviction below the configured floor."
+            entry_price = stop_loss = take_profit = None
+            position_size_lots = risk_amount_usd = risk_reward_ratio = 0.0
 
         reasoning_parts = [signal.reasoning]
         if fundamental.net_bias != "neutral":
@@ -307,8 +442,8 @@ class DecisionEngine:
             market_conditions=signal.market_conditions,
             status=status,
             rejection_reason=rejection_reason,
-            setup_type=cfg.setup_type,
-            timeframe=cfg.entry_timeframe,
+            setup_type=signal.setup_type,
+            timeframe=signal.timeframe,
             invalidation=signal.invalidation,
             contract_size=spec.contract_size if spec.contract_size > 0 else 100.0,
             timestamp=datetime.now(timezone.utc),
@@ -332,7 +467,7 @@ class DecisionEngine:
                 orders=pending_orders,
                 spread_points=price.spread_points,
                 daily_loss_usd=daily_loss,
-                news_blackout_active=(fundamental.news_risk == "high" and cfg.setup_type == SetupType.SCALP),
+                news_blackout_active=(fundamental.news_risk == "high" and signal.setup_type == SetupType.SCALP),
                 spec=spec,
                 peak_equity=peak_eq,
             )
