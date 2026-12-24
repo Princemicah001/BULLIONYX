@@ -8,14 +8,15 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
 PYTHON="$ROOT/.venv/bin/python"
-GIE="$ROOT/.venv/bin/gie"
 if [[ ! -x "$PYTHON" ]]; then PYTHON="$(command -v python3 || true)"; fi
 if [[ -z "$PYTHON" || ! -x "$PYTHON" ]]; then
   echo "BULLIONYX: Python not found. Create the project .venv and install requirements.txt." >&2
   exit 1
 fi
-if [[ ! -x "$GIE" ]]; then
-  GIE="$PYTHON -m gie.cli"
+if [[ -x "$ROOT/.venv/bin/gie" ]]; then
+  GIE_CMD=("$ROOT/.venv/bin/gie")
+else
+  GIE_CMD=("$PYTHON" -m gie.cli)
 fi
 export PATH="$ROOT/.venv/bin:$PATH"
 
@@ -48,6 +49,31 @@ truthy() {
 
 MT5_HOST="$(cfg MT5_LINUX_HOST)"; MT5_HOST="${MT5_HOST:-127.0.0.1}"
 MT5_PORT="$(cfg MT5_LINUX_PORT)"; MT5_PORT="${MT5_PORT:-18812}"
+DB_HOST="$("$PYTHON" - "$ROOT/.env" <<'PY'
+import sys
+from urllib.parse import urlparse
+try:
+    from dotenv import dotenv_values
+    raw = (dotenv_values(sys.argv[1]).get("DATABASE_URL") or "postgresql://localhost:5434/gie")
+    parsed = urlparse(raw)
+    print(parsed.hostname or "127.0.0.1")
+except Exception:
+    print("127.0.0.1")
+PY
+)"
+DB_PORT="$("$PYTHON" - "$ROOT/.env" <<'PY'
+import sys
+from urllib.parse import urlparse
+try:
+    from dotenv import dotenv_values
+    raw = (dotenv_values(sys.argv[1]).get("DATABASE_URL") or "postgresql://localhost:5434/gie")
+    parsed = urlparse(raw)
+    print(parsed.port or 5432)
+except Exception:
+    print(5434)
+PY
+)"
+START_POSTGRES="$(cfg BULLIONYX_START_POSTGRES)"; START_POSTGRES="${START_POSTGRES:-true}"
 WINEPREFIX_CFG="$(cfg WINEPREFIX)"
 MT5_TERMINAL_PATH="$(cfg MT5_TERMINAL_PATH)"
 MT5_SERVER_EXE="$(cfg MT5_SERVER_EXE)"
@@ -75,7 +101,7 @@ BULLIONYX launcher
   ./launch.sh start --hours 0       Run until an orderly owner stop
   ./launch.sh stop                  Gracefully stop the trader, then local services
   ./launch.sh status                Show service and trader status
-  ./launch.sh logs [service]        Follow logs (trader, dashboard, rag, mcp, mt5)
+  ./launch.sh logs [service]        Follow logs (trader, dashboard, rag-api, mcp, mt5-bridge)
 
 Options for start:
   --hours N             Trial length in hours (default: 5)
@@ -121,6 +147,35 @@ wait_for_port() {
     sleep 0.5
     ((elapsed+=1))
   done
+  return 1
+}
+
+start_database() {
+  echo "BULLIONYX: checking PostgreSQL at $DB_HOST:$DB_PORT..."
+  if port_open "$DB_HOST" "$DB_PORT"; then
+    echo "  PostgreSQL: available"
+    return 0
+  fi
+  if [[ "$DB_HOST" == "localhost" || "$DB_HOST" == "127.0.0.1" || "$DB_HOST" == "::1" ]]; then
+    if ! truthy "$START_POSTGRES"; then
+      echo "PostgreSQL is not listening and BULLIONYX_START_POSTGRES=false." >&2
+      return 1
+    fi
+    if ! command -v docker >/dev/null 2>&1; then
+      echo "PostgreSQL is unavailable and Docker was not found. Start PostgreSQL or install Docker." >&2
+      return 1
+    fi
+    echo "  PostgreSQL: starting Docker Compose service..."
+    docker compose up -d postgres
+    if ! wait_for_port "$DB_HOST" "$DB_PORT" 60; then
+      echo "PostgreSQL did not become ready at $DB_HOST:$DB_PORT." >&2
+      docker compose logs --tail=40 postgres >&2 || true
+      return 1
+    fi
+    echo "  PostgreSQL: ready"
+    return 0
+  fi
+  echo "Remote PostgreSQL $DB_HOST:$DB_PORT is unavailable." >&2
   return 1
 }
 
@@ -293,11 +348,12 @@ start_stack() {
   echo
 
   start_mt5_stack || return 1
+  start_database || return 1
 
   if truthy "$start_rag"; then
-    start_service rag-api "$RAG_HOST" "$RAG_PORT" "$GIE" serve --host "$RAG_HOST" --port "$RAG_PORT" || return 1
+    start_service rag-api "$RAG_HOST" "$RAG_PORT" "${GIE_CMD[@]}" serve --host "$RAG_HOST" --port "$RAG_PORT" || return 1
   fi
-  start_service dashboard "$DASHBOARD_HOST" "$DASHBOARD_PORT" "$GIE" trade-dashboard --host "$DASHBOARD_HOST" --port "$DASHBOARD_PORT" || return 1
+  start_service dashboard "$DASHBOARD_HOST" "$DASHBOARD_PORT" "${GIE_CMD[@]}" trade-dashboard --host "$DASHBOARD_HOST" --port "$DASHBOARD_PORT" || return 1
 
   if truthy "$start_mcp"; then
     if [[ -z "$MCP_USER" || -z "$MCP_PASSWORD" ]]; then
@@ -457,6 +513,11 @@ HOURS=5
 POLL_SECONDS=10
 USE_RAG="$START_RAG"
 USE_MCP="$START_MCP"
+
+if [[ "$ACTION" == "logs" ]]; then
+  follow_logs "${1:-trader}"
+  exit 0
+fi
 
 while (($#)); do
   case "$1" in
