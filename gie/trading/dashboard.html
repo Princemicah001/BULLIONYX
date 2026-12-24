@@ -1317,7 +1317,7 @@ function syncChartFullscreen() {
     const host = document.getElementById('tvChart');
     if (tvChart && host) {
       const box = host.getBoundingClientRect();
-      tvChart.applyOptions({ width: Math.max(320, Math.floor(box.width)), height: Math.max(240, Math.floor(box.height)) });
+      tvChart.applyOptions({ width: Math.max(180, Math.floor(box.width)), height: Math.max(220, Math.floor(box.height)) });
     } else if (latestCandles.length) drawChart(latestCandles);
   });
 }
