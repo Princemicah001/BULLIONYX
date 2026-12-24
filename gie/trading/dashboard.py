@@ -912,6 +912,8 @@ async def _ai_operational_context() -> dict[str, Any]:
         "entry_scanning_paused": bool(journal.get_state("ai_pause_entries", False)),
         "emergency_shutdown": bool(settings.emergency_shutdown or journal.get_state("emergency_shutdown", False)),
         "latest_analysis": journal.get_state("ai_latest_analysis", {}),
+        "latest_position_review": journal.get_state("ai_latest_position_review", {}),
+        "groq_pool": groq_pool_status,
         "news": journal.get_state("ai_news_cache", {}),
         "latest_activity": journal.get_state("ai_last_activity", {}),
         "statistics": stats,
