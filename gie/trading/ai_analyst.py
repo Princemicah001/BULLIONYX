@@ -1093,7 +1093,19 @@ class AITradingAnalyst:
         new_bar = bool(bar_key and bar_key != monitor.get("bar_key"))
         periodic_due = seconds_since_review >= periodic_interval
         first_review = not (isinstance(cache, dict) and cache.get("decision"))
-        event_trigger = new_bar or price_event or spread_event or volatility_event
+        news_cache = self._state("ai_news_cache", {})
+        old_news_rows = news_cache.get("headlines", []) if isinstance(news_cache, dict) else []
+        old_news_signatures = {
+            (str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("published_at") or ""))
+            for row in old_news_rows if isinstance(row, dict)
+        }
+        fresh_news_rows = self._gdelt_headlines(limit=6)
+        news_event = any(
+            (str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("published_at") or ""))
+            not in old_news_signatures
+            for row in fresh_news_rows if isinstance(row, dict)
+        )
+        event_trigger = new_bar or price_event or spread_event or volatility_event or news_event
         should_review = first_review or periodic_due or event_trigger
         if isinstance(cache, dict) and cache.get("decision") and not should_review:
             result = dict(cache["decision"])
@@ -1111,6 +1123,7 @@ class AITradingAnalyst:
         if price_event: review_trigger_reasons.append("material_price_displacement")
         if spread_event: review_trigger_reasons.append("spread_expansion")
         if volatility_event: review_trigger_reasons.append("ATR_regime_change")
+        if news_event: review_trigger_reasons.append("new_GDELT_headline")
         if periodic_due: review_trigger_reasons.append("scheduled_review")
         required = {"M5":30,"M15":30,"H1":20,"H4":20}
         missing = [f"{tf} {summaries.get(tf,{}).get('closed_candles',0)}/{n} closed candles"
