@@ -179,7 +179,8 @@
 
 /* ══════════════════════════ BASE ══════════════════════════ */
 * { -webkit-tap-highlight-color: transparent; }
-html { background: var(--app-bg); scroll-behavior: smooth; }
+html { background: var(--app-bg); scroll-behavior: smooth; scroll-padding-top: 88px; }
+@supports (padding: max(0px)) { body { padding-bottom: env(safe-area-inset-bottom); } }
 body {
   margin: 0;
   background: var(--app-bg);
@@ -600,7 +601,15 @@ input[type=number] { font-variant-numeric: tabular-nums; }
   .chart-card { padding: 14px; }
   .account-balance .amount { font-size: 32px; }
   .price-big { font-size: 28px; }
-  .chart-surface { min-height: 260px; }
+  .chart-surface { min-height: 260px; height: clamp(260px, 48vh, 420px); }
+  .chart-tools { max-width: 100%; }
+  .chart-tools .segmented { max-width: 100%; overflow-x: auto; }
+  .topbar-actions > * { min-width: 0; }
+  .topbar-actions .ai-link { white-space: nowrap; }
+  .table-card { max-width: 100%; }
+  .account-card { min-height: 420px; }
+  .chart-footer { align-items: flex-start; }
+  .chart-attribution { text-align: right; }
   .account-stats { gap: 8px; }
   .engine-buttons button, .scan-buttons button { font-size: 11px; padding: 7px 6px; }
   .toast { right: 10px; bottom: 10px; }
@@ -608,6 +617,11 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 @media (max-width: 360px) {
   .brand-sub { max-width: 110px; }
   .account-balance .amount { font-size: 28px; }
+  .topbar-actions { justify-content: space-between; }
+  .topbar-actions .badge { max-width: 132px; overflow: hidden; text-overflow: ellipsis; }
+  .chart-tools { gap: 5px; }
+  .segmented.tf button { padding: 6px 8px; }
+  .chart-surface { min-height: 240px; height: 260px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -1032,6 +1046,9 @@ document.querySelectorAll('a.ai-link, nav a[href="/ai"], .main-nav a[href="/ai"]
   .forEach(link => { link.href = `${BASE}/ai`; });
 
 let killActive = false;
+let refreshInFlight = false;
+let wsReconnectTimer = null;
+let wsReconnectDelay = 1500;
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1044,10 +1061,17 @@ function toast(msg, type='') {
   setTimeout(() => el.style.display = 'none', 4000);
 }
 async function api(path, opts={}) {
-  const res = await fetch(API + path, { headers: opts.body ? {'Content-Type':'application/json'} : {}, ...opts });
-  const text = await res.text();
-  if (!res.ok) throw new Error(text || `HTTP ${res.status}`);
-  return text ? JSON.parse(text) : {};
+  const headers = new Headers(opts.headers || {});
+  if (opts.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const res = await fetch(API + path, { cache:'no-store', credentials:'same-origin', ...opts, headers });
+  const raw = await res.text();
+  let payload = {};
+  if (raw) { try { payload = JSON.parse(raw); } catch { payload = {detail: raw.slice(0, 600)}; } }
+  if (!res.ok) {
+    const detail = payload && (payload.detail || payload.message || payload.error);
+    throw new Error(typeof detail === 'string' ? detail : `Request failed (${res.status})`);
+  }
+  return payload;
 }
 function setConnected(ok) {
   document.getElementById('connDot').className = 'dot ' + (ok ? '' : 'off');
@@ -1116,7 +1140,7 @@ function initTradingViewChart() {
   }
   const LWC = window.LightweightCharts;
   tvChart = LWC.createChart(host, {
-    width: Math.max(320, host.clientWidth || 900),
+    width: Math.max(180, host.clientWidth || 900),
     height: Math.max(280, host.clientHeight || 360),
     layout: {
       background: { type: LWC.ColorType.Solid, color: cssToken('--chart-bg', '#000000') },
@@ -1162,13 +1186,13 @@ function initTradingViewChart() {
   if ('ResizeObserver' in window) {
     tvResizeObserver = new ResizeObserver(entries => {
       const box = entries[0] && entries[0].contentRect;
-      if (box && tvChart) tvChart.applyOptions({ width: Math.max(320, Math.floor(box.width)), height: Math.max(240, Math.floor(box.height)) });
+      if (box && tvChart) tvChart.applyOptions({ width: Math.max(180, Math.floor(box.width)), height: Math.max(220, Math.floor(box.height)) });
       if (box && !tvCandleSeries) drawChart(latestCandles);
     });
     tvResizeObserver.observe(host);
   } else {
     window.addEventListener('resize', () => {
-      if (tvChart) tvChart.applyOptions({ width: Math.max(320, host.clientWidth) });
+      if (tvChart) tvChart.applyOptions({ width: Math.max(180, host.clientWidth) });
     }, { passive: true });
   }
 }
@@ -1327,9 +1351,14 @@ function renderRunner(r) {
 
 /* ── Data refresh ─────────────────────────────────────────────────────────── */
 async function refreshAll() {
+  if (refreshInFlight) return;
+  refreshInFlight = true;
   try {
     const [h, acc, px, pos, props, journal, perf, run] = await Promise.all([
-      fetch(`${BASE}/health`).then(r => r.json()),
+      fetch(`${BASE}/health`, {cache:'no-store', credentials:'same-origin'}).then(async r => {
+        if (!r.ok) throw new Error(`Health check failed (${r.status})`);
+        return r.json();
+      }),
       api('/account'), api('/price'), api('/positions'),
       api('/proposals?limit=20'), api('/journal?limit=30'),
       api('/performance'), api('/runner/status'),
@@ -1405,7 +1434,12 @@ async function refreshAll() {
     /* Donut + equity spark driven by journal/perf */
     updateDistribution(journal, perf);
     setConnected(true);
-  } catch (e) { setConnected(false); }
+  } catch (e) {
+    setConnected(false);
+    console.warn('Dashboard refresh failed:', e);
+  } finally {
+    refreshInFlight = false;
+  }
 }
 
 function updateDistribution(journal, perf) {
@@ -1527,16 +1561,21 @@ async function runBacktest(wf) {
 
 /* ── WebSocket ────────────────────────────────────────────────────────────── */
 function connectWS() {
+  if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}${API}/stream`);
+  let ws;
+  try { ws = new WebSocket(`${proto}//${location.host}${API}/stream`); }
+  catch (e) { scheduleWSReconnect(); return; }
   ws.onopen = () => {
+    wsReconnectDelay = 1500;
     setConnected(true);
     const f = document.getElementById('chartFeedStatus');
     if (f) { f.innerHTML = '<span class="dot"></span> Live · MT5 quote stream'; }
   };
   ws.onmessage = ev => {
-    const m = JSON.parse(ev.data);
-    if (m.type === 'tick') {
+    let m;
+    try { m = JSON.parse(ev.data); } catch (e) { console.warn('Ignored malformed market-stream message:', e); return; }
+    if (m.type === 'tick' && m.price && m.account) {
       document.getElementById('priceDisplay').textContent = m.price.mid.toFixed(2);
       document.getElementById('bidAsk').textContent = `Bid ${m.price.bid.toFixed(2)} / Ask ${m.price.ask.toFixed(2)}`;
       document.getElementById('spreadBadge').textContent = `Spread: ${m.price.spread_points.toFixed(1)} pts ($${m.price.spread_price.toFixed(2)})`;
@@ -1548,12 +1587,19 @@ function connectWS() {
       renderRunner(m.runner);
     }
   };
+  ws.onerror = () => { try { ws.close(); } catch (_) { scheduleWSReconnect(); } };
   ws.onclose = () => {
     setConnected(false);
     const f = document.getElementById('chartFeedStatus');
     if (f) { f.innerHTML = '<span class="dot off"></span> Reconnecting to broker feed'; }
-    setTimeout(connectWS, 3000);
+    scheduleWSReconnect();
   };
+}
+function scheduleWSReconnect() {
+  if (wsReconnectTimer) return;
+  const delay = wsReconnectDelay;
+  wsReconnectTimer = setTimeout(() => { wsReconnectTimer = null; connectWS(); }, delay);
+  wsReconnectDelay = Math.min(30000, Math.round(wsReconnectDelay * 1.8));
 }
 
 /* ── Boot ─────────────────────────────────────────────────────────────────── */
