@@ -1,13 +1,436 @@
 """Groq-backed XAUUSD analyst. The model proposes only; deterministic code controls execution."""
 from __future__ import annotations
-import asyncio, json, logging, threading
+import asyncio, hashlib, json, logging, sqlite3, threading, time
 from datetime import datetime, timezone
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import urlparse
 from openai import OpenAI
 
 log = logging.getLogger(__name__)
 _EVENT_LOCK = threading.Lock()
+_POOL_REGISTRY_LOCK = threading.Lock()
+_POOL_REGISTRY: dict[str, "GroqKeyPool"] = {}
+
+
+class GroqCapacityError(RuntimeError):
+    """Shared Groq organisation budget or provider capacity is temporarily exhausted."""
+
+    def __init__(self, message: str, retry_after_seconds: float | None = None):
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
+def collect_groq_api_keys(settings) -> list[str]:
+    """Collect configured keys without ever logging or returning them to the UI."""
+    candidates = [
+        getattr(settings, "llm_api_key", ""),
+        getattr(settings, "groq_api_key_1", ""),
+        getattr(settings, "groq_api_key_2", ""),
+        getattr(settings, "groq_api_key_3", ""),
+        getattr(settings, "groq_api_key_4", ""),
+    ]
+    candidates.extend(getattr(settings, "groq_api_keys", []) or [])
+    out: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        value = str(candidate or "").strip()
+        if value and value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
+
+
+class GroqOrgBudget:
+    """Cross-process sliding-window budget shared by every key in this installation.
+
+    Groq documents rate limits at organisation level. A small SQLite ledger
+    coordinates requests from the terminal runner and dashboard process on
+    the same machine, so rotating API keys cannot multiply or evade quotas.
+    """
+
+    def __init__(self, database_path: Path, settings):
+        self.database_path = Path(database_path)
+        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        self.max_rpm = max(1, int(getattr(settings, "ai_org_max_rpm", 6)))
+        self.max_rpd = max(1, int(getattr(settings, "ai_org_max_rpd", 80)))
+        self.max_tpm = max(100, int(getattr(settings, "ai_org_max_tpm", 6500)))
+        self.max_tpd = max(1000, int(getattr(settings, "ai_org_max_tpd", 180000)))
+        self._initialise()
+
+    def _connect(self):
+        return sqlite3.connect(str(self.database_path), timeout=8.0, isolation_level=None)
+
+    def _initialise(self):
+        with self._connect() as conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS groq_org_usage (
+                       id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       created_at REAL NOT NULL,
+                       estimated_tokens INTEGER NOT NULL,
+                       task TEXT NOT NULL
+                   )"""
+            )
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS groq_org_state (
+                       key TEXT PRIMARY KEY,
+                       value TEXT NOT NULL
+                   )"""
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_groq_org_usage_time ON groq_org_usage(created_at)"
+            )
+
+    @staticmethod
+    def _delay_to_free_capacity(rows: list[tuple[float, int]], now: float,
+                                limit: int, current: int) -> float:
+        required = max(0, current - limit)
+        released = 0
+        for created_at, tokens in rows:
+            released += tokens
+            if released >= required:
+                return max(1.0, created_at + 60.0 - now)
+        return 60.0
+
+    def reserve(self, estimated_tokens: int, task: str) -> int:
+        estimated_tokens = max(1, int(estimated_tokens))
+        if estimated_tokens > self.max_tpm:
+            raise GroqCapacityError(
+                f"Estimated {estimated_tokens} tokens exceeds configured organisation TPM budget {self.max_tpm}.",
+                60.0,
+            )
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute("DELETE FROM groq_org_usage WHERE created_at < ?", (now - 86400,))
+                state = conn.execute(
+                    "SELECT value FROM groq_org_state WHERE key='cooldown_until'"
+                ).fetchone()
+                if state:
+                    cooldown_until = float(state[0])
+                    if cooldown_until > now:
+                        raise GroqCapacityError(
+                            "Groq organisation cooldown is active after a provider rate-limit response.",
+                            cooldown_until - now,
+                        )
+
+                minute_rows = conn.execute(
+                    "SELECT created_at, estimated_tokens FROM groq_org_usage WHERE created_at >= ? ORDER BY created_at",
+                    (now - 60.0,),
+                ).fetchall()
+                day_rows = conn.execute(
+                    "SELECT created_at, estimated_tokens FROM groq_org_usage WHERE created_at >= ? ORDER BY created_at",
+                    (now - 86400.0,),
+                ).fetchall()
+                delays: list[float] = []
+
+                if len(day_rows) >= self.max_rpd:
+                    delays.append(max(1.0, day_rows[0][0] + 86400.0 - now))
+                day_tokens = sum(int(row[1]) for row in day_rows)
+                if day_tokens + estimated_tokens > self.max_tpd:
+                    need = day_tokens + estimated_tokens - self.max_tpd
+                    released = 0
+                    wait = 86400.0
+                    for created_at, tokens in day_rows:
+                        released += int(tokens)
+                        if released >= need:
+                            wait = max(1.0, created_at + 86400.0 - now)
+                            break
+                    delays.append(wait)
+
+                if len(minute_rows) >= self.max_rpm:
+                    delays.append(max(1.0, minute_rows[0][0] + 60.0 - now))
+                minute_tokens = sum(int(row[1]) for row in minute_rows)
+                if minute_tokens + estimated_tokens > self.max_tpm:
+                    need = minute_tokens + estimated_tokens - self.max_tpm
+                    released = 0
+                    wait = 60.0
+                    for created_at, tokens in minute_rows:
+                        released += int(tokens)
+                        if released >= need:
+                            wait = max(1.0, created_at + 60.0 - now)
+                            break
+                    delays.append(wait)
+
+                if delays:
+                    retry = max(delays)
+                    raise GroqCapacityError(
+                        f"Shared Groq organisation budget reached; retry in approximately {retry:.1f}s.",
+                        retry,
+                    )
+
+                cur = conn.execute(
+                    "INSERT INTO groq_org_usage(created_at, estimated_tokens, task) VALUES (?,?,?)",
+                    (now, estimated_tokens, str(task)[:40]),
+                )
+                reservation_id = int(cur.lastrowid)
+                conn.execute("COMMIT")
+                return reservation_id
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def release(self, reservation_id: int | None) -> None:
+        if not reservation_id:
+            return
+        with self._connect() as conn:
+            conn.execute("DELETE FROM groq_org_usage WHERE id=?", (int(reservation_id),))
+
+    def set_provider_cooldown(self, seconds: float) -> None:
+        until = time.time() + max(1.0, min(float(seconds), 86400.0))
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO groq_org_state(key,value) VALUES('cooldown_until',?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                (str(until),),
+            )
+
+    def status(self) -> dict[str, Any]:
+        now = time.time()
+        with self._connect() as conn:
+            minute = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(estimated_tokens),0) FROM groq_org_usage WHERE created_at >= ?",
+                (now - 60.0,),
+            ).fetchone()
+            day = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(estimated_tokens),0) FROM groq_org_usage WHERE created_at >= ?",
+                (now - 86400.0,),
+            ).fetchone()
+            state = conn.execute(
+                "SELECT value FROM groq_org_state WHERE key='cooldown_until'"
+            ).fetchone()
+        cooldown = max(0.0, float(state[0]) - now) if state else 0.0
+        return {
+            "requests_last_minute": int(minute[0]),
+            "estimated_tokens_last_minute": int(minute[1]),
+            "requests_last_24h": int(day[0]),
+            "estimated_tokens_last_24h": int(day[1]),
+            "configured_limits": {
+                "rpm": self.max_rpm, "rpd": self.max_rpd,
+                "tpm": self.max_tpm, "tpd": self.max_tpd,
+            },
+            "provider_cooldown_seconds": round(cooldown, 1),
+            "ledger": str(self.database_path.name),
+        }
+
+
+class GroqKeyPool:
+    """Round-robin credential pool with per-key health and a shared org budget."""
+
+    def __init__(self, keys: list[str], base_url: str, timeout: float,
+                 max_concurrent: int, budget: GroqOrgBudget):
+        self.keys = list(keys)
+        self.base_url = base_url
+        self.timeout = timeout
+        self.budget = budget
+        self._lock = threading.RLock()
+        self._cursor = 0
+        self._global_slots = threading.BoundedSemaphore(max(1, max_concurrent))
+        self._key_slots = [threading.BoundedSemaphore(1) for _ in self.keys]
+        self._clients: dict[int, OpenAI] = {}
+        self._health = [
+            {
+                "label": f"key_{i + 1}", "consecutive_failures": 0,
+                "cooldown_until": 0.0, "disabled": False,
+                "last_error": None, "last_success_at": None,
+            }
+            for i in range(len(self.keys))
+        ]
+
+    def _client(self, index: int) -> OpenAI:
+        with self._lock:
+            client = self._clients.get(index)
+            if client is None:
+                client = OpenAI(
+                    api_key=self.keys[index],
+                    base_url=self.base_url,
+                    timeout=self.timeout,
+                    max_retries=0,
+                )
+                self._clients[index] = client
+            return client
+
+    @staticmethod
+    def _status_code(exc: Exception) -> int | None:
+        value = getattr(exc, "status_code", None)
+        try:
+            return int(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _retry_after(exc: Exception) -> float | None:
+        response = getattr(exc, "response", None)
+        headers = getattr(response, "headers", {}) or {}
+        raw = headers.get("retry-after") or headers.get("Retry-After")
+        if raw is not None:
+            try:
+                return max(1.0, float(raw))
+            except (TypeError, ValueError):
+                pass
+        for header in ("x-ratelimit-reset-tokens", "x-ratelimit-reset-requests"):
+            raw = headers.get(header)
+            if raw:
+                value = str(raw).strip().lower()
+                try:
+                    if value.endswith("ms"):
+                        return max(1.0, float(value[:-2]) / 1000.0)
+                    if value.endswith("s"):
+                        return max(1.0, float(value[:-1]))
+                    if value.endswith("m"):
+                        return max(1.0, float(value[:-1]) * 60.0)
+                    return max(1.0, float(value))
+                except ValueError:
+                    continue
+        return None
+
+    def call(self, operation: Callable[[OpenAI], Any], estimated_tokens: int,
+             task: str) -> Any:
+        if not self.keys:
+            raise RuntimeError("No Groq API keys are configured.")
+        if not self._global_slots.acquire(timeout=max(1.0, self.timeout)):
+            raise GroqCapacityError("All Groq request workers are busy.", 2.0)
+        try:
+            with self._lock:
+                count = len(self.keys)
+                start = self._cursor % count
+                self._cursor = (self._cursor + 1) % count
+            attempted: list[int] = []
+            last_error: Exception | None = None
+            for offset in range(count):
+                index = (start + offset) % count
+                health = self._health[index]
+                now = time.time()
+                if health["disabled"] or health["cooldown_until"] > now:
+                    continue
+                if not self._key_slots[index].acquire(timeout=1.0):
+                    continue
+                reservation = None
+                try:
+                    reservation = self.budget.reserve(estimated_tokens, task)
+                    attempted.append(index)
+                    response = operation(self._client(index))
+                    with self._lock:
+                        health["consecutive_failures"] = 0
+                        health["cooldown_until"] = 0.0
+                        health["last_error"] = None
+                        health["last_success_at"] = datetime.now(timezone.utc).isoformat()
+                    return response
+                except GroqCapacityError:
+                    raise
+                except Exception as exc:
+                    last_error = exc
+                    status = self._status_code(exc)
+                    detail = f"{type(exc).__name__}: {str(exc)[:280]}"
+                    if status in (401, 403):
+                        self.budget.release(reservation)
+                        with self._lock:
+                            health["disabled"] = True
+                            health["cooldown_until"] = time.time() + 3600.0
+                            health["consecutive_failures"] += 1
+                            health["last_error"] = f"HTTP {status} authentication/permission failure"
+                        continue
+                    if status == 429:
+                        retry = self._retry_after(exc) or 30.0
+                        self.budget.set_provider_cooldown(retry)
+                        with self._lock:
+                            health["consecutive_failures"] += 1
+                            health["last_error"] = "HTTP 429 organisation rate limit"
+                        raise GroqCapacityError(
+                            f"Groq returned HTTP 429. Shared organisation cooldown {retry:.1f}s; rotating keys cannot bypass it.",
+                            retry,
+                        ) from exc
+                    if status is not None and status >= 500:
+                        with self._lock:
+                            health["consecutive_failures"] += 1
+                            health["cooldown_until"] = time.time() + min(
+                                60.0, 2.0 ** min(health["consecutive_failures"], 5)
+                            )
+                            health["last_error"] = f"HTTP {status}: {detail}"
+                        continue
+                    # Network and timeout exceptions can be retried with another
+                    # healthy credential, but never in an unbounded retry loop.
+                    if any(word in type(exc).__name__.lower() for word in ("timeout", "connection", "network")):
+                        with self._lock:
+                            health["consecutive_failures"] += 1
+                            health["cooldown_until"] = time.time() + min(
+                                30.0, 2.0 ** min(health["consecutive_failures"], 4)
+                            )
+                            health["last_error"] = detail
+                        continue
+                    with self._lock:
+                        health["last_error"] = detail
+                    raise
+                finally:
+                    self._key_slots[index].release()
+            if attempted and last_error is not None:
+                raise RuntimeError(
+                    f"Groq request failed across {len(attempted)} credential(s): "
+                    f"{type(last_error).__name__}: {str(last_error)[:500]}"
+                ) from last_error
+            ready_at = [
+                h["cooldown_until"] for h in self._health
+                if not h["disabled"] and h["cooldown_until"] > time.time()
+            ]
+            if ready_at:
+                retry = max(1.0, min(ready_at) - time.time())
+                raise GroqCapacityError(
+                    "No Groq API key is currently healthy; waiting for credential cooldown.",
+                    retry,
+                )
+            raise RuntimeError("All configured Groq API keys are disabled or unavailable.")
+
+        finally:
+            self._global_slots.release()
+
+    def status(self) -> dict[str, Any]:
+        now = time.time()
+        with self._lock:
+            keys = [
+                {
+                    "label": item["label"],
+                    "state": (
+                        "disabled" if item["disabled"]
+                        else "cooldown" if item["cooldown_until"] > now
+                        else "ready"
+                    ),
+                    "consecutive_failures": item["consecutive_failures"],
+                    "cooldown_seconds": round(max(0.0, item["cooldown_until"] - now), 1),
+                    "last_error": item["last_error"],
+                    "last_success_at": item["last_success_at"],
+                }
+                for item in self._health
+            ]
+        return {
+            "provider": "groq",
+            "key_count": len(self.keys),
+            "healthy_keys": sum(1 for item in keys if item["state"] == "ready"),
+            "max_concurrent_requests": self._global_slots._initial_value,
+            "keys": keys,
+            "organisation_budget": self.budget.status(),
+        }
+
+
+def get_groq_key_pool(settings) -> GroqKeyPool:
+    keys = collect_groq_api_keys(settings)
+    base_url = str(getattr(settings, "llm_base_url", "https://api.groq.com/openai/v1")).strip()
+    model = str(getattr(settings, "llm_model", "openai/gpt-oss-20b"))
+    data_dir = Path(getattr(settings, "data_dir", Path("./data")))
+    digest = hashlib.sha256(("|".join(keys) + "|" + base_url + "|" + model).encode()).hexdigest()[:20]
+    with _POOL_REGISTRY_LOCK:
+        pool = _POOL_REGISTRY.get(digest)
+        if pool is None:
+            budget = GroqOrgBudget(data_dir / "groq_org_budget.sqlite3", settings)
+            pool = GroqKeyPool(
+                keys=keys,
+                base_url=base_url,
+                timeout=float(getattr(settings, "ai_llm_timeout_seconds", 45)),
+                max_concurrent=int(getattr(settings, "ai_max_concurrent_groq_requests", 4)),
+                budget=budget,
+            )
+            _POOL_REGISTRY[digest] = pool
+        return pool
 
 DECISION_SCHEMA = {
     "type": "object", "additionalProperties": False,
