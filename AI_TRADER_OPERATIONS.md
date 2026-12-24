@@ -1,0 +1,127 @@
+# BULLIONYX AI Trader — Operations
+
+## What changed
+
+The Groq analyst is now the primary XAUUSD decision-maker when AI_TRADER_ENABLED=true. It receives closed MT5 broker candles for M5, M15, H1 and H4, the current broker bid/ask and spread, instrument details, stored macro/CFTC assessment, a cached web-news briefing and selected RAG passages.
+
+The analyst returns a strict JSON decision: BUY, SELL or NO_TRADE, setup type, model conviction, stop distance, target distance, thesis, entry trigger, invalidation, catalysts and supporting/opposing factors. It does not supply lot size.
+
+BULLIONYX then:
+1. Anchors a proposed market entry to the current MT5 ask (BUY) or bid (SELL).
+2. Checks model conviction, closed-candle ATR, stop distance and minimum reward/risk.
+3. Computes volume from account equity, the configured risk ceiling and actual broker instrument specifications.
+4. Runs the existing deterministic RiskEngine and demo-account preflight.
+5. Submits only through the demo-only MT5 execution adapter, with mandatory SL/TP and broker-side execution checks.
+6. Monitors positions and applies the configured break-even/trailing-stop rules.
+
+If the LLM fails, the market data is incomplete, its proposal fails plan validation, or the deterministic risk engine rejects it, BULLIONYX does not silently revert to the old weighted-rule strategy and does not manufacture a trade.
+
+## Groq configuration
+
+Use an API key generated in your own Groq account. Never put it in GitHub, a chat message, screenshots or this repository.
+
+In the project directory, edit the local .env file:
+
+    cd ~/bullionyx
+    nano .env
+
+Set or confirm these values:
+
+    LLM_PROVIDER=groq
+    LLM_API_KEY=YOUR_GROQ_API_KEY
+    LLM_BASE_URL=https://api.groq.com/openai/v1
+    LLM_MODEL=openai/gpt-oss-20b
+
+    AI_TRADER_ENABLED=true
+    AI_MIN_CONFIDENCE=0.62
+    AI_MAX_STOP_ATR=3.5
+    AI_ANALYSIS_INTERVAL_SECONDS=300
+    AI_NEWS_REFRESH_SECONDS=1800
+    AI_LLM_TIMEOUT_SECONDS=45
+
+The default cadence is one structured decision review every five minutes, with a separate browser-based news briefing every 30 minutes. A five-hour session therefore uses roughly 60 structured analysis calls plus about 10 news refreshes, before interactive chat requests. Actual Groq limits are account/model dependent; check the limits in your Groq dashboard before starting.
+
+The live web-news briefing and structured trade decision are separate API requests. Groq browser search and strict JSON-schema output are not combined in one request. The five-hour launcher performs a real preflight for both capabilities and refuses to start if browser search is unavailable. GDELT article metadata is retained as secondary discovery context, not treated as verified article content.
+
+## MT5 demo prerequisites
+
+Keep these settings:
+
+    BROKER_TYPE=mt5_demo
+    MT5_SYMBOL=XAUUSD
+    MT5_SYMBOLS=["XAUUSD"]
+    MT5_SERVER=MetaQuotes-Demo
+    ALLOW_LIVE_TRADING=false
+    REQUIRE_HUMAN_APPROVAL=true
+    EMERGENCY_SHUTDOWN=false
+
+The existing demo write gates also require these local environment flags:
+
+    export BULLIONYX_ENABLE_DEMO_TRADING=true
+    export BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true
+
+Do not enable autonomous execution against a live account. The application forcibly restricts the instrument universe to XAUUSD.
+
+Start the MT5 Wine bridge and verify that the MT5 terminal is logged into the intended demo account. In MT5, turn on Algo Trading and allow algorithmic trading under Tools → Options → Expert Advisors. The launcher checks the terminal API permission and the exact account server.
+
+## Start the trader console
+
+Start the local application from the project root:
+
+    cd ~/bullionyx
+    source .venv/bin/activate
+    uvicorn gie.api:app --host 127.0.0.1 --port 8000
+
+Open the AI trader chat and activity feed at:
+
+    http://127.0.0.1:8000/dashboard/ai
+
+The existing trading dashboard remains at:
+
+    http://127.0.0.1:8000/dashboard
+
+Keep the console on your computer. The dashboard/chat endpoints currently do not provide user authentication; do not expose this service through a public tunnel, reverse proxy or public DNS. The AI page offers optional browser desktop alerts. Click Enable alerts and leave the local page open to receive notifications while it is in the background.
+
+You can ask the trader questions such as:
+- What have you done so far?
+- Why did you choose no entry?
+- What is the next setup you are monitoring?
+- Show me the open position, risk and current P/L.
+- Summarise the session statistics and all rejected proposals.
+
+To store strategy advice for future analysis, prefix a message with ADVICE:. Advice is retained as context but cannot change hard risk controls or authorize unsafe execution.
+
+Controls: Pause new entries leaves open-position monitoring active. Resume only resumes an already-running session. Emergency stop halts the autonomous runner; it does not guarantee an open position has been closed, so inspect MT5 directly.
+
+## Run the five-hour demo
+
+Do not start the runner from old instructions or an old terminal process. Pull the latest main first:
+
+    cd ~/bullionyx
+    git pull origin main
+    source .venv/bin/activate
+    python -m compileall -q gie scripts/run_xauusd_5h_demo.py
+
+Then start the five-hour demo session:
+
+    python scripts/run_xauusd_5h_demo.py --hours 5 --poll-seconds 10
+
+The launcher refuses to start unless:
+- broker type is MT5 demo, the exact intended demo server matches, and live trading remains disabled;
+- autonomous-demo and demo-write opt-in flags are set;
+- MT5 terminal Algo Trading/API permission is enabled;
+- XAUUSD quote/candles are available and the spread passes;
+- there are no pre-existing XAUUSD positions or pending orders;
+- Groq structured output and live browser news search pass preflight.
+
+The five-hour script tightens risk to at most 0.25% of equity per trade, 1% daily loss, 2% drawdown, one simultaneous position and 10% total exposure. Your repository-level limits may make these caps tighter, never looser. The launcher logs events and creates a final JSON report under data/overnight/; it closes only positions opened by that session at the deadline.
+
+## Important operating notes
+
+- Model conviction is not a statistically calibrated probability of winning.
+- NO_TRADE is a valid decision. The system does not guarantee a minimum trade count or profit.
+- Macro indicators such as FRED and CFTC are slower-frequency context. The broker MT5 candles and quote remain the execution source of truth.
+- GDELT stores article metadata. The Groq browser-search briefing is the separate live research layer.
+- Chat can explain the recorded activity and current snapshot. It cannot submit, approve, alter or close broker orders.
+- Previous diagnostic order tests were not proof of a successful fill. Verify actual fills, attached SL/TP, and position management from the MT5 terminal before relying on an unattended session.
+- If Groq quota is exceeded or its service is unavailable, the AI path fails closed and reports no new entry; it does not switch to the old fixed-rule signal generator.
