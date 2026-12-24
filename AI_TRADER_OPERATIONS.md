@@ -54,7 +54,7 @@ Set or confirm these values:
     AI_MAX_CONCURRENT_GROQ_REQUESTS=4
     AI_LLM_TIMEOUT_SECONDS=45
 
-The default cadence is one structured decision review every five minutes, with a separate browser-based news briefing every 30 minutes. A five-hour session therefore uses roughly 60 structured analysis calls plus about 10 news refreshes, before interactive chat requests. Actual Groq limits are account/model dependent; check the limits in your Groq dashboard before starting.
+The scheduled AI review runs every five minutes, with earlier reviews triggered by a new M5 close, material price displacement relative to ATR, spread expansion, a volatility-regime change or newly discovered gold-market headlines. A 15-second minimum review gap limits duplicate calls. GDELT article discovery is polled every five minutes; Groq browser research is refreshed at most every 30 minutes and sooner when new headlines arrive. Open XAUUSD positions receive separate structured hold/close reviews about once per minute. Each request is routed through the four-account pool and its per-account token budget.
 
 The live web-news briefing and structured trade decision are separate API requests. Groq browser search and strict JSON-schema output are not combined in one request. The autonomous launcher performs a real preflight for both capabilities and refuses to start if browser search is unavailable. GDELT article metadata is retained as secondary discovery context, not treated as verified article content.
 
@@ -129,7 +129,7 @@ Then start the autonomous demo trader. It runs indefinitely until you request an
 
     python scripts/run_xauusd_5h_demo.py --poll-seconds 10
 
-An optional timed run is still available, for example --hours 5. The launcher refuses to start unless:
+An optional timed run remains available through --hours, but zero (the default) runs indefinitely. The launcher refuses to start unless:
 - broker type is MT5 demo, the exact intended demo server matches, and live trading remains disabled;
 - autonomous-demo and demo-write opt-in flags are set;
 - MT5 terminal Algo Trading/API permission is enabled;
