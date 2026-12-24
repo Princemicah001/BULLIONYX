@@ -117,6 +117,9 @@ async def _require_expected_demo_server(broker: Broker) -> None:
 async def _require_safe_demo_writes() -> Broker:
     """Fail closed for every dashboard route capable of changing broker state."""
     settings = get_settings()
+    # MockBroker is an in-memory simulator and cannot reach a trading account.
+    if settings.broker_type == "mock":
+        return await get_broker()
     if settings.broker_type != "mt5_demo":
         raise HTTPException(status_code=403, detail="Only MT5 demo accounts are permitted.")
     if settings.allow_live_trading:
