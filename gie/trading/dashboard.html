@@ -278,8 +278,9 @@ html,body{background:var(--app-bg);color:var(--text)}body{font-size:13px;line-he
 // Works both standalone (/) and mounted (/dashboard/)
 const BASE = window.location.pathname.replace(/\/+$/, '');
 const API = `${BASE}/api/v1`;
-const aiTraderLink = document.querySelector('a[href="/dashboard/ai"]');
+const aiTraderLink = document.getElementById("aiTraderLink");
 if (aiTraderLink) aiTraderLink.href = `${BASE}/ai`;
+document.querySelectorAll('.main-nav a[href="/ai"]').forEach(link => { link.href = `${BASE}/ai`; });
 let killActive = false;
 
 function esc(s) {
