@@ -151,6 +151,7 @@ def test_legacy_single_key_remains_a_fallback():
 def test_two_trader_tasks_can_run_concurrently_under_one_shared_budget(tmp_path):
     pool = _pool(tmp_path, max_concurrent=2)
     lock = threading.Lock()
+    both_workers_entered = threading.Barrier(2, timeout=2.0)
     active = 0
     peak_active = 0
 
@@ -159,17 +160,22 @@ def test_two_trader_tasks_can_run_concurrently_under_one_shared_budget(tmp_path)
         with lock:
             active += 1
             peak_active = max(peak_active, active)
-        time.sleep(0.08)
-        with lock:
-            active -= 1
-        return "done"
+        try:
+            # Both operations must be inside the pool at the same time. This
+            # avoids relying on scheduler timing or an arbitrary sleep window.
+            both_workers_entered.wait()
+            time.sleep(0.02)
+            return "done"
+        finally:
+            with lock:
+                active -= 1
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [
             executor.submit(pool.call, operation, 200, "concurrency_test")
             for _ in range(2)
         ]
-        assert [future.result(timeout=3) for future in futures] == ["done", "done"]
+        assert [future.result(timeout=5) for future in futures] == ["done", "done"]
 
     assert peak_active == 2
     assert pool.budgets[0].status()["requests_last_24h"] == 2
