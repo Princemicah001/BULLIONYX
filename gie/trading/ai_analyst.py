@@ -2,7 +2,7 @@
 from __future__ import annotations
 import asyncio, hashlib, json, logging, sqlite3, threading, time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -1107,8 +1107,35 @@ class AITradingAnalyst:
         cache = self._state("ai_market_decision_cache",{})
         monitor = self._state("ai_entry_review_monitor", {})
         monitor = monitor if isinstance(monitor, dict) else {}
+        current_time = utc_now()
+        defer_until = _as_utc(monitor.get("defer_until"))
+        if defer_until and current_time < defer_until:
+            if isinstance(cache, dict) and cache.get("decision"):
+                deferred = dict(cache["decision"])
+                deferred["_cache_hit"] = True
+                deferred["_deferred_until"] = defer_until.isoformat()
+                return deferred
+            return self._no_trade(
+                f"AI review temporarily deferred until {defer_until.isoformat()} after a provider/data issue. "
+                "Broker-side position and risk management continue.",
+                summaries,
+            )
         last_review_at = _as_utc(monitor.get("last_review_at"))
-        seconds_since_review = (utc_now() - last_review_at).total_seconds() if last_review_at else float("inf")
+        seconds_since_review = (current_time - last_review_at).total_seconds() if last_review_at else float("inf")
+
+        def remember_review(defer_seconds: float = 0.0) -> None:
+            self._set("ai_entry_review_monitor", {
+                "last_review_at": current_time.isoformat(),
+                "bar_key": bar_key,
+                "mid": mid_now,
+                "spread_points": spread_now,
+                "atr14_usd": atr_now,
+                "trigger_reasons": review_trigger_reasons if "review_trigger_reasons" in locals() else [],
+                "defer_until": (
+                    (current_time + timedelta(seconds=max(0.0, defer_seconds))).isoformat()
+                    if defer_seconds > 0 else None
+                ),
+            })
         min_gap = max(15, int(getattr(self.settings, "ai_min_review_interval_seconds", 60)))
         periodic_interval = max(min_gap, int(getattr(self.settings, "ai_analysis_interval_seconds", 300)))
         m5_summary = summaries.get("M5", {})
@@ -1166,11 +1193,13 @@ class AITradingAnalyst:
         if not self.configured:
             result = self._no_trade("Groq is not configured. No AI decision was generated.",summaries)
             self._set("ai_latest_analysis", result)
+            remember_review(300.0)
             record_activity(self.journal,{"category":"DATA_WARNING","title":"NO ENTRY — Groq not configured","message":result["thesis"],"status":"warning"})
             return result
         if missing:
             result = self._no_trade("Incomplete MT5 chart history: "+", ".join(missing),summaries)
             self._set("ai_latest_analysis", result)
+            remember_review(60.0)
             record_activity(self.journal,{"category":"NO_ENTRY","title":"NO ENTRY — chart history incomplete","message":result["thesis"],"status":"warning"})
             return result
         news = await self.refresh_news()
@@ -1198,6 +1227,7 @@ class AITradingAnalyst:
             result["_news_provider"] = news.get("provider")
             result["_news_retrieved_at"] = news.get("retrieved_at")
             self._set("ai_latest_analysis", result)
+            remember_review(60.0)
             record_activity(self.journal, {
                 "category": "NO_ENTRY",
                 "title": "NO ENTRY — live news verification unavailable",
@@ -1259,14 +1289,7 @@ class AITradingAnalyst:
                            "_bar_key":bar_key,"_cache_hit":False})
             self._set("ai_market_decision_cache",{"bar_key":bar_key,"decision":result,
                                                    "generated_at":result["_generated_at"]})
-            self._set("ai_entry_review_monitor", {
-                "last_review_at": result["_generated_at"],
-                "bar_key": bar_key,
-                "mid": mid_now,
-                "spread_points": spread_now,
-                "atr14_usd": atr_now,
-                "trigger_reasons": review_trigger_reasons,
-            })
+            remember_review(0.0)
             self._set("ai_latest_analysis",result)
             action = str(result.get("action","no_trade")).lower()
             title = f"AI thesis: {action.upper()} XAUUSD" if action in {"buy","sell"} else "NO ENTRY — analyst is waiting"
@@ -1287,6 +1310,12 @@ class AITradingAnalyst:
                 summaries)
             result["_error"] = f"{type(exc).__name__}: {exc}"
             self._set("ai_latest_analysis", result)
+            retry_after = (
+                float(exc.retry_after_seconds)
+                if isinstance(exc, GroqCapacityError) and exc.retry_after_seconds
+                else 45.0
+            )
+            remember_review(retry_after)
             record_activity(self.journal,{"category":"DATA_WARNING","title":"NO ENTRY — AI analysis unavailable",
                 "message":result["thesis"],"status":"error","model":self.model})
             return result
