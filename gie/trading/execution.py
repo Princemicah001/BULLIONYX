@@ -424,6 +424,10 @@ class ExecutionEngine:
     async def monitor_positions(self) -> list[TradeRecord]:
         if not self.broker:
             return []
+        safety_reason = await self._demo_write_block_reason()
+        if safety_reason:
+            log.warning("Position management blocked: %s", safety_reason)
+            return []
         already_connected = await self.broker.is_connected()
         if not already_connected:
             await self.broker.connect()
@@ -557,6 +561,10 @@ class ExecutionEngine:
         if not record or record.status != TradeStatus.OPEN:
             return None
         if not self.broker or not record.broker_position_ticket:
+            return None
+        safety_reason = await self._demo_write_block_reason()
+        if safety_reason:
+            log.warning("Position close blocked for %s: %s", trade_id, safety_reason)
             return None
         already_connected = await self.broker.is_connected()
         if not already_connected:
