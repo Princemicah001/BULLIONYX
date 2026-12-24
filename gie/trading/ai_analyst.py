@@ -216,14 +216,20 @@ class GroqOrgBudget:
 
 
 class GroqKeyPool:
-    """Round-robin credential pool with per-key health and a shared org budget."""
+    """Round-robin pool: one independently rate-limited budget per Groq account.
+
+    This is appropriate only when each supplied key belongs to a distinct
+    Groq organisation/account. Projects in one organisation may still share
+    organisation-wide input/output token limits, so keys from the same org
+    must use a shared account identifier in configuration.
+    """
 
     def __init__(self, keys: list[str], base_url: str, timeout: float,
-                 max_concurrent: int, budget: GroqOrgBudget):
+                 max_concurrent: int, budgets: list[GroqOrgBudget]):
         self.keys = list(keys)
         self.base_url = base_url
         self.timeout = timeout
-        self.budget = budget
+        self.budgets = list(budgets)
         self._lock = threading.RLock()
         self._cursor = 0
         self._global_slots = threading.BoundedSemaphore(max(1, max_concurrent))
@@ -231,7 +237,7 @@ class GroqKeyPool:
         self._clients: dict[int, OpenAI] = {}
         self._health = [
             {
-                "label": f"key_{i + 1}", "consecutive_failures": 0,
+                "label": f"account_{i + 1}", "consecutive_failures": 0,
                 "cooldown_until": 0.0, "disabled": False,
                 "last_error": None, "last_success_at": None,
             }
@@ -296,19 +302,28 @@ class GroqKeyPool:
                 count = len(self.keys)
                 start = self._cursor % count
                 self._cursor = (self._cursor + 1) % count
+
             attempted: list[int] = []
+            retry_delays: list[float] = []
             last_error: Exception | None = None
+
             for offset in range(count):
                 index = (start + offset) % count
                 health = self._health[index]
                 now = time.time()
-                if health["disabled"] or health["cooldown_until"] > now:
+                if health["disabled"]:
                     continue
-                if not self._key_slots[index].acquire(timeout=1.0):
+                if health["cooldown_until"] > now:
+                    retry_delays.append(health["cooldown_until"] - now)
                     continue
+                if not self._key_slots[index].acquire(timeout=0.25):
+                    retry_delays.append(1.0)
+                    continue
+
                 reservation = None
+                budget = self.budgets[index]
                 try:
-                    reservation = self.budget.reserve(estimated_tokens, task)
+                    reservation = budget.reserve(estimated_tokens, task)
                     attempted.append(index)
                     response = operation(self._client(index))
                     with self._lock:
@@ -317,31 +332,40 @@ class GroqKeyPool:
                         health["last_error"] = None
                         health["last_success_at"] = datetime.now(timezone.utc).isoformat()
                     return response
-                except GroqCapacityError:
-                    raise
+
+                except GroqCapacityError as exc:
+                    retry_delays.append(float(exc.retry_after_seconds or 60.0))
+                    last_error = exc
+                    continue
+
                 except Exception as exc:
                     last_error = exc
                     status = self._status_code(exc)
                     detail = f"{type(exc).__name__}: {str(exc)[:280]}"
+
                     if status in (401, 403):
-                        self.budget.release(reservation)
+                        budget.release(reservation)
                         with self._lock:
                             health["disabled"] = True
                             health["cooldown_until"] = time.time() + 3600.0
                             health["consecutive_failures"] += 1
                             health["last_error"] = f"HTTP {status} authentication/permission failure"
                         continue
+
                     if status == 429:
                         retry = self._retry_after(exc) or 30.0
-                        self.budget.set_provider_cooldown(retry)
+                        # Cool down this account only; a distinct account can
+                        # accept the request if its own quota is still available.
+                        budget.set_provider_cooldown(retry)
                         with self._lock:
                             health["consecutive_failures"] += 1
-                            health["last_error"] = "HTTP 429 organisation rate limit"
-                        raise GroqCapacityError(
-                            f"Groq returned HTTP 429. Shared organisation cooldown {retry:.1f}s; rotating keys cannot bypass it.",
-                            retry,
-                        ) from exc
+                            health["cooldown_until"] = time.time() + retry
+                            health["last_error"] = "HTTP 429 account rate limit"
+                        retry_delays.append(retry)
+                        continue
+
                     if status is not None and status >= 500:
+                        budget.release(reservation)
                         with self._lock:
                             health["consecutive_failures"] += 1
                             health["cooldown_until"] = time.time() + min(
@@ -349,9 +373,9 @@ class GroqKeyPool:
                             )
                             health["last_error"] = f"HTTP {status}: {detail}"
                         continue
-                    # Network and timeout exceptions can be retried with another
-                    # healthy credential, but never in an unbounded retry loop.
+
                     if any(word in type(exc).__name__.lower() for word in ("timeout", "connection", "network")):
+                        budget.release(reservation)
                         with self._lock:
                             health["consecutive_failures"] += 1
                             health["cooldown_until"] = time.time() + min(
@@ -359,27 +383,31 @@ class GroqKeyPool:
                             )
                             health["last_error"] = detail
                         continue
+
+                    budget.release(reservation)
                     with self._lock:
                         health["last_error"] = detail
                     raise
+
                 finally:
                     self._key_slots[index].release()
-            if attempted and last_error is not None:
+
+            if attempted and last_error is not None and not retry_delays:
                 raise RuntimeError(
-                    f"Groq request failed across {len(attempted)} credential(s): "
+                    f"Groq request failed across {len(attempted)} account(s): "
                     f"{type(last_error).__name__}: {str(last_error)[:500]}"
                 ) from last_error
+
             ready_at = [
                 h["cooldown_until"] for h in self._health
                 if not h["disabled"] and h["cooldown_until"] > time.time()
             ]
-            if ready_at:
-                retry = max(1.0, min(ready_at) - time.time())
-                raise GroqCapacityError(
-                    "No Groq API key is currently healthy; waiting for credential cooldown.",
-                    retry,
-                )
-            raise RuntimeError("All configured Groq API keys are disabled or unavailable.")
+            retry = min(retry_delays) if retry_delays else (min(ready_at) - time.time() if ready_at else 60.0)
+            raise GroqCapacityError(
+                "All Groq accounts are currently rate-limited, cooling down or busy. "
+                "The request was not dropped; the caller should retry with bounded backoff.",
+                max(1.0, retry),
+            ) from last_error
 
         finally:
             self._global_slots.release()
@@ -387,8 +415,9 @@ class GroqKeyPool:
     def status(self) -> dict[str, Any]:
         now = time.time()
         with self._lock:
-            keys = [
-                {
+            keys = []
+            for index, item in enumerate(self._health):
+                keys.append({
                     "label": item["label"],
                     "state": (
                         "disabled" if item["disabled"]
@@ -399,17 +428,17 @@ class GroqKeyPool:
                     "cooldown_seconds": round(max(0.0, item["cooldown_until"] - now), 1),
                     "last_error": item["last_error"],
                     "last_success_at": item["last_success_at"],
-                }
-                for item in self._health
-            ]
+                    "account_budget": self.budgets[index].status(),
+                })
         return {
             "provider": "groq",
-            "key_count": len(self.keys),
-            "healthy_keys": sum(1 for item in keys if item["state"] == "ready"),
+            "account_count": len(self.keys),
+            "healthy_accounts": sum(1 for item in keys if item["state"] == "ready"),
             "max_concurrent_requests": self._global_slots._initial_value,
-            "keys": keys,
-            "organisation_budget": self.budget.status(),
+            "accounts": keys,
+            "quota_scope": "one independent ledger per configured credential/account; verify that credentials belong to distinct Groq organisations",
         }
+
 
 
 def get_groq_key_pool(settings) -> GroqKeyPool:
@@ -421,13 +450,23 @@ def get_groq_key_pool(settings) -> GroqKeyPool:
     with _POOL_REGISTRY_LOCK:
         pool = _POOL_REGISTRY.get(digest)
         if pool is None:
-            budget = GroqOrgBudget(data_dir / "groq_org_budget.sqlite3", settings)
+            budgets = []
+            for index, key in enumerate(keys):
+                # Only a salted fingerprint is used in the filename; raw
+                # API credentials are never persisted by the quota ledger.
+                key_fingerprint = hashlib.sha256(key.encode()).hexdigest()[:16]
+                budgets.append(
+                    GroqOrgBudget(
+                        data_dir / f"groq_account_{index + 1}_{key_fingerprint}.sqlite3",
+                        settings,
+                    )
+                )
             pool = GroqKeyPool(
                 keys=keys,
                 base_url=base_url,
                 timeout=float(getattr(settings, "ai_llm_timeout_seconds", 45)),
                 max_concurrent=int(getattr(settings, "ai_max_concurrent_groq_requests", 4)),
-                budget=budget,
+                budgets=budgets,
             )
             _POOL_REGISTRY[digest] = pool
         return pool
