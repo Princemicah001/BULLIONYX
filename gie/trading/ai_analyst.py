@@ -606,7 +606,7 @@ def record_activity(journal, event: dict[str, Any]) -> None:
                 body = str(event.get("message") or "")
                 messages.append({
                     "role": "assistant",
-                    "content": f"{title}\\n{body}"[:3500],
+                    "content": f"{title}\n{body}"[:3500],
                     "at": item["at"],
                     "event": True,
                     "category": str(event.get("category") or "UPDATE"),
