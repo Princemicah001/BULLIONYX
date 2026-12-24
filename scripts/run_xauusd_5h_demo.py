@@ -154,7 +154,8 @@ async def refresh_external_data(stop: asyncio.Event, events: Path) -> None:
     """Refresh news/price context periodically; provider errors are logged."""
     next_fred = time.monotonic() + 7200
     next_cftc = time.monotonic() + 14400
-    next_news_price = time.monotonic() + 1800
+    next_gdelt = time.monotonic() + 300
+    next_twelve_data = time.monotonic() + 1800
     while not stop.is_set():
         try:
             await asyncio.wait_for(stop.wait(), timeout=20)
@@ -163,9 +164,12 @@ async def refresh_external_data(stop: asyncio.Event, events: Path) -> None:
             pass
         now = time.monotonic()
         tasks = []
-        if now >= next_news_price:
-            tasks.extend([("gdelt", sync_gdelt_news()), ("twelve_data", sync_twelve_data(outputsize=250))])
-            next_news_price = now + 1800
+        if now >= next_gdelt:
+            tasks.append(("gdelt", sync_gdelt_news()))
+            next_gdelt = now + max(60, int(get_settings().ai_news_poll_seconds))
+        if now >= next_twelve_data:
+            tasks.append(("twelve_data", sync_twelve_data(outputsize=250)))
+            next_twelve_data = now + 1800
         if now >= next_fred:
             tasks.append(("fred", sync_fred((utc_now() - timedelta(days=365)).date().isoformat())))
             next_fred = now + 7200
