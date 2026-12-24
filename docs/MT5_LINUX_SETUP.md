@@ -63,7 +63,7 @@ REQUIRE_HUMAN_APPROVAL=true
 ALLOW_LIVE_TRADING=false
 ~~~
 
-The MCP connector now requires MT5_SERVER to be explicitly set to the exact Exness demo server name, even when MT5 is already logged in. The connector compares the account server returned by MT5 against this value and blocks broker data/trading tools if they differ. MT5_LOGIN and MT5_PASSWORD may remain blank only when the terminal is already logged into that same configured Exness demo account.
+The MCP connector now requires MT5_SERVER to be explicitly set to the exact configured MT5 demo server name, even when MT5 is already logged in. The connector compares the account server returned by MT5 against this value and blocks broker data/trading tools if they differ. MT5_LOGIN and MT5_PASSWORD may remain blank only when the terminal is already logged into that same configured Exness demo account.
 
 ### Connection supervision and data freshness
 
@@ -98,13 +98,13 @@ uncertain if the terminal accepted the order but the response was lost. Do not
 blindly repeat such an action: reconcile MT5 open positions and deal history
 first. The execution journal's per-proposal attempt guard remains in force.
 
-The attached dry-run report connected to MetaQuotes-Demo. That confirms a demo account, but it is not an Exness account. To validate Exness specifically, log into the Exness demo server in the MT5 terminal and set MT5_SERVER to the exact server name displayed by that account.
+The attached dry-run report connected to MetaQuotes-Demo. That confirms a demo account, but it is not an Exness account. To validate Exness specifically, log into the configured MT5 demo server in the MT5 terminal and set MT5_SERVER to the exact server name displayed by that account.
 
 ### MT5 timestamp normalization
 
-MT5 servers may expose tick and bar timestamps in broker-server time. BULLIONYX does not guess or silently correct this offset. The report supplied on 24 December showed a timestamp roughly two hours ahead while connected to MetaQuotes-Demo. That is evidence about that MetaQuotes-Demo feed only; it is not the Exness server.
+MT5 servers may expose tick and bar timestamps in broker-server time. BULLIONYX does not guess or silently correct this offset. The report supplied on 24 December showed a timestamp roughly two hours ahead while connected to MetaQuotes-Demo. That is evidence about that MetaQuotes-Demo feed only; it is not the configured server.
 
-Exness documents GMT+0 as the MetaTrader server timezone. Therefore use MT5_SERVER_UTC_OFFSET_HOURS=0.0 for an Exness MT4/MT5 account. Do not set +2.0 merely to make the MetaQuotes-Demo quote appear current. Once the exact Exness demo server is connected, verify that its tick timestamps align with UTC before enabling any analysis or execution. The adapter subtracts the configured offset from quotes, candles, positions, pending-order timestamps and deal timestamps before exposing them as UTC.
+Exness documents GMT+0 as the MetaTrader server timezone. Therefore use MT5_SERVER_UTC_OFFSET_HOURS=0.0 for an Exness MT4/MT5 account. Do not set +2.0 merely to make the MetaQuotes-Demo quote appear current. Once the exact configured MT5 demo server is connected, verify that its tick timestamps align with UTC before enabling any analysis or execution. The adapter subtracts the configured offset from quotes, candles, positions, pending-order timestamps and deal timestamps before exposing them as UTC.
 
 This is a server-specific setting, not a universal MetaTrader value. Change it only after independently verifying the exact server's clock. Never compensate for an incorrectly configured Linux system clock with this setting.
 
@@ -176,3 +176,27 @@ Existing market endpoints:
 ## Current boundary
 
 The read-only analysis milestone now exercises broker candles, deterministic strategy signals and a second risk validation. MT5 server-clock timestamps are normalized using the MT5_SERVER_UTC_OFFSET_HOURS setting. It still does not establish strategy profitability, realistic fills, slippage quality or safe live execution. Keep order execution disabled while evaluating reports. Any later execution tests must remain on a verified demo account with human approval, hard risk limits and the emergency shutdown available.
+
+
+## Autonomous MT5 demo mode
+
+BULLIONYX can run its scalp/setup runner unattended on a verified MT5 demo
+account. This is a separate opt-in from enabling demo order writes:
+
+```env
+BROKER_TYPE=mt5_demo
+MT5_SERVER=<exact server displayed by the selected MT5 demo account>
+ALLOW_LIVE_TRADING=false
+REQUIRE_HUMAN_APPROVAL=true
+BULLIONYX_ENABLE_DEMO_TRADING=true
+BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true
+```
+
+Restart the MCP service after changing the environment. Verify
+`connector_status` reports `account_server_verified=true`,
+`market_data_verified=true`, `execution_safety_verified=true` and
+`autonomous_trading_ready=true`. Start the runner through the authenticated
+MCP tool only after that preflight succeeds. The runner scans only the
+`MT5_SYMBOLS` allowlist and manages positions recorded by its own journal;
+it does not close unrelated/manual positions. It retains all deterministic
+risk limits and the emergency kill switch. Live trading remains unsupported.
