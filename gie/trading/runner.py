@@ -325,7 +325,7 @@ class AutonomousTrader:
                     # validated and sent through the guarded close adapter.
                     tracked_ids = set(self.journal.get_state("ai_session_trade_ids", []) or [])
                     for position in open_positions:
-                        if str(position.symbol).upper() != "XAUUSD":
+                        if not str(position.symbol).upper().replace("/", "").startswith("XAUUSD"):
                             continue
                         if not tracked_ids:
                             continue
@@ -674,7 +674,7 @@ class AutonomousTrader:
                     for trade_id in tracked_ids if isinstance(tracked_ids, list) else []:
                         try:
                             record = await self.journal.get_by_id(str(trade_id))
-                            if record and record.status == TradeStatus.OPEN and record.symbol == "XAUUSD":
+                            if record and record.status == TradeStatus.OPEN and str(record.symbol).upper().replace("/", "").startswith("XAUUSD"):
                                 closed_record = await self.execution.close_position(
                                     record.trade_id,
                                     reason="account_owner_stopped_session",
