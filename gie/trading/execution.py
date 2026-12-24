@@ -419,6 +419,8 @@ class ExecutionEngine:
             "setup_type": proposal.setup_type.value,
             "timeframe": proposal.timeframe,
             "invalidation": proposal.invalidation,
+            "reasoning": str(proposal.reasoning or "")[:2000],
+            "evidence": list(proposal.evidence or [])[:20],
             "confidence": proposal.confidence,
             "atr": proposal.technical_signal.atr if proposal.technical_signal else 0.0,
             "market_condition": proposal.market_conditions.condition.value if proposal.market_conditions else "unknown",
