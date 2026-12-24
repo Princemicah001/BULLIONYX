@@ -650,7 +650,7 @@ def _rsi(values: list[float], period: int = 14) -> float | None:
 def summarize_candles(rows: list[Any], timeframe: str, now: datetime | None = None) -> dict[str, Any]:
     """Summarise closed broker candles and measurable market-structure features."""
     now = now or utc_now()
-    mins = {"M1":1, "M5":5, "M15":15, "H1":60, "H4":240, "D1":1440:10080}.get(timeframe.upper(), 5)
+    mins = {"M1":1, "M5":5, "M15":15, "H1":60, "H4":240, "D1":1440}.get(timeframe.upper(), 5)
     closed = []
     for row in rows or []:
         stamp = _as_utc(_value(row, "timestamp", "time"))
