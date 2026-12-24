@@ -76,8 +76,9 @@ PY
 START_POSTGRES="$(cfg BULLIONYX_START_POSTGRES)"; START_POSTGRES="${START_POSTGRES:-true}"
 WINEPREFIX_CFG="$(cfg WINEPREFIX)"
 MT5_TERMINAL_PATH="$(cfg MT5_TERMINAL_PATH)"
+MT5_TERMINAL_EXE="$(cfg MT5_TERMINAL_EXE)"
 MT5_SERVER_EXE="$(cfg MT5_SERVER_EXE)"
-MT5_LINUX_LAUNCHER_PATH="$(cfg MT5_LINUX_LAUNCHER_PATH)"
+WINE_BIN_CFG="$(cfg WINE_BIN)"
 DASHBOARD_HOST="$(cfg BULLIONYX_DASHBOARD_HOST)"; DASHBOARD_HOST="${DASHBOARD_HOST:-127.0.0.1}"
 DASHBOARD_PORT="$(cfg BULLIONYX_DASHBOARD_PORT)"; DASHBOARD_PORT="${DASHBOARD_PORT:-8001}"
 RAG_HOST="$(cfg BULLIONYX_RAG_HOST)"; RAG_HOST="${RAG_HOST:-127.0.0.1}"
@@ -91,7 +92,7 @@ MCP_PASSWORD="$(cfg BULLIONYX_OAUTH_PASSWORD)"
 if [[ -z "$START_MCP" ]]; then
   if [[ -n "$MCP_USER" && -n "$MCP_PASSWORD" ]]; then START_MCP=true; else START_MCP=false; fi
 fi
-WINEPREFIX_VALUE="${WINEPREFIX:-$WINEPREFIX_CFG}"
+WINEPREFIX_VALUE="${WINEPREFIX:-${WINEPREFIX_CFG:-$HOME/.mt5}}"
 
 usage() {
   cat <<'EOF'
@@ -111,11 +112,14 @@ Options for start:
   --with-mcp            Start the OAuth-protected MCP connector
   --no-mcp              Do not start the MCP connector
 
-MT5 path settings (recommended in .env):
-  MT5_TERMINAL_PATH=/path/to/terminal64.exe
+MT5 path settings (optional in .env):
+  MT5_TERMINAL_EXE=/path/to/terminal64.exe
   MT5_SERVER_EXE=/path/to/mt5server.exe
-  MT5_LINUX_LAUNCHER_PATH=/path/to/project/mt5-launcher.sh  (optional override)
-  WINEPREFIX=/path/to/wine/prefix
+  WINEPREFIX=/path/to/wine/prefix  (default: ~/.mt5)
+  WINE_BIN=/path/to/wine          (default: wine)
+
+The project MT5 manager is scripts/mt5_bridge.py. It starts the terminal,
+installs the pinned bridge server if missing, then starts the local RPyC bridge.
 EOF
 }
 
@@ -238,264 +242,105 @@ start_service() {
   echo "  $name: running (PID $pid)"
 }
 
-find_mt5_terminal() {
-  if [[ -n "$MT5_TERMINAL_PATH" && -f "$MT5_TERMINAL_PATH" ]]; then
-    printf '%s' "$MT5_TERMINAL_PATH"; return 0
-  fi
-  local prefix="${WINEPREFIX_VALUE:-$HOME/.wine}"
-  local candidates=(
-    "$prefix/drive_c/Program Files/MetaTrader 5/terminal64.exe"
-    "$prefix/drive_c/Program Files/MetaTrader 5/terminal.exe"
-    "$prefix/drive_c/Program Files (x86)/MetaTrader 5/terminal.exe"
-    "$HOME/MetaTrader 5/terminal64.exe"
-    "$HOME/mt5/terminal64.exe"
-    "$ROOT/MetaTrader 5/terminal64.exe"
-    "$ROOT/mt5/terminal64.exe"
-    "$ROOT/mt5_terminal/terminal64.exe"
-    "$ROOT/mt5_agent/terminal64.exe"
-  )
-  local candidate
-  for candidate in "${candidates[@]}"; do
-    if [[ -f "$candidate" ]]; then printf '%s' "$candidate"; return 0; fi
-  done
-
-  # Project-local installs are common with portable Wine/MT5 bundles.
-  # Avoid crawling virtual environments, Git metadata and runtime data.
-  if [[ -d "$ROOT" ]]; then
-    candidate="$(find -L "$ROOT" -type d \( -name .git -o -name .venv -o -name __pycache__ -o -name node_modules -o -name data \) -prune -o -type f \( -iname 'terminal64.exe' -o -iname 'terminal.exe' \) -print -quit 2>/dev/null || true)"
-    if [[ -n "$candidate" ]]; then printf '%s' "$candidate"; return 0; fi
-  fi
-  return 1
-}
-
 find_mt5_server() {
   if [[ -n "$MT5_SERVER_EXE" && -f "$MT5_SERVER_EXE" ]]; then
-    printf '%s' "$MT5_SERVER_EXE"; return 0
-  fi
-  local dir candidate
-  for dir in "$ROOT" "$HOME/mt5linux" "$HOME/Downloads" "$HOME/.local/share/mt5linux" "$HOME/.wine"; do
-    [[ -d "$dir" ]] || continue
-    candidate="$(find -L "$dir" \
-      \( -type d \( -name .git -o -name node_modules -o -name data \) -prune \) -o \
-      \( -type f -iname 'mt5server.exe' -print -quit \) 2>/dev/null || true)"
-    if [[ -n "$candidate" ]]; then printf '%s' "$candidate"; return 0; fi
-  done
-  return 1
-}
-
-# Find a project-owned MT5 bridge launcher. Local launcher files may be
-# untracked, so discovery happens on the user's machine at runtime rather than
-# relying on a hard-coded repository manifest.
-find_mt5_project_launcher() {
-  if [[ -n "$MT5_LINUX_LAUNCHER_PATH" && -f "$MT5_LINUX_LAUNCHER_PATH" ]]; then
-    printf '%s' "$MT5_LINUX_LAUNCHER_PATH"
+    printf '%s' "$MT5_SERVER_EXE"
     return 0
   fi
 
-  # Use Python's os.walk instead of a deeply nested find expression. This
-  # searches project-local, possibly untracked files and safely prunes runtime
-  # folders. Only files that look like executable MT5 bridge launchers qualify.
-  "$PYTHON" - "$ROOT" <<'PY'
-import os
-import re
-import shutil
-import sys
-from pathlib import Path
-
-root = Path(sys.argv[1]).resolve()
-search_roots = [
-    root / "mt5_agent",
-    root / "mt5",
-    root / "mt5linux",
-    root / "scripts",
-    root,
-]
-skip_dirs = {".git", ".venv", "venv", "data", "node_modules", "__pycache__", ".pytest_cache"}
-bridge_code = re.compile(
-    r"(mt5server(?:\.exe)?|rpyc(?:\.utils\.server)?|"
-    r"ThreadedServer|OneShotServer|MT5_LINUX_PORT|"
-    r"MT5_PORT|18812|wine[^\n]{0,120}(?:terminal|meta.?trader))",
-    re.IGNORECASE,
-)
-mt5_name = re.compile(r"(?:mt5|metatrader)", re.IGNORECASE)
-generic_agent_names = {
-    "launch.py", "launcher.py", "__main__.py", "start.py", "start_agent.py",
-    "run.py", "run_agent.py", "server.py", "main.py", "agent.py",
-}
-
-seen = set()
-for scan_root in search_roots:
-    if not scan_root.is_dir():
-        continue
-    for current, dirnames, filenames in os.walk(scan_root):
-        dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
-        current_path = Path(current)
-        try:
-            depth = len(current_path.relative_to(scan_root).parts)
-        except ValueError:
-            dirnames[:] = []
-            continue
-        if depth >= 5:
-            dirnames[:] = []
-
-        for filename in sorted(filenames):
-            path = (current_path / filename).resolve()
-            if path in seen or path == (root / "launch.sh").resolve():
-                continue
-            seen.add(path)
-
-            suffix = path.suffix.lower()
-            if suffix not in {".sh", ".py", ".ps1"}:
-                continue
-            if suffix == ".ps1" and shutil.which("pwsh") is None:
-                continue
-
-            lower_name = filename.lower()
-            in_mt5_agent = (root / "mt5_agent") in path.parents
-            if suffix == ".py":
-                if not (mt5_name.search(filename) or (in_mt5_agent and lower_name in generic_agent_names)):
-                    continue
-            elif suffix == ".sh":
-                if not (mt5_name.search(filename) or (in_mt5_agent and lower_name in {"launch.sh", "start.sh", "run.sh"})):
-                    continue
-            elif suffix == ".ps1":
-                if not mt5_name.search(filename):
-                    continue
-
-            try:
-                if path.stat().st_size > 512_000:
-                    continue
-                source = path.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-            if bridge_code.search(source):
-                print(path)
-                raise SystemExit(0)
-
-raise SystemExit(1)
-PY
-}
-
-start_project_mt5_launcher() {
-  local launcher="$1"
-  local relative="${launcher#"$ROOT"/}"
-  echo "  MT5 bridge: using project launcher ($relative)"
-
-  local -a env_args=(
-    "MT5_LINUX_HOST=$MT5_HOST"
-    "MT5_LINUX_PORT=$MT5_PORT"
-    "MT5_HOST=$MT5_HOST"
-    "MT5_PORT=$MT5_PORT"
-    "MT5_TERMINAL_PATH=$MT5_TERMINAL_PATH"
-    "MT5_SERVER_EXE=$MT5_SERVER_EXE"
-    "WINEPREFIX=$WINEPREFIX_VALUE"
-  )
-
-  case "$launcher" in
-    *.sh)
-      start_service mt5-bridge 0 0 env "${env_args[@]}" bash "$launcher" || return 1
-      ;;
-    *.py)
-      # Run package entry points as modules so relative imports keep working.
-      case "$launcher" in
-        "$ROOT"/mt5_agent/__main__.py)
-          start_service mt5-bridge 0 0 env "${env_args[@]}" "$PYTHON" -m mt5_agent || return 1
-          ;;
-        "$ROOT"/mt5_agent/*.py)
-          local module_path="${launcher#"$ROOT"/}"
-          module_path="${module_path%.py}"
-          module_path="${module_path//\//.}"
-          start_service mt5-bridge 0 0 env "${env_args[@]}" "$PYTHON" -m "$module_path" || return 1
-          ;;
-        *)
-          start_service mt5-bridge 0 0 env "${env_args[@]}" "$PYTHON" "$launcher" || return 1
-          ;;
-      esac
-      ;;
-    *.ps1)
-      if ! command -v pwsh >/dev/null 2>&1; then
-        echo "Detected project PowerShell launcher but pwsh is not installed: $launcher" >&2
-        return 1
-      fi
-      start_service mt5-bridge 0 0 env "${env_args[@]}" pwsh -NoLogo -NoProfile -File "$launcher" || return 1
-      ;;
-    *)
-      echo "Unsupported MT5 launcher format: $launcher" >&2
-      return 1
-      ;;
-  esac
-
-  if ! wait_for_port "$MT5_HOST" "$MT5_PORT" 35; then
-    echo "Project MT5 launcher did not open $MT5_HOST:$MT5_PORT." >&2
-    tail -n 55 "$LOG_DIR/mt5-bridge.log" 2>/dev/null || true
-    stop_service mt5-bridge
-    return 1
-  fi
-  echo "  MT5 bridge: listening at $MT5_HOST:$MT5_PORT"
+  local dir candidate
+  for dir in "${WINEPREFIX_VALUE}/drive_c" "$ROOT" "$HOME/.mt5" "$HOME/mt5linux" "$HOME/Downloads" "$HOME/.local/share/mt5linux"; do
+    [[ -d "$dir" ]] || continue
+    candidate="$(find -L "$dir" \
+      \( -type d \( -name .git -o -name .venv -o -name node_modules -o -name data \) -prune \) -o \
+      \( -type f -iname 'mt5server.exe' -print -quit \) 2>/dev/null || true)"
+    if [[ -n "$candidate" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
 }
 
 start_mt5_stack() {
-  echo "BULLIONYX: preparing MetaTrader 5..."
-  local terminal server
-  terminal="$(find_mt5_terminal || true)"
-  if [[ -n "$terminal" ]]; then MT5_TERMINAL_PATH="$terminal"; fi
-  if pgrep -fi 'terminal64\.exe|terminal\.exe' >/dev/null 2>&1; then
-    echo "  MT5 terminal: an instance is already running"
-  else
-    if [[ -n "$terminal" ]]; then
-      if ! command -v wine >/dev/null 2>&1; then
-        echo "Wine is required to launch $terminal; install Wine or start MT5 manually." >&2
-        return 1
-      fi
-      if [[ -n "$WINEPREFIX_VALUE" ]]; then
-        start_service mt5-terminal 0 0 env WINEPREFIX="$WINEPREFIX_VALUE" wine "$terminal" || return 1
-      else
-        start_service mt5-terminal 0 0 wine "$terminal" || return 1
-      fi
-      echo "  MT5 terminal: started; allow it to finish logging in to the configured demo account"
-    elif port_open "$MT5_HOST" "$MT5_PORT"; then
-      echo "  MT5 terminal: path not configured; an existing bridge is available, assuming MT5 is already open"
-    else
-      echo "MT5_TERMINAL_PATH is not set and MetaTrader 5 could not be found." >&2
-      echo "Add MT5_TERMINAL_PATH=/absolute/path/to/terminal64.exe to .env." >&2
-      return 1
-    fi
+  echo "BULLIONYX: preparing MetaTrader 5 with the project MT5 manager..."
+
+  local manager="$ROOT/scripts/mt5_bridge.py"
+  local logfile="$LOG_DIR/mt5-bridge.log"
+  local pidfile="$PID_DIR/mt5-bridge.pid"
+  local terminal_exe="$MT5_TERMINAL_EXE"
+  local server_exe="$MT5_SERVER_EXE"
+  local expected_server
+
+  if [[ ! -f "$manager" ]]; then
+    echo "Project MT5 manager is missing: $manager" >&2
+    return 1
   fi
 
+  # Reuse an already running bridge instead of creating a second RPyC server.
   if port_open "$MT5_HOST" "$MT5_PORT"; then
+    printf 'external\n' > "$pidfile"
     echo "  MT5 bridge: already listening at $MT5_HOST:$MT5_PORT"
     return 0
   fi
 
-  server="$(find_mt5_server || true)"
-  if [[ -z "$server" ]]; then
-    local project_launcher
-    project_launcher="$(find_mt5_project_launcher || true)"
-    if [[ -n "$project_launcher" ]]; then
-      start_project_mt5_launcher "$project_launcher"
-      return $?
+  # Backward compatibility with the old MT5_TERMINAL_PATH variable.
+  # Never treat the MetaTrader installer as the installed terminal executable.
+  if [[ -z "$terminal_exe" && -n "$MT5_TERMINAL_PATH" ]]; then
+    case "$(basename "$MT5_TERMINAL_PATH" | tr '[:upper:]' '[:lower:]')" in
+      mt5setup.exe|webview2.exe)
+        echo "  Ignoring MT5_TERMINAL_PATH=$MT5_TERMINAL_PATH (installer, not terminal)."
+        ;;
+      terminal64.exe|terminal.exe)
+        terminal_exe="$MT5_TERMINAL_PATH"
+        ;;
+      *)
+        echo "  Ignoring MT5_TERMINAL_PATH because it is not named terminal64.exe or terminal.exe."
+        ;;
+    esac
+  fi
+
+  # Prefer the configured/known local bridge server; install the pinned
+  # upstream server once when it is not present in the selected Wine prefix.
+  if [[ -z "$server_exe" ]]; then
+    server_exe="$(find_mt5_server || true)"
+  fi
+  expected_server="${server_exe:-$WINEPREFIX_VALUE/drive_c/mt5server.exe}"
+
+  local -a bridge_env=(
+    "WINEPREFIX=$WINEPREFIX_VALUE"
+    "MT5_LINUX_PORT=$MT5_PORT"
+  )
+  [[ -n "$terminal_exe" ]] && bridge_env+=("MT5_TERMINAL_EXE=$terminal_exe")
+  [[ -n "$server_exe" ]] && bridge_env+=("MT5_SERVER_EXE=$server_exe")
+  [[ -n "$WINE_BIN_CFG" ]] && bridge_env+=("WINE_BIN=$WINE_BIN_CFG")
+
+  if [[ ! -f "$expected_server" ]]; then
+    echo "  MT5 bridge server not installed; installing the pinned project dependency..."
+    if ! env "${bridge_env[@]}" "$PYTHON" "$manager" install >>"$logfile" 2>&1; then
+      echo "MT5 bridge installation failed. Recent log:" >&2
+      tail -n 60 "$logfile" >&2 || true
+      return 1
     fi
-    echo "No MT5 bridge executable or project launcher was detected." >&2
-    echo "Searched the project MT5 directories (mt5_agent/, mt5/, mt5linux/, scripts/)." >&2
-    echo "You can set MT5_LINUX_LAUNCHER_PATH in .env to the existing project launcher." >&2
-    echo "The launcher must start the RPyC bridge and listen on $MT5_HOST:$MT5_PORT." >&2
+  fi
+
+  echo "  MT5 terminal + RPyC bridge: starting via scripts/mt5_bridge.py..."
+  if ! env "${bridge_env[@]}" "$PYTHON" "$manager" start >>"$logfile" 2>&1; then
+    echo "MT5 terminal/bridge startup failed. Recent log:" >&2
+    tail -n 60 "$logfile" >&2 || true
     return 1
   fi
-  if ! command -v wine >/dev/null 2>&1; then
-    echo "Wine is required to launch mt5server.exe." >&2
-    return 1
-  fi
-  if [[ -n "$WINEPREFIX_VALUE" ]]; then
-    start_service mt5-bridge 0 0 env WINEPREFIX="$WINEPREFIX_VALUE" wine "$server" --port "$MT5_PORT" || return 1
-  else
-    start_service mt5-bridge 0 0 wine "$server" --port "$MT5_PORT" || return 1
-  fi
+
   if ! wait_for_port "$MT5_HOST" "$MT5_PORT" 35; then
-    echo "MT5 RPyC bridge did not open $MT5_HOST:$MT5_PORT." >&2
-    tail -n 45 "$LOG_DIR/mt5-bridge.log" 2>/dev/null || true
-    stop_service mt5-bridge
+    echo "MT5 bridge did not open $MT5_HOST:$MT5_PORT." >&2
+    tail -n 60 "$logfile" >&2 || true
     return 1
   fi
+
+  # The Python manager owns the detached Wine bridge process and its PID file.
+  # Mark it so launch.sh stop can call the manager's orderly stop command.
+  printf 'managed\n' > "$pidfile"
+  echo "  MT5 terminal: started/reused in $WINEPREFIX_VALUE"
   echo "  MT5 bridge: listening at $MT5_HOST:$MT5_PORT"
 }
 
@@ -610,6 +455,13 @@ stop_service() {
     echo "  $name: externally managed; left running"
     return 0
   fi
+  if [[ "$name" == "mt5-bridge" && "$pid" == "managed" ]]; then
+    echo "  mt5-bridge: stopping through project MT5 manager..."
+    env WINEPREFIX="$WINEPREFIX_VALUE" MT5_LINUX_PORT="$MT5_PORT" \
+      "$PYTHON" "$ROOT/scripts/mt5_bridge.py" stop || true
+    rm -f "$pidfile"
+    return 0
+  fi
   if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
     echo "  $name: stopping (PID $pid)"
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
@@ -665,6 +517,12 @@ show_status() {
       echo "  $name: running (PID $(cat "$PID_DIR/$name.pid"))"
     elif [[ -f "$PID_DIR/$name.pid" && "$(cat "$PID_DIR/$name.pid")" == "external" ]]; then
       echo "  $name: external service"
+    elif [[ "$name" == "mt5-bridge" && -f "$PID_DIR/$name.pid" && "$(cat "$PID_DIR/$name.pid")" == "managed" ]]; then
+      if port_open "$MT5_HOST" "$MT5_PORT"; then
+        echo "  $name: running via project MT5 manager"
+      else
+        echo "  $name: managed but bridge port is closed"
+      fi
     else
       echo "  $name: stopped"
     fi
