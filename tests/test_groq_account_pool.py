@@ -135,3 +135,57 @@ def test_browser_search_keeps_conservative_reservation_floor(tmp_path):
     budget.settle(reservation, max(900, 4200))
 
     assert budget.status()["estimated_tokens_last_24h"] == 4200
+
+
+
+def test_pool_settles_measured_usage_after_successful_trade_request(tmp_path):
+    settings = _settings(tmp_path)
+    budget = GroqOrgBudget(tmp_path / "pool-settlement.sqlite3", settings)
+    pool = GroqKeyPool(
+        keys=["one-selected-account-key"],
+        base_url=settings.llm_base_url,
+        timeout=3,
+        max_concurrent=1,
+        budgets=[budget],
+    )
+    response = SimpleNamespace(
+        usage=SimpleNamespace(
+            total_tokens=900,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=600),
+        )
+    )
+
+    result = pool.call(
+        operation=lambda _client: response,
+        estimated_tokens=800,
+        task="trade_analysis",
+    )
+
+    assert result is response
+    assert budget.status()["estimated_tokens_last_24h"] == 300
+
+
+def test_pool_retains_browser_search_reservation_floor(tmp_path):
+    settings = _settings(tmp_path)
+    budget = GroqOrgBudget(tmp_path / "pool-browser-settlement.sqlite3", settings)
+    pool = GroqKeyPool(
+        keys=["one-selected-account-key"],
+        base_url=settings.llm_base_url,
+        timeout=3,
+        max_concurrent=1,
+        budgets=[budget],
+    )
+    response = SimpleNamespace(
+        usage=SimpleNamespace(
+            total_tokens=900,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=600),
+        )
+    )
+
+    pool.call(
+        operation=lambda _client: response,
+        estimated_tokens=4200,
+        task="news_research",
+    )
+
+    assert budget.status()["estimated_tokens_last_24h"] == 4200
