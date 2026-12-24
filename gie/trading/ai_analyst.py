@@ -1538,7 +1538,7 @@ Return only the strict JSON schema."""
             "live_account_and_positions": context.get("live", {}),
             "session": context.get("session", {}),
             "statistics": context.get("statistics", {}),
-            "recent_trades": (context.get("recent_trades", []) or [])[:12],
+            "recent_trades": (context.get("recent_trades", []) or [])[:10],
             "latest_analysis": context.get("latest_analysis", {}),
             "latest_position_review": context.get("latest_position_review", {}),
             "latest_activity": context.get("latest_activity", {}),
@@ -1547,7 +1547,7 @@ Return only the strict JSON schema."""
                 "status": raw_news.get("status"),
                 "provider": raw_news.get("provider"),
                 "retrieved_at": raw_news.get("retrieved_at"),
-                "briefing": str(raw_news.get("briefing") or "")[:2800],
+                "briefing": str(raw_news.get("briefing") or "")[:2200],
                 "headlines": (raw_news.get("headlines", []) or [])[:5],
             },
             "activity_log": [
@@ -1558,7 +1558,7 @@ Return only the strict JSON schema."""
                     "message": str(row.get("message") or "")[:280],
                     "status": row.get("status"),
                 }
-                for row in (context.get("activity_log", []) or [])[-20:]
+                for row in (context.get("activity_log", []) or [])[-16:]
                 if isinstance(row, dict)
             ],
             "preflight": context.get("preflight", {}),
@@ -1566,23 +1566,23 @@ Return only the strict JSON schema."""
             "emergency_shutdown": context.get("emergency_shutdown"),
         }
         system=(CHAT_SYSTEM+"\n\nVERIFIED OPERATIONS SNAPSHOT:\n"+
-                json.dumps(compact_context,ensure_ascii=False,default=str)[:13500]+
+                json.dumps(compact_context,ensure_ascii=False,default=str)[:10000]+
                 "\n\nACCOUNT-OWNER GUIDANCE:\n"+
-                json.dumps(guidance[-8:],ensure_ascii=False,default=str)[:2500])
+                json.dumps(guidance[-6:],ensure_ascii=False,default=str)[:1500])
         messages=[{"role":"system","content":system}]
-        for item in history[-8:]:
+        for item in history[-6:]:
             if item.get("role") in {"user","assistant"} and isinstance(item.get("content"),str):
-                messages.append({"role":item["role"],"content":item["content"][:1800]})
-        messages.append({"role":"user","content":message[:4000]})
+                messages.append({"role":item["role"],"content":item["content"][:1000]})
+        messages.append({"role":"user","content":message[:2500]})
         prompt_characters = sum(
             len(str(item.get("content") or "")) for item in messages
         )
         def call():
             return self._call_groq(
                 lambda client: client.chat.completions.create(
-                    model=self.model,messages=messages,max_completion_tokens=900,
+                    model=self.model,messages=messages,max_completion_tokens=700,
                     extra_body={"reasoning_effort":"low","include_reasoning":False}),
-                estimated_tokens=max(1000, (prompt_characters + 900 * 4) // 4),
+                estimated_tokens=max(900, (prompt_characters + 700 * 4) // 4),
                 task="owner_chat",
             )
         response=await asyncio.to_thread(call)
