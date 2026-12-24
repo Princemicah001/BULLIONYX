@@ -358,6 +358,18 @@ async def connector_status() -> dict[str, Any]:
             "failed_stage": "broker_configuration",
         })
         return result
+    if not settings.mt5_server or not str(settings.mt5_server).strip():
+        result.update({
+            "status": "blocked",
+            "connected": False,
+            "reason": (
+                "MT5_SERVER is empty. Configure the exact Exness demo server from "
+                "the trading account details; the terminal's previous MetaQuotes-Demo "
+                "login is not accepted as the target account."
+            ),
+            "failed_stage": "demo_server_configuration",
+        })
+        return result
 
     try:
         # Do not use _demo_broker() here: status needs to distinguish a healthy
@@ -439,17 +451,25 @@ async def connector_status() -> dict[str, Any]:
             },
         })
     except Exception as exc:
-        result.update({
-            "status": "disconnected",
-            "connected": False,
-            "error": f"{type(exc).__name__}: {exc}",
-            "failed_stage": (
+        error_text = f"{type(exc).__name__}: {exc}"
+        lower_error = error_text.lower()
+        if "server mismatch" in lower_error:
+            failed_stage = "demo_server_identity"
+        elif "mt5_server" in lower_error:
+            failed_stage = "demo_server_configuration"
+        else:
+            failed_stage = (
                 "broker_heartbeat" if not result["broker_heartbeat_verified"] else
                 "account" if not result["account_verified"] else
                 "quote" if not result["quote_verified"] else
                 "candles" if not result["candles_verified"] else
                 "market_data"
-            ),
+            )
+        result.update({
+            "status": "disconnected",
+            "connected": False,
+            "error": error_text,
+            "failed_stage": failed_stage,
         })
 
     result["trading_ready"] = bool(
