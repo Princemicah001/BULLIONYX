@@ -596,3 +596,37 @@ async def test_execution_respects_persisted_kill_switch_and_runner_prevents_dupl
     rec = await exec_engine.execute_proposal(approved_prop)
     assert rec.status == TradeStatus.REJECTED_RISK
     assert "emergency shutdown" in (rec.rejection_reason or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_mt5_demo_execution_rejects_unsafe_settings_even_when_called_directly(tmp_path):
+    settings=_make_settings(
+        broker_type="mt5_demo",
+        allow_live_trading=True,
+        require_human_approval=False,
+        mt5_server="Exness-MT5DemoX",
+    )
+    journal=TradeJournal(backend="sqlite",sqlite_path=tmp_path/"unsafe_execution.db")
+    broker=MockBroker()
+    proposal=_make_proposal()
+    proposal.status=TradeStatus.APPROVED
+    proposal.approved_by="human"
+    engine=ExecutionEngine(broker=broker,journal=journal,settings=settings)
+
+    record=await engine.execute_proposal(proposal)
+
+    assert record.status == TradeStatus.REJECTED_RISK
+    assert "ALLOW_LIVE_TRADING" in (record.rejection_reason or "")
+    assert await broker.get_positions() == [] if await broker.is_connected() else True
+
+
+def test_mt5_demo_runner_cannot_enable_autonomous_execution():
+    settings=_make_settings(broker_type="mt5_demo",mt5_server="Exness-MT5DemoX")
+    with pytest.raises(BrokerError,match="Autonomous execution is disabled"):
+        AutonomousTrader(
+            broker=MockBroker(),
+            journal=TradeJournal(backend="sqlite"),
+            auto_execute=True,
+            settings=settings,
+        )
+
