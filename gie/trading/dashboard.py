@@ -680,10 +680,17 @@ async def runner_start(req: RunnerStartRequest):
                     detail=f"Groq AI trader preflight failed; autonomous session not started: {type(exc).__name__}: {exc}",
                 ) from exc
     if req.symbols:
-        runner.symbols = [s.strip() for s in req.symbols if s and s.strip()]
-        runner.symbol = runner.symbols[0]
-        runner.status.symbols = list(runner.symbols)
-        runner.status.symbol = runner.symbol
+        requested_symbols = [s.strip().upper() for s in req.symbols if s and s.strip()]
+        if any(symbol != "XAUUSD" for symbol in requested_symbols):
+            runner.auto_execute = False
+            raise HTTPException(
+                status_code=400,
+                detail="BULLIONYX is restricted to XAUUSD only; other instruments are blocked.",
+            )
+        runner.symbols = ["XAUUSD"]
+        runner.symbol = "XAUUSD"
+        runner.status.symbols = ["XAUUSD"]
+        runner.status.symbol = "XAUUSD"
     if req.poll_seconds is not None:
         runner.poll_seconds = max(1.0, float(req.poll_seconds))
     if not runner.acquire_session_lock():
