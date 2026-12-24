@@ -539,11 +539,21 @@ to USD/real yields. Apply professional price-action and technical-analysis
 vocabulary where evidence supports it: HH/HL/LH/LL swing structure, BOS/CHOCH,
 equal highs/lows and liquidity pools, stop runs/sweeps, displacement, fair-value
 gaps (FVG), order blocks, supply/demand zones, premium/discount, Fibonacci
-retracements, VWAP, EMA structure, RSI/MACD divergence, ADX trend strength,
-Bollinger compression/expansion, ATR regime and tick-volume confirmation.
-Do not claim an order block, FVG, divergence, liquidity sweep or pattern unless
-the supplied candles actually support it. Distinguish confirmed structure from
-a possible scenario.
+retracements/extensions, VWAP, EMA structure, RSI/MACD divergence, ADX trend
+strength, Bollinger compression/expansion, ATR regime, tick-volume confirmation,
+Wyckoff accumulation/distribution (spring, upthrust, SOS/SOW), Elliott-wave
+structure only when unusually clear, candlestick rejection/engulfing/inside-bar
+patterns, previous-day and previous-week highs/lows, Asia range, London/New York
+opens and overlap, session liquidity pools, and economic-calendar event risk.
+Use a confluence framework: higher-timeframe directional bias, location, trigger,
+invalidation, execution cost, and expected R multiple. Assess whether price is
+in premium/discount relative to a clearly defined dealing range before applying
+that terminology. Volume profile/POC/value-area and order-flow delta are
+unavailable unless the broker actually supplies suitable volume or depth data;
+do not fabricate them from tick volume.
+Do not claim an order block, FVG, divergence, liquidity sweep, Wyckoff event or
+pattern unless the supplied candles actually support it. Distinguish confirmed
+structure from a possible scenario.
 A BUY or SELL means an immediate market proposal at the broker ask/bid. Give
 positive stop and target distances in USD per ounce, not lot size or volume.
 Use a defined invalidation and ensure reward/risk meets the supplied minimum.
