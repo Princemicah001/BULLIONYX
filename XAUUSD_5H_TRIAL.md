@@ -33,6 +33,8 @@ BULLIONYX_ENABLE_DEMO_TRADING=true
 BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true
 ```
 
+**Keep `REQUIRE_HUMAN_APPROVAL=true`. Do not change it to `false` to enable unattended mode.** The isolated MT5 demo runner has a separate explicit opt-in (`BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true`) and records its own session authorization. The global human-approval safeguard remains enabled for all other execution paths.
+
 Do not configure `GROQ_API_KEY_1..4`, `GROQ_API_KEYS`, or several different `LLM_API_KEY_n` values in this deployment. The application rejects multiple-account pooling. Groq's published acceptable-use policy prohibits orchestrating multiple accounts or organisations to exceed published limits. Use one account's permitted quota, keep requests inside the shared local budget, and upgrade/request higher limits through the provider if the workload needs more capacity.
 
 The local SQLite quota ledger is shared by the trader and dashboard processes. It conservatively tracks requests/tokens, applies provider cooldowns after HTTP 429, respects retry-after headers and avoids automatic retries that could multiply load. Two bounded in-flight request slots allow the trader and owner chat to remain responsive while sharing the same account budget.
