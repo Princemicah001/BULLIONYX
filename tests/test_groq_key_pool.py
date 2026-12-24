@@ -1,5 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -43,7 +46,7 @@ class FakeClient:
         )
 
 
-def _pool(tmp_path: Path, keys=None):
+def _pool(tmp_path: Path, keys=None, max_concurrent=2):
     settings = SimpleNamespace(
         ai_org_max_rpm=6,
         ai_org_max_rpd=80,
@@ -59,7 +62,7 @@ def _pool(tmp_path: Path, keys=None):
         keys=active_keys,
         base_url="https://api.groq.com/openai/v1",
         timeout=2,
-        max_concurrent=4,
+        max_concurrent=max_concurrent,
         budgets=budgets,
     )
 
@@ -142,3 +145,31 @@ def test_legacy_single_key_remains_a_fallback():
     )
 
     assert collect_groq_api_keys(settings) == ["legacy-account-key"]
+
+
+
+def test_two_trader_tasks_can_run_concurrently_under_one_shared_budget(tmp_path):
+    pool = _pool(tmp_path, max_concurrent=2)
+    lock = threading.Lock()
+    active = 0
+    peak_active = 0
+
+    def operation(_client):
+        nonlocal active, peak_active
+        with lock:
+            active += 1
+            peak_active = max(peak_active, active)
+        time.sleep(0.08)
+        with lock:
+            active -= 1
+        return "done"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(pool.call, operation, 200, "concurrency_test")
+            for _ in range(2)
+        ]
+        assert [future.result(timeout=3) for future in futures] == ["done", "done"]
+
+    assert peak_active == 2
+    assert pool.budgets[0].status()["requests_last_24h"] == 2
