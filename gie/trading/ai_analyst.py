@@ -1,5 +1,6 @@
 """Groq-backed XAUUSD analyst. The model proposes only; deterministic code controls execution."""
 from __future__ import annotations
+import json
 import asyncio, hashlib, json, logging, sqlite3, threading, time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
