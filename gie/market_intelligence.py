@@ -387,9 +387,32 @@ async def sync_gdelt_news() -> dict[str, Any]:
             "sort": "DateDesc",
         })
         response.raise_for_status()
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError:
+            content_type = response.headers.get("content-type", "")
+            body_preview = " ".join((response.text or "")[:160].split())
+            log.warning(
+                "GDELT returned a non-JSON response (content-type=%s, body=%r)",
+                content_type,
+                body_preview,
+            )
+            return {
+                "status": "degraded",
+                "articles_received": 0,
+                "articles_stored": 0,
+                "window": "7d",
+                "source_note": "GDELT returned a non-JSON response; no articles were ingested.",
+            }
     if not isinstance(payload, dict):
-        raise ValueError("Unexpected GDELT response: expected a JSON object")
+        log.warning("GDELT returned an unexpected JSON type: %s", type(payload).__name__)
+        return {
+            "status": "degraded",
+            "articles_received": 0,
+            "articles_stored": 0,
+            "window": "7d",
+            "source_note": "GDELT returned an unexpected JSON type; no articles were ingested.",
+        }
     records = parse_gdelt_articles(payload)
     stored = _upsert_news(records)
     return {
