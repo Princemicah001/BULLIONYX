@@ -114,6 +114,7 @@ Options for start:
 MT5 path settings (recommended in .env):
   MT5_TERMINAL_PATH=/path/to/terminal64.exe
   MT5_SERVER_EXE=/path/to/mt5server.exe
+  MT5_LINUX_LAUNCHER_PATH=/path/to/project/mt5-launcher.sh  (optional override)
   WINEPREFIX=/path/to/wine/prefix
 EOF
 }
@@ -295,6 +296,7 @@ find_mt5_project_launcher() {
     "$ROOT/mt5"
     "$ROOT/mt5linux"
     "$ROOT/scripts"
+    "$ROOT"
   )
   for dir in "${search_dirs[@]}"; do
     [[ -d "$dir" ]] || continue
@@ -302,6 +304,14 @@ find_mt5_project_launcher() {
       [[ "$candidate" == "$ROOT/launch.sh" ]] && continue
       # Only consider scripts that look like launchers, not arbitrary agent
       # modules or Windows provisioning scripts.
+      case "$candidate" in
+        *.ps1)
+          # A Windows PowerShell launcher cannot run on Linux without pwsh.
+          command -v pwsh >/dev/null 2>&1 || continue
+          ;;
+        *.sh|*.py) ;;
+        *) continue ;;
+      esac
       if ! grep -Eiq '(mt5server|mt5linux|rpyc|MetaTrader5|MT5_LINUX_PORT|18812)' "$candidate" 2>/dev/null; then
         continue
       fi
@@ -316,6 +326,7 @@ find_mt5_project_launcher() {
         -iname '*mt5*start*.py' -o -iname '*start*mt5*.py' -o
         -iname '*mt5*agent*.py' -o -iname '*mt5*launch*.ps1' -o
         -iname '*launch*mt5*.ps1' -o -iname '*mt5*agent*.ps1' -o
+        -iname '*mt5*.sh' -o -iname '*mt5*.py' -o
         -iname 'launch.sh' -o -iname 'start.sh' -o -iname 'run.sh'
       \) -print0 2>/dev/null | sort -z
     )
