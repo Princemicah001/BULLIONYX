@@ -610,20 +610,27 @@ class AutonomousTrader:
 
     async def _refresh_gdelt_loop(self) -> None:
         """Refresh news and slow macro feeds independently of the MT5 polling loop."""
-        gdelt_interval = max(60, int(getattr(self.settings, "ai_news_poll_seconds", 300)))
+        # Official primary-source RSS is cheap and resilient; GDELT is only a
+        # low-frequency discovery fallback because its public endpoint rate-limits.
+        news_interval = max(900, int(getattr(self.settings, "ai_news_poll_seconds", 900)))
+        gdelt_interval = 21600.0
+        next_gdelt = asyncio.get_running_loop().time() + gdelt_interval
         next_fred = asyncio.get_running_loop().time() + 7200.0
         next_cftc = asyncio.get_running_loop().time() + 14400.0
         next_twelve = asyncio.get_running_loop().time() + 1800.0
 
         while not self._stop_event.is_set():
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=gdelt_interval)
+                await asyncio.wait_for(self._stop_event.wait(), timeout=news_interval)
                 return
             except asyncio.TimeoutError:
                 pass
 
             loop_time = asyncio.get_running_loop().time()
-            tasks = [("gdelt", None)]
+            tasks = [("official_rss", None)]
+            if loop_time >= next_gdelt:
+                tasks.append(("gdelt", None))
+                next_gdelt = loop_time + gdelt_interval
             if loop_time >= next_fred:
                 tasks.append(("fred", None))
                 next_fred = loop_time + 7200.0
@@ -636,7 +643,10 @@ class AutonomousTrader:
 
             for provider, _ in tasks:
                 try:
-                    if provider == "gdelt":
+                    if provider == "official_rss":
+                        from ..news_feeds import sync_official_news
+                        result = await sync_official_news()
+                    elif provider == "gdelt":
                         from ..market_intelligence import sync_gdelt_news
                         result = await sync_gdelt_news()
                     elif provider == "fred":
@@ -657,7 +667,8 @@ class AutonomousTrader:
                         "title": f"{provider.upper()} intelligence feed refreshed",
                         "message": (
                             f"Provider result: {result.get('status', 'completed')}; "
-                            f"records={result.get('records', result.get('count', 'unknown'))}."
+                            f"records={result.get('articles_stored', result.get('records', result.get('count', 'unknown')))}; "
+                            f"failed_sources={result.get('failed_sources', [])}."
                         ),
                         "provider": provider,
                         "status": result.get("status", "completed"),
