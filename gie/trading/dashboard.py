@@ -42,14 +42,25 @@ def _autonomous_demo_enabled() -> bool:
 @asynccontextmanager
 async def _dashboard_lifespan(_app: FastAPI):
     yield
+    # Stop the in-process autonomous loop before tearing down its MT5 broker.
     if _runner is not None:
         _runner.stop()
+        task = _runner._task
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=30.0)
+            except asyncio.TimeoutError:
+                log.warning("Autonomous runner did not stop within 30 seconds; cancelling during dashboard shutdown.")
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            except Exception:
+                log.exception("Autonomous runner shutdown raised an error")
     if _broker is not None:
         try:
             if await _broker.is_connected():
                 await _broker.disconnect()
         except Exception:
-            pass
+            log.exception("Dashboard broker disconnect failed during shutdown")
 
 
 dashboard_app = FastAPI(
@@ -612,100 +623,228 @@ async def close_position(req: CloseRequest):
 @dashboard_app.get("/api/v1/runner/status")
 async def runner_status():
     runner = await get_runner()
-    return runner.status.to_dict()
+    status = runner.status.to_dict()
+    task = runner._task
+    status["running"] = bool(task is not None and not task.done() and runner.status.running)
+    session = get_journal().get_state("ai_session_status", {})
+    status["session"] = session if isinstance(session, dict) else {}
+    status["entry_scanning_paused"] = bool(get_journal().get_state("ai_pause_entries", False))
+    status["emergency_shutdown"] = bool(
+        get_settings().emergency_shutdown or get_journal().get_state("emergency_shutdown", False)
+    )
+    return status
 
 
 @dashboard_app.post("/api/v1/runner/start")
 async def runner_start(req: RunnerStartRequest):
-    await _require_safe_demo_writes()
     settings = get_settings()
+    journal = get_journal()
+    runner = await get_runner()
+
+    # The API process owns exactly one continuous runner. Never start a
+    # duplicate task or a second process against the same XAUUSD account.
+    current_task = runner._task
+    if current_task is not None and not current_task.done():
+        raise HTTPException(status_code=409, detail="Autonomous XAUUSD trading is already running.")
+
+    await _require_safe_demo_writes()
+
     if req.auto_execute:
-        # Dashboard-started autonomous demo sessions use the same conservative
-        # caps as the standalone indefinite launcher.
+        if settings.broker_type != "mt5_demo" or not _autonomous_demo_enabled():
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Autonomous execution is available only on the verified MT5 demo account "
+                    "with BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true."
+                ),
+            )
+        if settings.allow_live_trading:
+            raise HTTPException(status_code=403, detail="ALLOW_LIVE_TRADING must remain false.")
+        if not settings.ai_trader_enabled:
+            raise HTTPException(status_code=403, detail="AI_TRADER_ENABLED must be true for autonomous AI trading.")
+
+        # Persistent autonomous operation keeps the conservative limits used
+        # in the successful five-hour demo validation, as hard upper bounds.
         settings.max_risk_per_trade_pct = min(float(settings.max_risk_per_trade_pct), 0.25)
         settings.max_daily_loss_pct = min(float(settings.max_daily_loss_pct), 1.0)
         settings.max_drawdown_pct = min(float(settings.max_drawdown_pct), 2.0)
         settings.max_simultaneous_positions = min(int(settings.max_simultaneous_positions), 1)
         settings.max_positions_per_symbol = min(int(settings.max_positions_per_symbol), 1)
         settings.max_total_exposure_pct = min(float(settings.max_total_exposure_pct), 10.0)
-        if settings.broker_type != "mt5_demo" or not _autonomous_demo_enabled():
-            raise HTTPException(
-                status_code=403,
-                detail=(
-                    "Autonomous execution is available only on MT5 demo after "
-                    "BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true is explicitly enabled."
-                ),
-            )
-    runner = await get_runner()
-    runner.mode = req.mode.lower()
-    runner.auto_execute = bool(req.auto_execute)
-    if req.auto_execute:
-        journal = get_journal()
-        active_session = journal.get_state("ai_session_status", {})
-        if isinstance(active_session, dict) and active_session.get("active"):
-            runner.auto_execute = False
-            raise HTTPException(
-                status_code=409,
-                detail="An autonomous XAUUSD session is already marked active. Stop/reconcile it before starting another runner.",
-            )
-        if journal.get_state("emergency_shutdown", False):
-            runner.auto_execute = False
-            raise HTTPException(status_code=409, detail="Emergency shutdown is active; clear the kill switch before starting.")
+
+        if journal.get_state("emergency_shutdown", False) or settings.emergency_shutdown:
+            raise HTTPException(status_code=409, detail="Emergency shutdown is active; clear it before starting automation.")
+
+        # Re-verify broker permissions, exact account identity, fresh quote and
+        # sufficient history before allowing the first autonomous cycle.
         preflight_reason = await runner.execution._demo_write_block_reason()
         if preflight_reason:
-            runner.auto_execute = False
             raise HTTPException(status_code=503, detail=f"Autonomous demo preflight failed: {preflight_reason}")
+
         try:
+            account = await runner.broker.get_account()
+            if not account.trade_allowed:
+                raise RuntimeError("MT5 account trading permission is disabled.")
+            terminal = await runner.broker.get_terminal_status()
+            if (
+                not terminal.get("connected")
+                or not terminal.get("trade_allowed")
+                or terminal.get("tradeapi_disabled")
+            ):
+                raise RuntimeError(f"MT5 Algo Trading/API permission is disabled: {terminal}")
+            quote = await runner.broker.get_price("XAUUSD")
+            if quote.is_stale(settings.max_tick_age_seconds):
+                raise RuntimeError("Current XAUUSD broker quote is stale.")
+            spec = await runner.broker.get_instrument_spec("XAUUSD")
+            if not spec.trade_allowed:
+                raise RuntimeError("Broker has disabled trading on XAUUSD.")
+            if quote.spread_points > settings.max_spread_points:
+                raise RuntimeError(
+                    f"Current XAUUSD spread {quote.spread_points:.1f} exceeds "
+                    f"the configured limit {settings.max_spread_points:.1f}."
+                )
+            candle_counts = {}
+            for timeframe in ("M5", "M15", "H1", "H4"):
+                bars = await runner.broker.get_candles("XAUUSD", timeframe=timeframe, count=120)
+                candle_counts[timeframe] = len(bars)
+                if len(bars) < 60:
+                    raise RuntimeError(f"Insufficient {timeframe} broker history: {len(bars)} candles.")
+
+            # Reconcile any BULLIONYX positions left open after a previous
+            # dashboard stop. Do not adopt unrelated/manual positions.
+            await runner.execution.monitor_positions()
             positions = await runner.broker.get_positions("XAUUSD")
             orders = await runner.broker.get_orders("XAUUSD")
-        except Exception as exc:
-            runner.auto_execute = False
-            raise HTTPException(status_code=503, detail=f"Could not verify existing XAUUSD exposure: {exc}") from exc
-        if positions or orders:
-            runner.auto_execute = False
-            raise HTTPException(
-                status_code=409,
-                detail="Existing XAUUSD positions or pending orders detected. Reconcile them before starting an isolated autonomous session.",
-            )
-        if settings.ai_trader_enabled:
-            try:
+            if orders:
+                raise RuntimeError(
+                    f"{len(orders)} existing XAUUSD pending order(s) detected. Reconcile them in MT5 first."
+                )
+            open_records = await journal.get_open_trades()
+            owned_by_ticket = {
+                str(record.broker_position_ticket): record
+                for record in open_records
+                if record.broker_position_ticket
+                and str(record.symbol).upper().replace("/", "").startswith("XAUUSD")
+                and record.status == TradeStatus.OPEN
+            }
+            unmanaged = [
+                position for position in positions
+                if str(position.ticket) not in owned_by_ticket
+            ]
+            if unmanaged:
+                tickets = ", ".join(str(position.ticket) for position in unmanaged)
+                raise RuntimeError(
+                    "Unmanaged/manual XAUUSD position(s) detected: "
+                    f"{tickets}. Close or reconcile them before enabling autonomous control."
+                )
+            unprotected = [str(position.ticket) for position in positions if position.sl is None]
+            if unprotected:
+                raise RuntimeError(
+                    "Existing BULLIONYX position(s) lack broker-side stop-loss protection: "
+                    + ", ".join(unprotected)
+                )
+
+            # Preserve ownership across stop/restart so the AI can continue
+            # reviewing its own live trades rather than losing session context.
+            tracked = journal.get_state("ai_session_trade_ids", [])
+            if not isinstance(tracked, list):
+                tracked = []
+            for position in positions:
+                record = owned_by_ticket.get(str(position.ticket))
+                if record and record.trade_id not in tracked:
+                    tracked.append(record.trade_id)
+            journal.set_state("ai_session_trade_ids", tracked[-200:])
+
+            if settings.ai_trader_enabled:
                 await runner.decision.ai_analyst.preflight()
-            except Exception as exc:
-                runner.auto_execute = False
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Groq AI trader preflight failed; autonomous session not started: {type(exc).__name__}: {exc}",
-                ) from exc
-    if req.symbols:
-        requested_symbols = [s.strip().upper() for s in req.symbols if s and s.strip()]
-        if any(symbol != "XAUUSD" for symbol in requested_symbols):
-            runner.auto_execute = False
+
+            journal.set_state("ai_pause_entries", False)
+            journal.set_state("ai_risk_pause_reason", None)
+            journal.set_state("ai_runner_error_pause", False)
+            record_activity(journal, {
+                "category": "AUTONOMOUS_PREFLIGHT",
+                "title": "Persistent autonomous XAUUSD preflight passed",
+                "message": (
+                    f"Verified demo account {account.server}; XAUUSD quote and instrument permissions; "
+                    f"broker history={candle_counts}; Groq analysis preflight passed. "
+                    "The dashboard-owned engine will continue until the account owner stops it."
+                ),
+                "status": "passed",
+                "symbol": "XAUUSD",
+                "server": account.server,
+                "candles": candle_counts,
+                "open_owned_positions": len(positions),
+            })
+        except HTTPException:
+            raise
+        except Exception as exc:
             raise HTTPException(
-                status_code=400,
-                detail="BULLIONYX is restricted to XAUUSD only; other instruments are blocked.",
-            )
-        runner.symbols = ["XAUUSD"]
-        runner.symbol = "XAUUSD"
-        runner.status.symbols = ["XAUUSD"]
-        runner.status.symbol = "XAUUSD"
-    if req.poll_seconds is not None:
-        runner.poll_seconds = max(1.0, float(req.poll_seconds))
+                status_code=503,
+                detail=f"Autonomous XAUUSD preflight failed; engine was not started: {type(exc).__name__}: {exc}",
+            ) from exc
+
+    if req.symbols:
+        requested_symbols = [symbol.strip().upper() for symbol in req.symbols if symbol and symbol.strip()]
+        if any(symbol != "XAUUSD" for symbol in requested_symbols):
+            raise HTTPException(status_code=400, detail="BULLIONYX is restricted to XAUUSD only.")
+    runner.symbols = ["XAUUSD"]
+    runner.symbol = "XAUUSD"
+    runner.status.symbols = ["XAUUSD"]
+    runner.status.symbol = "XAUUSD"
+    runner.mode = req.mode.lower()
+    runner.auto_execute = bool(req.auto_execute)
+    runner.poll_seconds = max(1.0, min(60.0, float(req.poll_seconds or 10.0)))
+
+    previous_session = journal.get_state("ai_session_status", {})
+    if isinstance(previous_session, dict) and previous_session.get("active"):
+        # A dashboard/API restart can leave the journal's last session marked
+        # active even though its in-process asyncio task no longer exists.
+        previous_session.update({
+            "active": False,
+            "recovered_at": datetime.now(timezone.utc).isoformat(),
+            "last_status": "Recovered stale session after dashboard restart",
+        })
+        journal.set_state("ai_session_status", previous_session)
+
+    journal.set_state("ai_stop_session", False)
     if not runner.acquire_session_lock():
         runner.auto_execute = False
         raise HTTPException(
             status_code=409,
-            detail="Another BULLIONYX runner already holds the shared XAUUSD session lock.",
+            detail="Another BULLIONYX process already holds the shared XAUUSD session lock.",
         )
+
     runner.start_background()
-    return runner.status.to_dict()
+    return {
+        **runner.status.to_dict(),
+        "running": True,
+        "symbol": "XAUUSD",
+        "autonomous": bool(req.auto_execute),
+        "duration": "until_stopped",
+    }
 
 
 @dashboard_app.post("/api/v1/runner/stop")
 async def runner_stop():
     runner = await get_runner()
-    get_journal().set_state("ai_stop_session", True)
+    journal = get_journal()
+    journal.set_state("ai_stop_session", True)
     runner.stop()
-    return runner.status.to_dict()
+    record_activity(journal, {
+        "category": "OWNER_CONTROL",
+        "title": "Autonomous XAUUSD trading stop requested",
+        "message": (
+            "The autonomous engine is stopping after its current cycle. It will not submit new entries. "
+            "Open trades are not force-closed; their existing broker-side SL/TP remain active. "
+            "AI review and trailing management pause until automation is started again."
+        ),
+        "status": "stopping",
+    })
+    return {
+        **runner.status.to_dict(),
+        "status": "stopping",
+        "positions": "left_open_with_existing_broker_sl_tp",
+    }
 
 
 @dashboard_app.post("/api/v1/runner/cycle")
@@ -1052,17 +1191,21 @@ async def ai_trader_control(req: AIControlRequest):
             "status": "resumed",
         })
         return {"status": "resumed"}
-    if action == "stop_session":
+    if action in {"stop_session", "stop_autotrading"}:
         journal.set_state("ai_stop_session", True)
         if _runner is not None:
             _runner.stop()
         record_activity(journal, {
             "category": "OWNER_CONTROL",
-            "title": "Orderly session stop requested",
-            "message": "New entries are stopping. Only positions opened by this BULLIONYX session will be closed during graceful shutdown; positions outside the session are untouched.",
+            "title": "Autonomous XAUUSD automation stop requested",
+            "message": (
+                "The engine is stopping after its current cycle. No new entries will be submitted. "
+                "Open positions are left at MT5 with their existing broker-side SL/TP; AI review and "
+                "trailing management pause until automation is started again."
+            ),
             "status": "stopping",
         })
-        return {"status": "stopping", "session_owned_positions": "will_be_closed_if_broker_checks_pass"}
+        return {"status": "stopping", "positions": "left_open_with_existing_broker_sl_tp"}
     if action == "emergency_stop":
         journal.set_state("emergency_shutdown", True)
         if _runner is not None:
@@ -1073,7 +1216,7 @@ async def ai_trader_control(req: AIControlRequest):
             "status": "halted",
         })
         return {"status": "emergency_shutdown"}
-    raise HTTPException(status_code=400, detail="Supported actions: pause_entries, resume_entries, emergency_stop.")
+    raise HTTPException(status_code=400, detail="Supported actions: pause_entries, resume_entries, stop_autotrading, emergency_stop.")
 
 
 @dashboard_app.websocket("/api/v1/ai/stream")
