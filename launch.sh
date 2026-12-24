@@ -219,7 +219,9 @@ start_service() {
   echo "  $name: starting..."
   (
     cd "$ROOT"
-    setsid "$@" </dev/null >>"$logfile" 2>&1 &
+    # Do not let detached services inherit FD 9: it carries the launcher flock,
+    # which must be released when this start/stop operation exits.
+    setsid "$@" 9>&- </dev/null >>"$logfile" 2>&1 &
     echo $! > "$pidfile"
   )
 
