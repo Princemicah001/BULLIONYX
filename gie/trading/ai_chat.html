@@ -92,6 +92,7 @@
   let feedInitialized=false;
   let lastAlertKey=null;
   let desktopAlerts=false;
+  const renderedEventMessages=new Set();
   function fmtMoney(v){return Number.isFinite(Number(v))?("$"+Number(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})):"—";}
   function fmtTime(v){if(!v)return "";const d=new Date(v);return isNaN(d.getTime())?String(v):d.toLocaleString();}
   function setText(id,value){$(id).textContent=(value===null||value===undefined||value==="")?"—":String(value);}
@@ -107,10 +108,17 @@
     const time=document.createElement("span");time.className="time";time.textContent=fmtTime(at||new Date().toISOString());
     node.appendChild(time);$("chatlog").appendChild(node);$("chatlog").scrollTop=$("chatlog").scrollHeight;
   }
+  function eventMessageKey(m){
+    return String(m.at||"")+"|"+String(m.category||"")+"|"+String(m.content||"");
+  }
   function renderChat(messages){
     if(!Array.isArray(messages)||!messages.length)return;
     $("chatlog").textContent="";
-    messages.forEach(function(m){bubble(m.role,m.content,m.at);});
+    renderedEventMessages.clear();
+    messages.forEach(function(m){
+      bubble(m.role,m.content,m.at);
+      if(m.event)renderedEventMessages.add(eventMessageKey(m));
+    });
   }
   function renderEvent(event){
     const article=document.createElement("article");article.className="event";
@@ -195,6 +203,19 @@
       if(result.messages&&result.messages.length)renderChat(result.messages);
     }catch(err){bubble("ai","Chat history is not available yet: "+err.message);}
   }
+  async function refreshChatEvents(){
+    if(!historyLoaded)return;
+    try{
+      const result=await api("/api/v1/ai/chat/history");
+      (result.messages||[]).forEach(function(m){
+        if(!m.event)return;
+        const key=eventMessageKey(m);
+        if(renderedEventMessages.has(key))return;
+        renderedEventMessages.add(key);
+        bubble("assistant",m.content,m.at);
+      });
+    }catch(err){}
+  }
   $("alertsBtn").addEventListener("click",async function(){
     if(!("Notification" in window)){bubble("assistant","This browser does not support desktop notifications.");return;}
     try{
@@ -226,7 +247,7 @@
   $("resumeBtn").addEventListener("click",function(){control("resume_entries");});
   $("stopBtn").addEventListener("click",function(){control("emergency_stop","Emergency stop will halt the autonomous runner. It does not guarantee that any open MT5 position is closed. Check MT5 positions directly. Continue?");});
   loadHistory();refreshStatus();refreshFeed();
-  setInterval(refreshStatus,5000);setInterval(refreshFeed,8000);
+  setInterval(refreshStatus,5000);setInterval(refreshFeed,8000);setInterval(refreshChatEvents,5000);
 })();
 </script>
 </body>
