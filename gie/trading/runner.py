@@ -93,10 +93,9 @@ class AutonomousTrader:
                     "Autonomous execution is disabled for MT5 demo until BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true "
                     "after verifying the configured demo account."
                 )
-            if self.settings.allow_live_trading or not self.settings.require_human_approval:
+            if self.settings.allow_live_trading:
                 raise BrokerError(
-                    "Unsafe autonomy configuration: keep ALLOW_LIVE_TRADING=false "
-                    "and REQUIRE_HUMAN_APPROVAL=true."
+                    "Unsafe autonomy configuration: ALLOW_LIVE_TRADING must remain false."
                 )
         requested_symbols = (
             [s.strip() for s in symbols if s and s.strip()]
