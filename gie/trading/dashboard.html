@@ -467,8 +467,8 @@ function updateLiveCandle(price){
 }
 async function loadCandles(){
  const tf=document.getElementById('tfSelect').value,status=document.getElementById('chartDataStatus');
- try{const changed=tf!==activeChartTimeframe,data=await api(\`/candles?timeframe=\${encodeURIComponent(tf)}&count=180\`);if(!Array.isArray(data.candles)||data.candles.length<2)throw new Error('Insufficient broker candle history');
- activeChartTimeframe=tf;if(changed)tvChartHasData=false;latestCandles=data.candles;document.getElementById('chartTitle').textContent=\`\${data.symbol} · \${data.timeframe}\`;status.textContent=\`\${data.candles.length} broker candles\`;status.classList.remove('waiting');drawChart(latestCandles);
+ try{const changed=tf!==activeChartTimeframe,data=await api(`/candles?timeframe=${encodeURIComponent(tf)}&count=180`);if(!Array.isArray(data.candles)||data.candles.length<2)throw new Error('Insufficient broker candle history');
+ activeChartTimeframe=tf;if(changed)tvChartHasData=false;latestCandles=data.candles;document.getElementById('chartTitle').textContent=`${data.symbol} · ${data.timeframe}`;status.textContent=`${data.candles.length} broker candles`;status.classList.remove('waiting');drawChart(latestCandles);
  }catch(e){status.textContent='Broker candles unavailable';status.classList.add('waiting');console.debug('Could not load broker candles:',e);}
 }
 
