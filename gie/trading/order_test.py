@@ -97,6 +97,15 @@ async def _build_preview(
     if not account.trade_allowed:
         raise RuntimeError("Blocked: MT5 account does not permit trading.")
 
+    terminal = await broker.get_terminal_status()
+    if not terminal.get("connected"):
+        raise RuntimeError("Blocked: MT5 terminal is disconnected.")
+    if not terminal.get("trade_allowed") or terminal.get("tradeapi_disabled", True):
+        raise RuntimeError(
+            "Blocked: MT5 terminal Algo Trading permission is disabled. "
+            "Enable Algo Trading and Allow algorithmic trading in MT5."
+        )
+
     if await broker.get_positions("XAUUSD"):
         raise RuntimeError("Blocked: an XAUUSD position is already open; reconcile it before this isolated test.")
     if await broker.get_orders("XAUUSD"):
