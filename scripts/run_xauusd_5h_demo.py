@@ -295,10 +295,16 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
             "Configure exactly one GROQ_API_KEY (or the legacy LLM_API_KEY). "
             "Multiple Groq account credentials are not pooled by BULLIONYX."
         )
-    if os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "").lower() not in {"1", "true", "yes", "on"}:
-        raise RuntimeError("BULLIONYX_ENABLE_DEMO_TRADING=true is required.")
-    if os.getenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "").lower() not in {"1", "true", "yes", "on"}:
-        raise RuntimeError("BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true is required.")
+    if os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise RuntimeError(
+            "Demo writes are disabled. Set BULLIONYX_ENABLE_DEMO_TRADING=true "
+            "in the project-root .env file or export it in this shell."
+        )
+    if os.getenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise RuntimeError(
+            "Autonomous demo mode is disabled. Set BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true "
+            "in the project-root .env file or export it in this shell."
+        )
 
     stamp = utc_now().strftime("%Y%m%dT%H%M%SZ")
     out_dir = settings.data_dir / "overnight"
