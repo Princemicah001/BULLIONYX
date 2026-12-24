@@ -67,12 +67,12 @@ Keep these settings:
     REQUIRE_HUMAN_APPROVAL=true
     EMERGENCY_SHUTDOWN=false
 
-The existing demo write gates also require these local environment flags:
+The existing demo write gates also require these explicit opt-in flags. Put them in the project-root `.env` file (or export them in the shell before launch):
 
-    export BULLIONYX_ENABLE_DEMO_TRADING=true
-    export BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true
+    BULLIONYX_ENABLE_DEMO_TRADING=true
+    BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true
 
-Do not enable autonomous execution against a live account. The application forcibly restricts the instrument universe to XAUUSD.
+The application loads the project-root `.env` before evaluating these guarded flags; explicitly exported shell values take precedence. Keep both flags false except when preparing the isolated demo trial. Do not enable autonomous execution against a live account. The application forcibly restricts the instrument universe to XAUUSD.
 
 Start the MT5 Wine bridge and verify that the MT5 terminal is logged into the intended demo account. In MT5, turn on Algo Trading and allow algorithmic trading under Tools → Options → Expert Advisors. The launcher checks the terminal API permission and the exact account server.
 
