@@ -74,7 +74,9 @@ def test_pool_fails_over_to_another_account_when_first_account_is_limited(tmp_pa
     assert result == "served-by-available-account"
     status = pool.status()
     assert status["account_count"] == 2
-    assert status["healthy_accounts"] == 2
+    assert status["healthy_accounts"] == 1
+    assert status["accounts"][0]["state"] == "cooldown"
+    assert status["accounts"][1]["state"] == "ready"
     rendered = repr(status)
     assert "account-a-secret" not in rendered
     assert "account-b-secret" not in rendered
