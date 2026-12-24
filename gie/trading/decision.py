@@ -228,10 +228,10 @@ class DecisionEngine:
             else:
                 ai_candles = {cfg.entry_timeframe: list(entry_candles or [])}
                 ai_candles.update({tf: list(rows) for tf, rows in trend_candles.items()})
-                for ai_tf in ("M5", "M15", "H1", "H4"):
+                for ai_tf in ("M1", "M5", "M15", "H1", "H4"):
                     if ai_tf not in ai_candles:
                         ai_candles[ai_tf] = await self.broker.get_candles(
-                            trade_symbol, ai_tf, count=150
+                            trade_symbol, ai_tf, count=180 if ai_tf in {"M1", "M5"} else 150
                         )
 
         # --- Step 3: Fundamental assessment for both SETUP and SCALP ---
@@ -330,11 +330,11 @@ class DecisionEngine:
                 evidence=evidence,
                 market_conditions=market_conditions,
                 timeframe_alignment={
-                    tf: summaries.get(tf, {}).get("trend_hint")
-                    for tf, summaries in ai_decision.get("_timeframes", {}).items()
+                    tf: timeframe_summary.get("trend_hint")
+                    for tf, timeframe_summary in ai_decision.get("_timeframes", {}).items()
                 } if ai_decision.get("_timeframes") else {
                     tf: summarize_candles(rows, tf).get("trend_hint")
-                    for tf, rows in ai_candles.items() if tf in {"M5", "M15", "H1", "H4"}
+                    for tf, rows in ai_candles.items() if tf in {"M1", "M5", "M15", "H1", "H4"}
                 },
                 technical_score=ai_confidence,
                 setup_type=ai_setup,
@@ -517,6 +517,26 @@ class DecisionEngine:
             proposal.status.value,
         )
         return proposal
+
+    async def review_open_position(self, position, record) -> dict:
+        """Gather broker-first context and request a structured AI hold/close review."""
+        if str(getattr(position, "symbol", "")).upper() != "XAUUSD":
+            return {"action": "hold", "execution_eligible": False, "reason": "Non-XAUUSD position blocked."}
+        price = await self.broker.get_price("XAUUSD")
+        spec = await self.broker.get_instrument_spec("XAUUSD")
+        account = await self.broker.get_account()
+        candles = {}
+        for tf, count in (("M1", 180), ("M5", 180), ("M15", 150), ("H1", 120), ("H4", 120)):
+            candles[tf] = await self.broker.get_candles("XAUUSD", tf, count=count)
+        fundamental = await self._assess_fundamental("XAUUSD", account, price)
+        return await self.ai_analyst.review_open_position(
+            position=position,
+            record=record,
+            price=price,
+            spec=spec,
+            candles=candles,
+            fundamental=fundamental,
+        )
 
     async def _assess_fundamental(
         self,
