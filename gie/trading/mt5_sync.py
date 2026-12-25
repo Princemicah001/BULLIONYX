@@ -491,11 +491,21 @@ class MT5TradeSynchronizer:
         # Refresh the open list after applying history-backed closures above;
         # otherwise stale in-memory objects could overwrite newly reconciled P&L.
         open_records = await self.journal.get_open_trades()
+        all_records = await self.journal.get_all(limit=50000)
+        review_records = [
+            record for record in all_records
+            if record.status == TradeStatus.CLOSED
+            and (record.metadata or {}).get("mt5_reconciliation_status") == "needs_review"
+        ]
+        reconciliation_candidates = open_records + [
+            record for record in review_records
+            if record.trade_id not in {item.trade_id for item in open_records}
+        ]
 
-        # Reconcile local "open" rows absent from both MT5 positions and
-        # pending orders. If history has no closing deal, close the ghost row
-        # as an unmatched broker closure, but never fabricate a price or P&L.
-        for record in open_records:
+        # Reconcile local open rows and previously marked review rows. Review
+        # rows remain eligible for targeted history lookup until broker facts
+        # arrive; they must not be silently abandoned after one failed poll.
+        for record in reconciliation_candidates:
             refs = _record_refs(record)
             if not refs:
                 continue
@@ -581,7 +591,8 @@ class MT5TradeSynchronizer:
                 await self.journal.update(record)
             else:
                 record.status = TradeStatus.CLOSED
-                record.closed_at = now
+                if record.closed_at is None or record.metadata.get("mt5_reconciliation_status") != "needs_review":
+                    record.closed_at = now
                 record.exit_reason = "BROKER_CLOSED_HISTORY_UNMATCHED"
                 record.pnl_usd = None
                 record.close_price = None
