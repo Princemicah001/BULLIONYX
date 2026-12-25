@@ -229,12 +229,14 @@ class AutonomousTrader:
             self.journal.set_state("xau_strategy_brain_health", result["scanner_health"])
 
             for transition in result.get("transitions", []):
-                if not str(transition.get("transition", "")).endswith("->TRIGGERED"):
+                transition_name = str(transition.get("transition", ""))
+                if not (transition_name.endswith("->TRIGGERED") or transition_name.endswith("->ARMED")):
                     continue
+                stage = str(transition.get("state", "TRIGGERED"))
                 record_activity(self.journal, {
                     "category": "STRATEGY_RADAR",
                     "title": (
-                        f"{transition.get('direction', 'unknown').upper()} candidate · "
+                        f"{stage} {transition.get('direction', 'unknown').upper()} watch · "
                         f"{transition.get('strategy_id')} {transition.get('strategy')}"
                     ),
                     "message": (
@@ -252,7 +254,7 @@ class AutonomousTrader:
                     "reference_entry": transition.get("reference_entry"),
                     "reference_stop": transition.get("reference_stop"),
                     "reference_target": transition.get("reference_target"),
-                    "status": "triggered",
+                    "status": stage.lower(),
                 })
             return result
         except Exception as exc:
