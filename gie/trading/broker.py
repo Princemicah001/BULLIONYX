@@ -1265,6 +1265,7 @@ class MT5Broker(Broker):
                     magic=int(pos.magic) if pos.magic else None,
                     time=mt5_server_time_to_utc(getattr(pos, "time", None), self.server_utc_offset_hours),
                     updated_at=datetime.now(timezone.utc),
+                    position_id=str(getattr(pos, "identifier", None) or pos.ticket),
                 ))
             return out
 
