@@ -712,7 +712,7 @@ class AutonomousTrader:
         next_gdelt = asyncio.get_running_loop().time() + gdelt_interval
         next_fred = asyncio.get_running_loop().time() + 7200.0
         next_cftc = asyncio.get_running_loop().time() + 14400.0
-        next_twelve = asyncio.get_running_loop().time() + 1800.0
+        next_bls = asyncio.get_running_loop().time() + 3600.0
 
         while not self._stop_event.is_set():
             try:
@@ -732,9 +732,9 @@ class AutonomousTrader:
             if loop_time >= next_cftc:
                 tasks.append(("cftc", None))
                 next_cftc = loop_time + 14400.0
-            if loop_time >= next_twelve:
-                tasks.append(("twelve_data", None))
-                next_twelve = loop_time + 1800.0
+            if loop_time >= next_bls:
+                tasks.append(("bls", None))
+                next_bls = loop_time + 86400.0
 
             for provider, _ in tasks:
                 try:
@@ -754,8 +754,8 @@ class AutonomousTrader:
                         from ..market_intelligence import sync_cftc_gold
                         result = await sync_cftc_gold()
                     else:
-                        from ..market_intelligence import sync_twelve_data
-                        result = await sync_twelve_data(outputsize=250)
+                        from ..market_intelligence import sync_bls_macro
+                        result = await sync_bls_macro()
 
                     record_activity(self.journal, {
                         "category": "MARKET_DATA",
