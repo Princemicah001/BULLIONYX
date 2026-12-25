@@ -105,11 +105,17 @@ class ExecutionEngine:
         proposal: TradeProposal,
         reason: str,
         status: TradeStatus = TradeStatus.REJECTED_RISK,
+        extra_meta: dict | None = None,
     ) -> TradeRecord:
         proposal.status = status
         proposal.rejection_reason = reason
         self.journal.save_proposal(proposal)
-        record = self._make_record(proposal, status=status, rejection_reason=reason)
+        record = self._make_record(
+            proposal,
+            status=status,
+            rejection_reason=reason,
+            extra_meta=extra_meta,
+        )
         await self.journal.write(record)
         log.warning("Execution blocked for proposal %s: %s", proposal.proposal_id, reason)
         return record
@@ -278,10 +284,36 @@ class ExecutionEngine:
             eff_daily_loss = daily_loss_usd if daily_loss_usd is not None else await self.journal.get_daily_loss_usd()
             peak_eq = self.journal.update_peak_equity(live_account.equity)
 
-            # Calculate slippage drift between proposal entry and current executable price
+            # Measure the proposal against the latest executable side of the quote.
             live_exec_price = live_price.ask if proposal.direction == TradeDirection.BUY else live_price.bid
             if proposal.entry_price is not None and spec.point > 0:
                 proposal.slippage_points = round(abs(live_exec_price - proposal.entry_price) / spec.point, 2)
+                if proposal.slippage_points > float(self.settings.max_slippage_points):
+                    details = {
+                        "expected_price": float(proposal.entry_price),
+                        "live_bid": float(live_price.bid),
+                        "live_ask": float(live_price.ask),
+                        "tick_time": live_price.timestamp.isoformat(),
+                        "spread_price": float(live_price.spread_price),
+                        "spread_points": float(live_price.spread_points),
+                        "slippage_points": float(proposal.slippage_points),
+                    }
+                    reason = (
+                        f"Slippage {proposal.slippage_points:.1f} points exceeds maximum "
+                        f"{float(self.settings.max_slippage_points):.1f}; no order was sent."
+                    )
+                    log.warning(
+                        "XAUUSD entry rejected for slippage: expected_price=%.5f "
+                        "live_bid=%.5f live_ask=%.5f tick_time=%s spread_price=%.5f "
+                        "spread_points=%.1f slippage_points=%.1f maximum=%.1f",
+                        proposal.entry_price, live_price.bid, live_price.ask,
+                        live_price.timestamp.isoformat(), live_price.spread_price,
+                        live_price.spread_points, proposal.slippage_points,
+                        float(self.settings.max_slippage_points),
+                    )
+                    return await self._reject_execution(
+                        proposal, reason, extra_meta=details
+                    )
 
             # Deterministic, non-overrideable risk check
             risk_result = self.risk.check_proposal(
@@ -340,6 +372,7 @@ class ExecutionEngine:
                 take_profit=take_profit,
                 comment=f"BYX-{tag}-{proposal.proposal_id[-6:]}",
                 magic=202602 if proposal.setup_type == SetupType.SCALP else 202601,
+                expected_price=proposal.entry_price,
             )
 
             now = datetime.now(timezone.utc)
@@ -498,46 +531,20 @@ class ExecutionEngine:
                 if record.stop_loss != prior_sl:
                     updated_or_closed.append(record)
 
-            # Reconcile trades closed on the broker side (SL/TP/manual terminal close)
+            # Missing local rows are not closed by assumption. The MT5 history
+            # synchronizer owns closure reconciliation and requires actual OUT,
+            # INOUT or OUT_BY deal evidence before recording a broker P&L.
             still_missing = [
-                r for r in open_trades
-                if r.broker_position_ticket and r.broker_position_ticket not in broker_map
+                record for record in open_trades
+                if record.broker_position_ticket
+                and str(record.broker_position_ticket) not in broker_map
             ]
-            if still_missing:
-                earliest = min(_aware(r.filled_at or r.created_at) for r in still_missing) - timedelta(hours=1)
-                deals = await self.broker.get_history_deals(start_time=earliest, end_time=now + timedelta(minutes=5))
-                out_deals: dict[str, list] = {}
-                for d in deals:
-                    if d.entry == "out":
-                        out_deals.setdefault(str(d.position_id), []).append(d)
-
-                for record in still_missing:
-                    ticket = str(record.broker_position_ticket)
-                    matched = out_deals.get(ticket, [])
-                    if matched:
-                        last_deal = sorted(matched, key=lambda d: _aware(d.time))[-1]
-                        digits = int((record.metadata or {}).get("digits") or 2)
-                        record.close_price = round(last_deal.price, digits)
-                        gross_pnl = sum(d.profit for d in matched)
-                        swap = sum(d.swap for d in matched)
-                        comm = sum(d.commission for d in matched)
-                        record.pnl_usd = round(gross_pnl + swap + comm, 2)
-                        record.closed_at = _aware(last_deal.time)
-                        record.exit_reason = last_deal.reason or last_deal.comment or "broker_closed"
-                        point = float((record.metadata or {}).get("point") or 0.01)
-                        if record.entry_price and record.close_price and point > 0:
-                            diff = (record.close_price - record.entry_price) if record.direction == TradeDirection.BUY else (record.entry_price - record.close_price)
-                            record.pnl_pips = round(diff / point, 1)
-                        record.metadata["swap"] = round(swap, 2)
-                        record.metadata["commission"] = round(comm, 2)
-                    else:
-                        record.closed_at = now
-                        record.exit_reason = "position_closed_by_broker_or_tp_sl"
-                    record.status = TradeStatus.CLOSED
-                    opened_at = _aware(record.filled_at or record.created_at)
-                    record.duration_minutes = max(0, int((record.closed_at - opened_at).total_seconds() // 60))
-                    await self.journal.update(record)
-                    updated_or_closed.append(record)
+            for record in still_missing:
+                log.debug(
+                    "Position %s is absent from the live MT5 snapshot; waiting for "
+                    "history-deal reconciliation before changing journal status.",
+                    record.broker_position_ticket,
+                )
 
             return updated_or_closed
         finally:
