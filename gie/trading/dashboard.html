@@ -1521,15 +1521,17 @@ async function refreshAll() {
 }
 
 function updateDistribution(journal, perf) {
-  const total = journal.length;
-  const wins = journal.filter(r => (r.pnl_usd ?? 0) > 0).length;
-  const losses = journal.filter(r => (r.pnl_usd ?? 0) < 0).length;
   const pending = journal.filter(r => r.status === 'pending_approval' || r.status === 'approved').length;
+  const hasBrokerMetrics = perf && Number.isFinite(Number(perf.total_trades));
+  const closed = hasBrokerMetrics ? Number(perf.total_trades || 0) : journal.filter(r => r.status === 'closed' && r.pnl_usd != null).length;
+  const wins = hasBrokerMetrics ? Number(perf.winning_trades || 0) : journal.filter(r => r.status === 'closed' && Number(r.pnl_usd || 0) > 0).length;
+  const losses = hasBrokerMetrics ? Number(perf.losing_trades || 0) : journal.filter(r => r.status === 'closed' && Number(r.pnl_usd || 0) < 0).length;
+  const total = closed + pending;
   const dt = document.getElementById('donutTotal');
   if (dt) dt.textContent = total;
   const badge = document.getElementById('donutBadge');
-  const pnl = perf && Number.isFinite(perf.total_pnl_usd) ? perf.total_pnl_usd : 0;
-  if (badge) badge.textContent = `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(0)}`;
+  const pnl = perf && Number.isFinite(Number(perf.total_pnl_usd)) ? Number(perf.total_pnl_usd) : 0;
+  if (badge) badge.textContent = `${pnl >= 0 ? '+' : '-'}${Math.abs(pnl).toFixed(0)}`;
 
   const C = 2 * Math.PI * 68; // circumference
   const setArc = (el, frac, offsetFrac) => {
@@ -1549,15 +1551,36 @@ function updateDistribution(journal, perf) {
     setArc(document.getElementById('donutLoss'), 0, 0);
   }
 
-  // sparkline shape based on win rate & pnl
+  // Plot the actual MT5 deal-derived equity curve. The older synthetic
+  // win-rate sparkline remains only as a fallback for non-MT5 mock views.
   const line = document.getElementById('equityLine');
   const area = document.getElementById('equityArea');
   if (line && area) {
-    const wr = Math.max(0, Math.min(1, (perf && perf.win_rate) || 0));
-    const yEnd = 150 - wr * 90;
-    const dLine = `M 20 130 Q 90 ${100 - wr * 30}, 160 ${110 - wr * 40} T 380 ${yEnd}`;
-    line.setAttribute('d', dLine);
-    area.setAttribute('d', `${dLine} L 380 160 L 20 160 Z`);
+    const curve = perf?.metadata?.equity_curve;
+    const values = Array.isArray(curve)
+      ? curve.map(point => Number(point.equity)).filter(Number.isFinite)
+      : [];
+    if (values.length >= 2) {
+      const min = Math.min(...values), max = Math.max(...values);
+      const range = Math.max(0.01, max - min);
+      const points = values.length > 80
+        ? values.filter((_, index) => index % Math.ceil(values.length / 80) === 0).concat([values[values.length - 1]])
+        : values;
+      const coords = points.map((value, index) => {
+        const x = 20 + (360 * index / Math.max(1, points.length - 1));
+        const y = 145 - ((value - min) / range) * 110;
+        return [x, y];
+      });
+      const dLine = coords.map(([x, y], index) => `${index ? 'L' : 'M'} ${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+      line.setAttribute('d', dLine);
+      area.setAttribute('d', `${dLine} L 380 160 L 20 160 Z`);
+    } else {
+      const wr = Math.max(0, Math.min(1, (perf && perf.win_rate) || 0));
+      const yEnd = 150 - wr * 90;
+      const dLine = `M 20 130 Q 90 ${100 - wr * 30}, 160 ${110 - wr * 40} T 380 ${yEnd}`;
+      line.setAttribute('d', dLine);
+      area.setAttribute('d', `${dLine} L 380 160 L 20 160 Z`);
+    }
   }
 }
 
