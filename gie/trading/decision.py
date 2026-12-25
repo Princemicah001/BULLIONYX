@@ -262,6 +262,56 @@ class DecisionEngine:
         # --- Step 3: Fundamental assessment for both SETUP and SCALP ---
         fundamental = await self._assess_fundamental(trade_symbol, account, price)
 
+        # Feed fresh deterministic radar evidence into the analyst without
+        # converting technical candidates into orders or raising conviction.
+        if self.journal is not None:
+            try:
+                brain = self.journal.get_state("xau_strategy_brain_state", {})
+                fresh = []
+                for candidate in (brain.get("candidates", []) if isinstance(brain, dict) else []):
+                    if not isinstance(candidate, dict) or candidate.get("state") != "TRIGGERED":
+                        continue
+                    try:
+                        source_at = datetime.fromisoformat(
+                            str(candidate.get("source_bar_at", "")).replace("Z", "+00:00")
+                        )
+                        if source_at.tzinfo is None:
+                            source_at = source_at.replace(tzinfo=timezone.utc)
+                        age = max(0.0, (datetime.now(timezone.utc) - source_at.astimezone(timezone.utc)).total_seconds())
+                        from .strategy_brain import SECONDS as _BRAIN_SECONDS
+                        ttl = 2 * _BRAIN_SECONDS.get(str(candidate.get("timeframe", "M15")), 900)
+                    except (TypeError, ValueError):
+                        continue
+                    if age <= ttl:
+                        fresh.append((age, candidate))
+                fresh.sort(key=lambda item: item[0])
+                for age, candidate in fresh[:8]:
+                    factor = (
+                        f"Deterministic strategy-radar candidate {candidate.get('strategy_id')} "
+                        f"({candidate.get('strategy')}) suggests {candidate.get('direction')} "
+                        f"on {candidate.get('timeframe')}; source bar={candidate.get('source_bar_at')}; "
+                        f"age={age:.0f}s; reference entry/SL/TP="
+                        f"{candidate.get('reference_entry')}/{candidate.get('reference_stop')}/"
+                        f"{candidate.get('reference_target')}; R:R={candidate.get('reference_risk_reward')}. "
+                        f"Rationale: {candidate.get('rationale')}. It is an unvalidated candidate, not an instruction."
+                    )
+                    if factor not in fundamental.supporting_factors:
+                        fundamental.supporting_factors.append(factor)
+                    fundamental.key_events.append(
+                        f"Strategy radar {candidate.get('strategy_id')} {candidate.get('direction')} "
+                        f"{candidate.get('timeframe')} at {candidate.get('source_bar_at')}"
+                    )
+                regime = brain.get("realized_volatility_regime", {}) if isinstance(brain, dict) else {}
+                if isinstance(regime, dict) and regime.get("label"):
+                    fundamental.opposing_factors.append(
+                        f"Strategy radar volatility overlay: {regime.get('label')} "
+                        f"(advisory multiplier={regime.get('risk_multiplier')}; "
+                        "realized ATR proxy, not GVZ; do not treat as calibrated risk sizing)."
+                    )
+            except Exception as brain_exc:
+                log.warning("Could not attach strategy-radar context: %s", brain_exc)
+
+
         # The Groq analyst is the primary decision-maker when enabled. The
         # original fixed-weight strategy remains available only as an explicitly
         # disabled-AI fallback; it is not used to veto or manufacture AI signals.
