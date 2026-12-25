@@ -179,8 +179,11 @@ class Broker(ABC):
     async def cancel_order(self, order_ticket: int | str) -> bool:
         """Cancel a pending order. Returns True on success."""
 
-    async def get_candles(self, symbol: str, timeframe: str = "M15", count: int = 200) -> list[Candle]:
-        """Return recent completed + current OHLCV candles from the broker."""
+    async def get_candles(
+        self, symbol: str, timeframe: str = "M15", count: int = 200, *,
+        allow_stale: bool = False,
+    ) -> list[Candle]:
+        """Return OHLCV candles; stale history is opt-in for chart display only."""
         return []
 
     async def get_history_deals(
@@ -589,7 +592,10 @@ class MockBroker(Broker):
             return True
         return False
 
-    async def get_candles(self, symbol: str, timeframe: str = "M15", count: int = 200) -> list[Candle]:
+    async def get_candles(
+        self, symbol: str, timeframe: str = "M15", count: int = 200, *,
+        allow_stale: bool = False,
+    ) -> list[Candle]:
         if not self._connected:
             raise BrokerNotConnected("MockBroker is not connected")
         tf_key = timeframe.strip().upper()
@@ -1520,8 +1526,16 @@ class MT5Broker(Broker):
 
         return await self._run(_cancel)
 
-    async def get_candles(self, symbol: str, timeframe: str = "M15", count: int = 200) -> list[Candle]:
-        if self.process_isolated: return await self._agent_call("get_candles", symbol, timeframe, count)
+    async def get_candles(
+        self, symbol: str, timeframe: str = "M15", count: int = 200, *,
+        allow_stale: bool = False,
+    ) -> list[Candle]:
+        # The isolated worker receives the opt-in explicitly. Strategy calls
+        # retain the secure default (allow_stale=False).
+        if self.process_isolated:
+            return await self._agent_call(
+                "get_candles", symbol, timeframe, count, allow_stale=allow_stale
+            )
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
@@ -1571,7 +1585,7 @@ class MT5Broker(Broker):
         maximum_age = timeframe_to_minutes(timeframe) * 60 + float(
             get_settings().max_tick_age_seconds
         )
-        if latest_age > maximum_age:
+        if latest_age > maximum_age and not allow_stale:
             raise BrokerError(
                 f"MT5 {timeframe} candles are stale ({latest_age:.1f}s old; maximum {maximum_age:.1f}s)"
             )
