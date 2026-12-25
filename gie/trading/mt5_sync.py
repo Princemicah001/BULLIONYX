@@ -404,6 +404,43 @@ class MT5TradeSynchronizer:
         imported_closed = 0
         partial_positions = 0
 
+        # Attach the stable POSITION_IDENTIFIER to local active rows. This
+        # makes the later monitor lookup robust when ticket != identifier.
+        for position in positions:
+            candidate_refs = {
+                str(position.ticket),
+                str(position.position_id or position.ticket),
+            }
+            linked_group = next(
+                (
+                    (position_id, rows)
+                    for position_id, rows in grouped.items()
+                    if candidate_refs & _group_refs(position_id, rows)
+                ),
+                None,
+            )
+            history_position_id = (
+                linked_group[0]
+                if linked_group is not None
+                else str(position.position_id or position.ticket)
+            )
+            if linked_group is not None:
+                candidate_refs.update(_group_refs(linked_group[0], linked_group[1]))
+                active_reference_ids.update(candidate_refs)
+                active_history_ids.add(linked_group[0])
+            for record in all_records:
+                if (
+                    record.status not in {
+                        TradeStatus.OPEN, TradeStatus.FILLED, TradeStatus.SUBMITTED
+                    }
+                    or not (_record_refs(record) & candidate_refs)
+                ):
+                    continue
+                record.metadata = record.metadata or {}
+                record.metadata["mt5_position_id"] = history_position_id
+                record.broker_position_ticket = str(position.ticket)
+                await self.journal.update(record)
+
         # Reconcile each position with broker exit-deal evidence.
         for position_id, rows in grouped.items():
             closing = [deal for deal in rows if deal.entry in CLOSING_ENTRIES]
