@@ -51,9 +51,9 @@ def test_dashboard_refresh_is_independent_when_market_price_is_unavailable():
 
 def test_dashboard_maps_stale_broker_market_data_to_service_unavailable():
     source = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "dashboard.py").read_text(encoding="utf-8")
-    assert "from .broker import Broker, BrokerError, MT5Broker, create_broker" in source
+    assert "from .broker import Broker, BrokerError, MT5Broker, create_broker, timeframe_to_minutes" in source
     assert "Fresh {sym} market data unavailable" in source
-    assert "Fresh {sym} {timeframe} candle data unavailable" in source
+    assert "Broker {sym} {timeframe} chart history unavailable" in source
 
 def test_chart_can_show_stale_history_without_relaxing_strategy_freshness():
     broker = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "broker.py").read_text(encoding="utf-8")
