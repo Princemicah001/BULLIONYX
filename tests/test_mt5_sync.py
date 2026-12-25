@@ -26,6 +26,7 @@ def _deal(
     profit=0.0,
     swap=0.0,
     commission=0.0,
+    fee=0.0,
     at=None,
     order=None,
 ):
@@ -41,6 +42,7 @@ def _deal(
         profit=profit,
         swap=swap,
         commission=commission,
+        fee=fee,
         time=at or datetime.now(timezone.utc),
         reason="TP" if entry in {"out", "inout", "out_by"} else "",
     )
@@ -269,3 +271,26 @@ def test_missing_position_uses_position_specific_mt5_history_fallback(tmp_path):
         await broker.disconnect()
 
     asyncio.run(scenario())
+
+
+def test_mt5_deal_fee_is_persisted_and_included_in_net_pnl(tmp_path):
+    journal = TradeJournal(
+        backend="sqlite",
+        sqlite_path=tmp_path / "mt5-fee.db",
+    )
+    now = datetime.now(timezone.utc)
+    deals = [
+        _deal(601, 800, "in", "buy", price=3000, commission=-0.30, fee=-0.12, at=now - timedelta(minutes=1)),
+        _deal(602, 800, "out", "sell", price=3010, profit=10, swap=-0.10, commission=-0.30, fee=-0.08, at=now),
+    ]
+
+    journal.upsert_mt5_deals(deals)
+    persisted = journal.get_mt5_deals(symbol="XAUUSD")
+    metrics = compute_mt5_metrics_from_deals(
+        persisted,
+        initial_equity=10000,
+    )
+
+    assert sum(item.fee for item in persisted) == -0.20
+    assert metrics.total_pnl_usd == 9.08
+    assert metrics.metadata["closing_deal_pnl_usd"] == 9.52
