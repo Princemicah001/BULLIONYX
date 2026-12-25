@@ -67,3 +67,6 @@ def test_chart_can_show_stale_history_without_relaxing_strategy_freshness():
     assert '"candle_data_stale": latest_age_seconds > live_bar_max_age' in dashboard
     assert "Historical candles · last bar" in html
     assert "Live quote unavailable · historical chart retained" in html
+    assert "perf?.metadata?.equity_curve" in html
+    assert "brokerReconciliation" in html
+    assert "MT5 balance $" in html
