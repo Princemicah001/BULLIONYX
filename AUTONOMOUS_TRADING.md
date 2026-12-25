@@ -85,6 +85,16 @@ The start request verifies:
 
 After these checks, the dashboard starts the continuous runner. There is no time-based auto-stop. The model analyses the market and proposes decisions; deterministic application code validates every trade against the hard execution and risk gates before an order can be sent.
 
+## 5. Strategy Brain and free market intelligence
+
+The persistent runner also hosts a deterministic XAUUSD strategy radar. It scans the 25-rule catalogue using completed M5, M15, H1, H4 and D1 MT5 candles, records setup state transitions and exposes candidate counts and scanner health in runner status. Fresh triggered candidates can request an earlier AI review than the ordinary analysis timer, subject to a bounded review throttle. The radar never submits orders.
+
+Only rules with sufficient broker OHLC inputs are active in the initial radar. DXY divergence, silver confirmation/pairs, post-CPI/NFP second-wave logic and LBMA auction anomalies remain data-dependent and are not guessed from unrelated feeds. The volatility overlay is a realized XAUUSD ATR percentile, not GVZ. See docs/XAUUSD_STRATEGY_BRAIN.md for the complete status matrix.
+
+The autonomous information stack uses free official RSS and public datasets: Federal Reserve, BLS, BEA, ECB, BoJ and BoE RSS; BLS Public Data API; optional free-key FRED series; CFTC public COT data; and GDELT discovery metadata. Twelve Data quote polling is disabled in the autonomous runner. No paid newswire or paid economic calendar is required. See docs/FREE_MARKET_INTELLIGENCE_SOURCES.md for endpoints, limitations, cadence and source licensing notes.
+
+Free government release sources do not provide a complete consensus forecast calendar or point-in-time release revisions. News headlines are not order triggers. When scheduled-event actual/consensus data is unavailable, post-news strategies remain disabled rather than inventing the missing inputs.
+
 ## 5. Risk and execution constraints
 
 The autonomous dashboard runner applies these maximum caps even if the general configuration is more permissive:
@@ -100,7 +110,7 @@ The autonomous dashboard runner applies these maximum caps even if the general c
 
 The configured spread, slippage, minimum reward/risk, quote freshness, broker permissions and emergency-stop gates also remain active. These controls are hard limits; AI chat instructions cannot override them.
 
-## 6. Dashboard controls
+## 7. Dashboard controls
 
 **Start AutoTrading** — Runs the persistent autonomous engine after preflight. It evaluates XAUUSD, opens eligible positions and manages positions recorded as BULLIONYX-owned.
 
@@ -114,7 +124,7 @@ The configured spread, slippage, minimum reward/risk, quote freshness, broker pe
 
 A stop-loss is not a guarantee against gaps, execution slippage, broker outages or other market risks. Keep the terminal, bridge, network and computer running while the engine is active.
 
-## 7. Stop the platform
+## 8. Stop the platform
 
 Use **Stop Automation** in the dashboard to stop only the engine while leaving the platform open.
 
@@ -126,7 +136,7 @@ To stop the complete local platform:
 
 The launcher asks the dashboard-owned runner to stop, waits for its current cycle to finish, then stops local services and the MT5 bridge manager. The MetaTrader desktop terminal is left open. Open positions are not force-closed; existing broker-side SL/TP remain at the broker.
 
-## 8. Status and logs
+## 9. Status and logs
 
 ```bash
 ./launch.sh status
@@ -137,6 +147,6 @@ The launcher asks the dashboard-owned runner to stop, waits for its current cycl
 
 The dashboard exposes the runner state at `/api/v1/runner/status` and activity at `/api/v1/ai/activity`. The AI Trader chat can explain the current market thesis, analysis decisions, active positions, risk state, entry pauses and execution outcomes.
 
-## 9. Interpreting results
+## 10. Interpreting results
 
 A profitable five-hour demo run is useful evidence that the software and broker path operated during that test window. It does not establish a stable long-term edge or guarantee future returns. Track realised P/L separately from floating equity, include spread, swaps, commissions and slippage, and evaluate performance across changing market regimes before considering any change in account type or risk limits.
