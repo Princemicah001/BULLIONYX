@@ -1002,6 +1002,32 @@ class TradeJournal:
         initial_equity: float | None = None,
     ) -> PerformanceMetrics:
         settings = get_settings()
+        if settings.broker_type == "mt5_demo":
+            # Real-account analytics must originate from persisted MT5 history
+            # deals, not local proposal/order rows that may be incomplete.
+            from .mt5_sync import compute_mt5_metrics_from_deals
+
+            sync_state = self.get_state("mt5_sync_status", {}) or {}
+            account_snapshot = sync_state.get("account") if isinstance(sync_state, dict) else None
+            open_ids = (
+                sync_state.get("open_position_ids", [])
+                if isinstance(sync_state, dict) else []
+            )
+            deals = self.get_mt5_deals(symbol="XAUUSD")
+            baseline = (
+                initial_equity
+                or self.get_state("mt5_sync_initial_equity", None)
+                or settings.backtest_initial_equity
+            )
+            return compute_mt5_metrics_from_deals(
+                deals=deals,
+                open_position_ids=open_ids,
+                period_start=period_start,
+                period_end=period_end,
+                initial_equity=float(baseline),
+                account_snapshot=account_snapshot,
+            )
+
         records = await self.get_all(limit=10000)
         return compute_metrics_from_records(
             records,
