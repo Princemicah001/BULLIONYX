@@ -49,6 +49,7 @@ class RunnerStatus:
     last_cycle_at: str | None = None
     last_error: str | None = None
     last_signals: dict[str, dict[str, Any]] = field(default_factory=dict)
+    strategy_brain: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -67,6 +68,7 @@ class RunnerStatus:
             "last_cycle_at": self.last_cycle_at,
             "last_error": self.last_error,
             "last_signals": self.last_signals,
+            "strategy_brain": self.strategy_brain,
         }
 
 
@@ -227,6 +229,17 @@ class AutonomousTrader:
             }
             self.journal.set_state("xau_strategy_brain_state", result)
             self.journal.set_state("xau_strategy_brain_health", result["scanner_health"])
+            self.status.strategy_brain = {
+                "catalogue_size": result.get("catalogue_size", 0),
+                "active_rule_count": result.get("active_rule_count", 0),
+                "candidate_count": len(result.get("candidates", [])),
+                "armed_count": sum(1 for item in result.get("candidates", []) if item.get("state") == "ARMED"),
+                "triggered_count": sum(1 for item in result.get("candidates", []) if item.get("state") == "TRIGGERED"),
+                "realized_volatility_regime": result.get("realized_volatility_regime", {}),
+                "data_coverage": result.get("data_coverage", {}),
+                "scanner_health": result.get("scanner_health", {}),
+                "orders_submitted": False,
+            }
 
             for transition in result.get("transitions", []):
                 transition_name = str(transition.get("transition", ""))
@@ -266,6 +279,7 @@ class AutonomousTrader:
                 "error": f"{type(exc).__name__}: {exc}"[:500],
             }
             self.journal.set_state("xau_strategy_brain_health", health)
+            self.status.strategy_brain = {"scanner_health": health, "orders_submitted": False}
             return None
 
     async def _review_ai_positions(
