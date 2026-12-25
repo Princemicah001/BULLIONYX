@@ -267,11 +267,16 @@ class DecisionEngine:
         # disabled-AI fallback; it is not used to veto or manufacture AI signals.
         ai_decision: dict | None = None
         if settings.ai_trader_enabled:
+            strategy_findings = (
+                self.journal.get_state("xauusd_strategy_brain_latest", {})
+                if self.journal is not None else {}
+            )
             ai_decision = await self.ai_analyst.analyze_market(
                 price=price,
                 spec=spec,
                 candles=ai_candles,
                 fundamental=fundamental,
+                strategy_findings=strategy_findings if isinstance(strategy_findings, dict) else {},
             )
             if ai_decision.get("news_risk") in {"low", "medium", "high"}:
                 fundamental.news_risk = str(ai_decision["news_risk"])
