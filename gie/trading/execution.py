@@ -100,6 +100,38 @@ class ExecutionEngine:
             return "MT5 terminal reports automated trading API disabled."
         return None
 
+    def _mt5_sync_block_reason(self) -> str | None:
+        """Block new MT5 demo entries when broker-history reconciliation is stale."""
+        if self.settings.broker_type != "mt5_demo" or not isinstance(self.broker, MT5Broker):
+            return None
+        state = self.journal.get_state("mt5_sync_status", {}) or {}
+        if not isinstance(state, dict) or not state.get("last_success_at"):
+            return "MT5 history sync has not completed successfully; new entries are blocked."
+        if state.get("status") != "healthy" or state.get("positions_missing_history"):
+            missing = state.get("positions_missing_history") or []
+            return (
+                "MT5 history reconciliation is degraded; new entries are blocked "
+                f"until unresolved positions are reconciled ({len(missing)} unresolved)."
+            )
+        try:
+            last_success = datetime.fromisoformat(
+                str(state["last_success_at"]).replace("Z", "+00:00")
+            )
+            last_success = _aware(last_success)
+        except Exception:
+            return "MT5 history sync timestamp is invalid; new entries are blocked."
+        maximum_age = max(
+            45.0,
+            float(getattr(self.settings, "mt5_sync_interval_seconds", 15.0)) * 3.0,
+        )
+        age = (datetime.now(timezone.utc) - last_success).total_seconds()
+        if age < -5.0 or age > maximum_age:
+            return (
+                f"MT5 history sync is stale ({age:.1f}s old; maximum {maximum_age:.1f}s); "
+                "new entries are blocked."
+            )
+        return None
+
     async def _reject_execution(
         self,
         proposal: TradeProposal,
@@ -256,6 +288,9 @@ class ExecutionEngine:
             safety_reason = await self._demo_write_block_reason()
             if safety_reason:
                 return await self._reject_execution(proposal, safety_reason)
+            sync_reason = self._mt5_sync_block_reason()
+            if sync_reason:
+                return await self._reject_execution(proposal, sync_reason)
 
         if not self.broker:
             record = self._make_record(proposal, status=TradeStatus.FAILED, rejection_reason="No broker connected")
