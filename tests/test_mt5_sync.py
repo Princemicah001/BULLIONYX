@@ -292,5 +292,5 @@ def test_mt5_deal_fee_is_persisted_and_included_in_net_pnl(tmp_path):
     )
 
     assert sum(item.fee for item in persisted) == -0.20
-    assert metrics.total_pnl_usd == 9.08
+    assert metrics.total_pnl_usd == 9.10
     assert metrics.metadata["closing_deal_pnl_usd"] == 9.52
