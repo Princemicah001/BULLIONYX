@@ -1848,6 +1848,7 @@ class MT5Broker(Broker):
                     time=deal_time,
                     comment=str(getattr(d, "comment", "")),
                     reason=reason_label,
+                    fee=float(getattr(d, "fee", 0.0) or 0.0),
                 ))
             return out
 
