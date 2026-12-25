@@ -817,6 +817,7 @@ input[type=number] { font-variant-numeric: tabular-nums; }
       </div>
 
       <div class="runner-stats" id="runnerStats">Engine stopped · No autonomous orders will be submitted.</div>
+      <div class="runner-stats" id="strategyBrainStats">Strategy radar · Waiting for MT5 candles</div>
       <div class="protection-note" id="runnerProtectionNote">Pause Entries keeps position management running. Stop Automation halts AI management and leaves broker-side SL/TP in place.</div>
 
       <hr>
@@ -1349,6 +1350,21 @@ function renderRunner(r) {
     : paused ? 'Engine running · new entries paused · open positions still managed'
     : 'Engine running continuously · autonomous entries and position management active';
   document.getElementById('runnerStats').textContent = state + ' · ' + stats + (r.last_error ? ` · ${r.last_error}` : '');
+  const radar = r.strategy_brain || {};
+  const health = radar.scanner_health || {};
+  const coverage = radar.data_coverage || {};
+  const readyFrames = Object.values(coverage).filter(item => item && item.ready).length;
+  const frameCount = Object.keys(coverage).length;
+  const regime = radar.realized_volatility_regime || {};
+  const radarStatus = health.status || (running ? 'warming up' : 'stopped');
+  const radarStats = 'Strategy radar ' + radarStatus + ' · ' +
+    (radar.active_rule_count || 0) + '/' + (radar.catalogue_size || 25) +
+    ' active rules · ' + (radar.candidate_count || 0) + ' candidates (' +
+    (radar.armed_count || 0) + ' ARMED / ' + (radar.triggered_count || 0) +
+    ' TRIGGERED) · data ' + readyFrames + '/' + frameCount +
+    ' timeframes · ' + (regime.label || 'regime unknown').replaceAll('_', ' ');
+  const radarNode = document.getElementById('strategyBrainStats');
+  if (radarNode) radarNode.textContent = radarStats;
 }
 
 /* ── Data refresh ─────────────────────────────────────────────────────────── */
