@@ -95,7 +95,7 @@ The autonomous information stack uses free official RSS and public datasets: Fed
 
 Free government release sources do not provide a complete consensus forecast calendar or point-in-time release revisions. News headlines are not order triggers. When scheduled-event actual/consensus data is unavailable, post-news strategies remain disabled rather than inventing the missing inputs.
 
-## 5. Risk and execution constraints
+## 6. Risk and execution constraints
 
 The autonomous dashboard runner applies these maximum caps even if the general configuration is more permissive:
 
