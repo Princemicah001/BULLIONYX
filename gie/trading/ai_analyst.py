@@ -1266,7 +1266,9 @@ class AITradingAnalyst:
                          AND published_at >= NOW() - INTERVAL '72 hours'
                          AND published_at <= NOW() + INTERVAL '10 minutes'
                          AND source_domain IN ('federalreserve.gov','www.federalreserve.gov',
-                           'bls.gov','www.bls.gov','bea.gov','www.bea.gov','apps.bea.gov')
+                           'bls.gov','www.bls.gov','bea.gov','www.bea.gov','apps.bea.gov',
+                           'mid.ecb.europa.eu','www.ecb.europa.eu',
+                           'www.boj.or.jp','www.bankofengland.co.uk')
                        ORDER BY published_at DESC LIMIT %s""", (limit,)
                 ).fetchall()
             result = []
@@ -1523,8 +1525,28 @@ class AITradingAnalyst:
             return deferred
         last_review_at = _as_utc(monitor.get("last_review_at"))
         seconds_since_review = (current_time - last_review_at).total_seconds() if last_review_at else float("inf")
+        brain_state = self._state("xau_strategy_brain_state", {})
+        brain_candidates = brain_state.get("candidates", []) if isinstance(brain_state, dict) else []
+        strategy_event_keys: list[str] = []
+        try:
+            from .strategy_brain import SECONDS as _STRATEGY_SECONDS
+            for candidate in brain_candidates:
+                if not isinstance(candidate, dict) or candidate.get("state") != "TRIGGERED":
+                    continue
+                key = str(candidate.get("event_key") or "")
+                source_at = _as_utc(candidate.get("source_bar_at"))
+                timeframe = str(candidate.get("timeframe") or "M15")
+                ttl = 2 * _STRATEGY_SECONDS.get(timeframe, 900)
+                if key and source_at and (current_time - source_at).total_seconds() <= ttl:
+                    strategy_event_keys.append(key)
+        except Exception as strategy_event_exc:
+            log.warning("Could not inspect strategy radar event markers: %s", strategy_event_exc)
+        strategy_event_keys = sorted(set(strategy_event_keys))
+        previously_reviewed_keys = set(monitor.get("strategy_event_keys", []))
+        new_strategy_event_keys = [key for key in strategy_event_keys if key not in previously_reviewed_keys]
+        new_strategy_event = bool(new_strategy_event_keys)
 
-        def remember_review(defer_seconds: float = 0.0) -> None:
+        def remember_review(defer_seconds: float = 0.0, mark_strategy_events: bool = False) -> None:
             self._set("ai_entry_review_monitor", {
                 "last_review_at": current_time.isoformat(),
                 "bar_key": bar_key,
@@ -1538,6 +1560,7 @@ class AITradingAnalyst:
                 "spread_points": spread_now,
                 "atr14_usd": atr_now,
                 "trigger_reasons": list(review_trigger_reasons),
+                "strategy_event_keys": strategy_event_keys if mark_strategy_events else list(monitor.get("strategy_event_keys", [])),
                 "defer_until": (
                     (current_time + timedelta(seconds=max(0.0, defer_seconds))).isoformat()
                     if defer_seconds > 0 else None
@@ -1627,14 +1650,16 @@ class AITradingAnalyst:
             not in old_news_signatures
             for row in fresh_news_rows if isinstance(row, dict)
         )
-        event_trigger = new_bar_structure_event or price_event or spread_event or volatility_event or news_event
+        event_trigger = new_bar_structure_event or price_event or spread_event or volatility_event or news_event or new_strategy_event
         should_review = first_review or periodic_due or event_trigger
         if isinstance(cache, dict) and cache.get("decision") and not should_review:
             result = dict(cache["decision"])
             result["_cache_hit"] = True
             result["_next_review_in_seconds"] = max(0.0, periodic_interval - seconds_since_review)
             return result
-        if isinstance(cache, dict) and cache.get("decision") and seconds_since_review < min_gap:
+        strategy_event_min_gap = min(60.0, float(min_gap))
+        strategy_event_ready = new_strategy_event and seconds_since_review >= strategy_event_min_gap
+        if isinstance(cache, dict) and cache.get("decision") and seconds_since_review < min_gap and not strategy_event_ready:
             deferred = self._no_trade(
                 f"NO ENTRY: a material market event was detected, but the AI re-review is rate-spaced. "
                 f"The next decision review is allowed in approximately {max(0.0, min_gap - seconds_since_review):.0f} seconds. "
@@ -1652,6 +1677,7 @@ class AITradingAnalyst:
         if spread_event: review_trigger_reasons.append("spread_expansion")
         if volatility_event: review_trigger_reasons.append("ATR_regime_change")
         if news_event: review_trigger_reasons.append("new_GDELT_headline")
+        if new_strategy_event: review_trigger_reasons.append("new_strategy_brain_trigger:" + ",".join(new_strategy_event_keys[:5]))
         if periodic_due: review_trigger_reasons.append("scheduled_review")
         required = {"M5":30,"M15":30,"H1":20,"H4":20}
         missing = [f"{tf} {summaries.get(tf,{}).get('closed_candles',0)}/{n} closed candles"
@@ -1794,7 +1820,7 @@ class AITradingAnalyst:
                            "_bar_key":bar_key,"_cache_hit":False})
             self._set("ai_market_decision_cache",{"bar_key":bar_key,"decision":result,
                                                    "generated_at":result["_generated_at"]})
-            remember_review(0.0)
+            remember_review(0.0, mark_strategy_events=True)
             self._set("ai_latest_analysis",result)
             action = str(result.get("action","no_trade")).lower()
             title = f"AI thesis: {action.upper()} XAUUSD" if action in {"buy","sell"} else "NO ENTRY — analyst is waiting"
