@@ -1,0 +1,383 @@
+"""Deterministic XAUUSD strategy radar.
+
+Observational only: candidates never place orders or override the existing
+AI analyst, deterministic risk engine, demo-only gates or account-owner controls.
+Only fully completed broker candles are evaluated; missing external inputs are
+reported rather than guessed.
+"""
+from __future__ import annotations
+
+import math
+from datetime import datetime, time, timedelta, timezone
+from statistics import mean, pstdev
+from typing import Any
+from zoneinfo import ZoneInfo
+
+SECONDS = {"M1":60,"M5":300,"M15":900,"H1":3600,"H4":14400,"D1":86400}
+CATALOG = (
+ {"id":"S01","name":"50/100 SMA crossover","status":"active","tf":"D1"},
+ {"id":"S02","name":"200 EMA slope + 50 EMA pullback","status":"active","tf":"H4"},
+ {"id":"S03","name":"9 SMA / 20 EMA momentum","status":"active","tf":"H4"},
+ {"id":"S04","name":"20/50/190 EMA alignment","status":"active","tf":"H1"},
+ {"id":"S05","name":"RSI 50-line continuation","status":"active","tf":"H4"},
+ {"id":"S06","name":"Liquidity sweep + displacement + FVG","status":"active","tf":"M5"},
+ {"id":"S07","name":"Order-block retest + structure break proxy","status":"active","tf":"H1"},
+ {"id":"S08","name":"London / New York kill-zone reversal","status":"active","tf":"M5"},
+ {"id":"S09","name":"78.6% trend retracement","status":"active","tf":"H4"},
+ {"id":"S10","name":"Monday range / mid-week expansion","status":"active","tf":"D1"},
+ {"id":"S11","name":"Asian session range breakout","status":"active","tf":"M15"},
+ {"id":"S12","name":"Bollinger / ATR squeeze expansion","status":"active","tf":"H1"},
+ {"id":"S13","name":"Trendline + horizontal confluence","status":"research_only","tf":"H4"},
+ {"id":"S14","name":"190 EMA + daily swing breakout","status":"active","tf":"D1"},
+ {"id":"S15","name":"DXY / gold divergence","status":"data_dependent","tf":"H1"},
+ {"id":"S16","name":"10Y real-yield rejection","status":"context_only","tf":"D1"},
+ {"id":"S17","name":"Gold / silver confirmation","status":"data_dependent","tf":"H1"},
+ {"id":"S18","name":"Post-CPI / NFP second wave","status":"data_dependent","tf":"M5"},
+ {"id":"S19","name":"Session VWAP mean reversion","status":"active","tf":"M5"},
+ {"id":"S20","name":"First-touch round-number rejection","status":"active","tf":"H1"},
+ {"id":"S21","name":"Donchian / Turtle 20- and 55-day breakout","status":"active","tf":"D1"},
+ {"id":"S22","name":"LBMA auction-fix anomaly","status":"data_dependent","tf":"M5"},
+ {"id":"S23","name":"NR7 daily compression breakout","status":"active","tf":"D1"},
+ {"id":"S24","name":"XAU/XAG cointegration / OU spread","status":"data_dependent","tf":"D1"},
+ {"id":"S25","name":"Volatility-adaptive allocator","status":"context_only","tf":"H4"},
+)
+CATALOG_BY_ID = {x["id"]: x for x in CATALOG}
+
+
+def _utc(value: datetime | None) -> datetime:
+    if value is None: return datetime.now(timezone.utc)
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _bars(rows: list[Any] | None, tf: str, now: datetime) -> list[dict[str, Any]]:
+    """Drop the forming candle (MT5 bar index 0) and reject malformed OHLC."""
+    result=[]
+    for row in rows or []:
+        stamp=getattr(row,"timestamp",None)
+        if stamp is None and isinstance(row,dict): stamp=row.get("timestamp") or row.get("time")
+        if stamp is None: continue
+        stamp=_utc(stamp)
+        if stamp+timedelta(seconds=SECONDS[tf])>now: continue
+        try:
+            bar={"time":stamp,"open":float(row.get("open") if isinstance(row,dict) else row.open),
+                 "high":float(row.get("high") if isinstance(row,dict) else row.high),
+                 "low":float(row.get("low") if isinstance(row,dict) else row.low),
+                 "close":float(row.get("close") if isinstance(row,dict) else row.close),
+                 "volume":float((row.get("volume") if isinstance(row,dict) else getattr(row,"volume",0)) or 0)}
+        except (TypeError,ValueError,AttributeError): continue
+        if not all(math.isfinite(bar[k]) and bar[k]>0 for k in ("open","high","low","close")): continue
+        if bar["high"]<max(bar["open"],bar["close"]) or bar["low"]>min(bar["open"],bar["close"]) or bar["low"]>bar["high"]: continue
+        result.append(bar)
+    result.sort(key=lambda x:x["time"])
+    if any(b["time"]<=a["time"] for a,b in zip(result,result[1:])):
+        raise ValueError(f"Duplicate/non-monotonic {tf} candle timestamps")
+    return result
+
+
+def _sma(v:list[float],n:int)->float|None:
+    return sum(v[-n:])/n if n>0 and len(v)>=n else None
+
+
+def _ema_series(v:list[float],n:int)->list[float]:
+    if not v:return []
+    a=2/(n+1);out=[v[0]]
+    for x in v[1:]:out.append(a*x+(1-a)*out[-1])
+    return out
+
+
+def _ema(v:list[float],n:int)->float|None:
+    return _ema_series(v,n)[-1] if len(v)>=n else None
+
+
+def _rsi(v:list[float],n:int=14)->float|None:
+    if len(v)<=n:return None
+    d=[v[i]-v[i-1] for i in range(len(v)-n,len(v))]
+    g=sum(max(x,0) for x in d)/n;l=sum(max(-x,0) for x in d)/n
+    return 100.0 if l==0 and g>0 else (50.0 if l==0 else 100-100/(1+g/l))
+
+
+def _atr(b:list[dict[str,Any]],n:int=14)->float|None:
+    if len(b)<n+1:return None
+    tr=[max(x["high"]-x["low"],abs(x["high"]-p["close"]),abs(x["low"]-p["close"])) for p,x in zip(b[-n-1:-1],b[-n:])]
+    return sum(tr)/len(tr) if tr else None
+
+
+def _reject(x:dict[str,Any],side:str)->bool:
+    span=max(x["high"]-x["low"],1e-9);body=abs(x["close"]-x["open"])
+    lw=min(x["open"],x["close"])-x["low"];uw=x["high"]-max(x["open"],x["close"])
+    return x["close"]>x["open"] and lw>=max(body*.7,span*.2) if side=="buy" else x["close"]<x["open"] and uw>=max(body*.7,span*.2)
+
+
+def _signal(sid:str,side:str,tf:str,bar:dict[str,Any],entry:float,stop:float,reason:str,rr:float=2.0,level:float|None=None)->dict[str,Any]|None:
+    risk=abs(entry-stop)
+    if not math.isfinite(risk) or risk<=0:return None
+    target=entry+risk*rr if side=="buy" else entry-risk*rr
+    return {"strategy_id":sid,"strategy":CATALOG_BY_ID[sid]["name"],"direction":side,"timeframe":tf,
+            "state":"TRIGGERED","source_bar_at":bar["time"].isoformat(),"reference_entry":round(entry,2),
+            "reference_stop":round(stop,2),"reference_target":round(target,2),"reference_risk_reward":rr,
+            "trigger_level":round(level,2) if level is not None else None,"rationale":reason[:800],
+            "invalidation":f"Price invalidates the setup beyond {stop:.2f}.","data_source":"MT5 broker XAUUSD completed OHLC",
+            "is_order":False}
+
+
+def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_spread:float)->tuple[list[dict[str,Any]],dict[str,Any]]:
+    out=[];notes=[]
+    m5,m15,h1,h4,d1=(b.get(x,[]) for x in ("M5","M15","H1","H4","D1"))
+    # S01: daily 50/100 SMA directional cross.
+    if len(d1)>=105:
+        c=[x["close"] for x in d1];f0,f1=_sma(c[:-1],50),_sma(c,50);s0,s1=_sma(c[:-1],100),_sma(c,100);a=_atr(d1)
+        if a and None not in (f0,f1,s0,s1):
+            if f0<=s0 and f1>s1:
+                q=_signal("S01","buy","D1",d1[-1],d1[-1]["close"],d1[-1]["close"]-2.5*a,"Completed D1 50 SMA crossed above 100 SMA.",2.5)
+                if q:out.append(q)
+            elif f0>=s0 and f1<s1:
+                q=_signal("S01","sell","D1",d1[-1],d1[-1]["close"],d1[-1]["close"]+2.5*a,"Completed D1 50 SMA crossed below 100 SMA.",2.5)
+                if q:out.append(q)
+    # S02: H4 200 EMA slope + 50 EMA touch/rejection.
+    if len(h4)>=215:
+        c=[x["close"] for x in h4];e50=_ema(c,50);e200=_ema_series(c,200);a=_atr(h4);z=h4[-1]
+        if a and e50 and len(e200)>=11 and abs(z["close"]-e50)<=.55*a:
+            if e200[-1]>e200[-11] and z["close"]>e200[-1] and _reject(z,"buy"):
+                q=_signal("S02","buy","H4",z,z["close"],z["low"]-.5*a,"Rising H4 EMA200; pullback touched EMA50 and bullishly rejected.",2.5)
+                if q:out.append(q)
+            elif e200[-1]<e200[-11] and z["close"]<e200[-1] and _reject(z,"sell"):
+                q=_signal("S02","sell","H4",z,z["close"],z["high"]+.5*a,"Falling H4 EMA200; pullback touched EMA50 and bearishly rejected.",2.5)
+                if q:out.append(q)
+    # S03: H4 9 SMA / 20 EMA cross.
+    if len(h4)>=30:
+        c=[x["close"] for x in h4];f0,f1=_sma(c[:-1],9),_sma(c,9);e0,e1=_ema(c[:-1],20),_ema(c,20);a=_atr(h4);z=h4[-1]
+        if a and None not in (f0,f1,e0,e1):
+            if f0<=e0 and f1>e1 and z["close"]>max(f1,e1):
+                q=_signal("S03","buy","H4",z,z["close"],z["close"]-2*a,"H4 9 SMA crossed above 20 EMA; confirmation closed above both.",2.5)
+                if q:out.append(q)
+            elif f0>=e0 and f1<e1 and z["close"]<min(f1,e1):
+                q=_signal("S03","sell","H4",z,z["close"],z["close"]+2*a,"H4 9 SMA crossed below 20 EMA; confirmation closed below both.",2.5)
+                if q:out.append(q)
+    # S04: 20/50/190 EMA alignment.
+    if len(h1)>=205:
+        c=[x["close"] for x in h1];e20,e50,e190=(_ema(c,n) for n in (20,50,190));a=_atr(h1);z=h1[-1]
+        if a and None not in (e20,e50,e190):
+            if z["close"]>e20>e50>e190:
+                q=_signal("S04","buy","H1",z,z["close"],min(e50,z["low"])-.5*a,"H1 price and EMAs are stacked 20 > 50 > 190.",2.5)
+                if q:out.append(q)
+            elif z["close"]<e20<e50<e190:
+                q=_signal("S04","sell","H1",z,z["close"],max(e50,z["high"])+.5*a,"H1 price and EMAs are stacked 20 < 50 < 190.",2.5)
+                if q:out.append(q)
+    # S05: RSI reclaim of 50 in direction of H4 EMA200.
+    if len(h4)>=210:
+        c=[x["close"] for x in h4];e200=_ema(c,200);r0,r1=_rsi(c[:-1]),_rsi(c);a=_atr(h4);z=h4[-1]
+        if a and e200 and r0 is not None and r1 is not None:
+            if z["close"]>e200 and 45<=r0<=52 and r1>50 and _reject(z,"buy"):
+                q=_signal("S05","buy","H4",z,z["close"],z["low"]-a,"H4 price above EMA200; RSI reclaimed 50 after pullback.",2.25)
+                if q:out.append(q)
+            elif z["close"]<e200 and 48<=r0<=55 and r1<50 and _reject(z,"sell"):
+                q=_signal("S05","sell","H4",z,z["close"],z["high"]+a,"H4 price below EMA200; RSI lost 50 after bounce.",2.25)
+                if q:out.append(q)
+    # S06: previous-day liquidity sweep, displacement and FVG.
+    if len(m5)>=20 and len(d1)>=2 and spread<=max_scalp_spread:
+        pdh,pdl=d1[-2]["high"],d1[-2]["low"];a,b0,c=m5[-3:];atr=_atr(m5)
+        if atr:
+            swept_low=min(x["low"] for x in m5[-8:-1])<pdl and c["close"]>pdl
+            swept_high=max(x["high"] for x in m5[-8:-1])>pdh and c["close"]<pdh
+            bull_gap=c["low"]>a["high"] and b0["close"]>b0["open"] and abs(b0["close"]-b0["open"])>=.65*atr
+            bear_gap=c["high"]<a["low"] and b0["close"]<b0["open"] and abs(b0["close"]-b0["open"])>=.65*atr
+            if swept_low and bull_gap:
+                entry=(c["low"]+a["high"])/2;sl=min(x["low"] for x in m5[-8:])-.15*atr
+                if abs(c["close"]-entry)<=1.25*atr:
+                    q=_signal("S06","buy","M5",c,entry,sl,"PDL swept/reclaimed; bullish displacement left a three-candle FVG. Entry reference is its midpoint.",3.0)
+                    if q:out.append(q)
+            elif swept_high and bear_gap:
+                entry=(c["high"]+a["low"])/2;sl=max(x["high"] for x in m5[-8:])+.15*atr
+                if abs(c["close"]-entry)<=1.25*atr:
+                    q=_signal("S06","sell","M5",c,entry,sl,"PDH swept/rejected; bearish displacement left a three-candle FVG. Entry reference is its midpoint.",3.0)
+                    if q:out.append(q)
+    # S07: objective order-block proxy: range displacement, last opposite candle, retest.
+    if len(h1)>=30:
+        z=h1[-1];a=_atr(h1);prior=h1[-12:-1]
+        bear=next((x for x in reversed(h1[-8:-1]) if x["close"]<x["open"]),None)
+        bull=next((x for x in reversed(h1[-8:-1]) if x["close"]>x["open"]),None)
+        if a and bear:
+            broken=max(x["high"] for x in prior)<z["close"] and z["close"]-z["open"]>=1.2*a
+            if broken and z["low"]<=bear["high"] and z["close"]>bear["high"]:
+                q=_signal("S07","buy","H1",z,z["close"],bear["low"]-.25*a,"Bullish range displacement followed by reclaim of last bearish candle zone (mechanical OB proxy).",2.5)
+                if q:out.append(q)
+        if a and bull:
+            broken=min(x["low"] for x in prior)>z["close"] and z["open"]-z["close"]>=1.2*a
+            if broken and z["high"]>=bull["low"] and z["close"]<bull["low"]:
+                q=_signal("S07","sell","H1",z,z["close"],bull["high"]+.25*a,"Bearish range displacement followed by rejection of last bullish candle zone (mechanical OB proxy).",2.5)
+                if q:out.append(q)
+    # S08: stop-run reversal only inside NY-local kill zones (DST-aware).
+    if len(m5)>=25 and spread<=max_scalp_spread:
+        z=m5[-1];local=now.astimezone(ZoneInfo("America/New_York"));t=local.time()
+        active=time(2,0)<=t<time(5,0) or time(8,30)<=t<time(11,30)
+        if active:
+            prior=m5[-21:-1];hi=max(x["high"] for x in prior);lo=min(x["low"] for x in prior);a=_atr(m5)
+            if a and z["high"]>hi and z["close"]<hi and _reject(z,"sell"):
+                q=_signal("S08","sell","M5",z,z["close"],z["high"]+.35*a,"During New York-local kill zone, price swept recent M5 highs and closed back below.",2.5)
+                if q:out.append(q)
+            elif a and z["low"]<lo and z["close"]>lo and _reject(z,"buy"):
+                q=_signal("S08","buy","M5",z,z["close"],z["low"]-.35*a,"During New York-local kill zone, price swept recent M5 lows and closed back above.",2.5)
+                if q:out.append(q)
+    # S09: 78.6% H4 impulse retracement + aligned EMA trend.
+    if len(h4)>=55:
+        w=h4[-40:];hb=max(w,key=lambda x:x["high"]);lb=min(w,key=lambda x:x["low"]);c=[x["close"] for x in h4]
+        e20,e50=_ema(c,20),_ema(c,50);a=_atr(h4);z=h4[-1]
+        if a and e20 and e50 and hb["high"]>lb["low"]:
+            if lb["time"]<hb["time"] and e20>e50:
+                level=hb["high"]-(hb["high"]-lb["low"])*.786
+                if abs(z["low"]-level)<=.25*a and _reject(z,"buy"):
+                    q=_signal("S09","buy","H4",z,z["close"],lb["low"]-.25*a,"Aligned H4 uptrend rejected its 78.6% impulse retracement.",2.5,level)
+                    if q:out.append(q)
+            elif hb["time"]<lb["time"] and e20<e50:
+                level=lb["low"]+(hb["high"]-lb["low"])*.786
+                if abs(z["high"]-level)<=.25*a and _reject(z,"sell"):
+                    q=_signal("S09","sell","H4",z,z["close"],hb["high"]+.25*a,"Aligned H4 downtrend rejected its 78.6% impulse retracement.",2.5,level)
+                    if q:out.append(q)
+    # S10: Tuesday/Wednesday close beyond Monday's range.
+    if len(d1)>=8:
+        z=d1[-1];week=z["time"].isocalendar()[:2];monday=next((x for x in d1[:-1] if x["time"].isocalendar()[:2]==week and x["time"].weekday()==0),None);a=_atr(d1)
+        if monday and a and z["time"].weekday() in (1,2):
+            if z["close"]>monday["high"] and z["close"]>z["open"]:
+                q=_signal("S10","buy","D1",z,z["close"],monday["high"]-.25*a,"Completed Tuesday/Wednesday close expanded above Monday's weekly range.",2.0)
+                if q:out.append(q)
+            elif z["close"]<monday["low"] and z["close"]<z["open"]:
+                q=_signal("S10","sell","D1",z,z["close"],monday["low"]+.25*a,"Completed Tuesday/Wednesday close expanded below Monday's weekly range.",2.0)
+                if q:out.append(q)
+    # S11: Asian range breakout on M15 (UTC window; documented as a configurable proxy).
+    if len(m15)>=40 and spread<=max_scalp_spread:
+        z=m15[-1];asia=[x for x in m15 if x["time"].date()==z["time"].date() and time(0,0)<=x["time"].time()<time(7,0)];a=_atr(m15)
+        vol=[x["volume"] for x in m15[-21:-1] if x["volume"]>0];vr=z["volume"]/mean(vol) if vol and z["volume"]>0 else 0
+        if a and len(asia)>=12 and time(7,0)<=now.time()<time(12,0):
+            hi=max(x["high"] for x in asia);lo=min(x["low"] for x in asia)
+            if z["close"]>hi and z["close"]>z["open"] and vr>=1.2:
+                q=_signal("S11","buy","M15",z,z["close"],(hi+lo)/2,"M15 close broke UTC Asian range with tick-volume at least 1.2x its prior-20-bar average.",2.0)
+                if q:out.append(q)
+            elif z["close"]<lo and z["close"]<z["open"] and vr>=1.2:
+                q=_signal("S11","sell","M15",z,z["close"],(hi+lo)/2,"M15 close broke UTC Asian range with tick-volume at least 1.2x its prior-20-bar average.",2.0)
+                if q:out.append(q)
+    # S12: Bollinger width / ATR compression then range break.
+    if len(h1)>=45:
+        z=h1[-1];c=[x["close"] for x in h1];sd=pstdev(c[-21:-1]) if len(c[-21:-1])==20 else None;mid=_sma(c[:-1],20);a=_atr(h1)
+        vol=[x["volume"] for x in h1[-21:-1] if x["volume"]>0];vr=z["volume"]/mean(vol) if vol and z["volume"]>0 else 0
+        if a and sd is not None and mid and 2*sd<1.5*a and vr>=1.2:
+            hi=max(x["high"] for x in h1[-21:-1]);lo=min(x["low"] for x in h1[-21:-1])
+            if z["close"]>hi:
+                q=_signal("S12","buy","H1",z,z["close"],z["close"]-1.5*a,"H1 Bollinger-width/ATR compression preceded a close above the 20-bar range with volume confirmation.",2.5)
+                if q:out.append(q)
+            elif z["close"]<lo:
+                q=_signal("S12","sell","H1",z,z["close"],z["close"]+1.5*a,"H1 Bollinger-width/ATR compression preceded a close below the 20-bar range with volume confirmation.",2.5)
+                if q:out.append(q)
+    notes.append("S13 diagonal trendline logic remains research-only until pivot/line-fit parameters are frozen and validated.")
+    # S14: 190 EMA + D1 20-day level breakout + RSI band.
+    if len(d1)>=205:
+        z=d1[-1];c=[x["close"] for x in d1];e190=_ema(c,190);r=_rsi(c);a=_atr(d1)
+        hi=max(x["high"] for x in d1[-21:-1]);lo=min(x["low"] for x in d1[-21:-1])
+        if a and e190 and r is not None:
+            if z["close"]>hi and z["close"]>e190 and 50<=r<=70:
+                q=_signal("S14","buy","D1",z,z["close"],hi-1.5*a,"D1 break above 20-day high, above EMA190, RSI 50-70.",2.5)
+                if q:out.append(q)
+            elif z["close"]<lo and z["close"]<e190 and 30<=r<=50:
+                q=_signal("S14","sell","D1",z,z["close"],lo+1.5*a,"D1 break below 20-day low, below EMA190, RSI 30-50.",2.5)
+                if q:out.append(q)
+    # S19: M5 session VWAP; broker tick volume is not consolidated exchange volume.
+    if len(m5)>=65 and spread<=max_scalp_spread:
+        today=[x for x in m5 if x["time"].date()==now.date()]
+        sample=today[-60:]
+        if len(sample)>=25 and all(x["volume"]>0 for x in sample):
+            w=[x["volume"] for x in sample];p=[(x["high"]+x["low"]+x["close"])/3 for x in sample];total=sum(w)
+            vwap=sum(x*y for x,y in zip(p,w))/total if total else 0
+            sd=math.sqrt(sum(y*(x-vwap)**2 for x,y in zip(p,w))/total) if total else 0
+            z=sample[-1];a=_atr(sample)
+            if sd>0 and a:
+                if z["close"]<vwap-2.5*sd and _reject(z,"buy"):
+                    q=_signal("S19","buy","M5",z,z["close"],z["low"]-.5*a,"M5 price extended below VWAP-2.5 weighted SD and printed bullish rejection; tick-volume VWAP proxy.",max(.8,(vwap-z["close"])/a))
+                    if q and q["reference_target"]<=vwap+0.1*a:out.append(q)
+                elif z["close"]>vwap+2.5*sd and _reject(z,"sell"):
+                    q=_signal("S19","sell","M5",z,z["close"],z["high"]+.5*a,"M5 price extended above VWAP+2.5 weighted SD and printed bearish rejection; tick-volume VWAP proxy.",max(.8,(z["close"]-vwap)/a))
+                    if q and q["reference_target"]>=vwap-0.1*a:out.append(q)
+    # S20: first observed test of $50/$100 handle plus extreme RSI/rejection.
+    if len(h1)>=35:
+        z=h1[-1];r=_rsi([x["close"] for x in h1]);a=_atr(h1)
+        if a and r is not None:
+            for step in (50.0,100.0):
+                level=round(z["close"]/step)*step
+                already=any(x["low"]<=level<=x["high"] for x in h1[-21:-1])
+                near=abs(z["close"]-level)<=.25*a or z["low"]<=level<=z["high"]
+                if already or not near:continue
+                if r<25 and _reject(z,"buy"):
+                    q=_signal("S20","buy","H1",z,z["close"],min(z["low"],level-.35*a),"First observed H1 test of a psychological round level, RSI<25, bullish rejection; testable hypothesis, not evidence of institutional orders.",2.5,level)
+                    if q:out.append(q)
+                elif r>75 and _reject(z,"sell"):
+                    q=_signal("S20","sell","H1",z,z["close"],max(z["high"],level+.35*a),"First observed H1 test of a psychological round level, RSI>75, bearish rejection; testable hypothesis, not evidence of institutional orders.",2.5,level)
+                    if q:out.append(q)
+                break
+    # S21: Donchian/Turtle close beyond previous 20/55 D1 range.
+    if len(d1)>=60:
+        z=d1[-1];a=_atr(d1)
+        if a:
+            for n in (20,55):
+                w=d1[-n-1:-1];hi=max(x["high"] for x in w);lo=min(x["low"] for x in w)
+                if z["close"]>hi:
+                    q=_signal("S21","buy","D1",z,z["close"],z["close"]-2*a,f"Completed D1 close broke prior {n}-day Donchian high; initial stop reference 2 ATR.",3.0)
+                    if q:out.append(q)
+                elif z["close"]<lo:
+                    q=_signal("S21","sell","D1",z,z["close"],z["close"]+2*a,f"Completed D1 close broke prior {n}-day Donchian low; initial stop reference 2 ATR.",3.0)
+                    if q:out.append(q)
+    # S23: NR7 daily compression followed by an M15 breakout.
+    if len(d1)>=8 and len(m15)>=30:
+        nr=d1[-1];ranges=[x["high"]-x["low"] for x in d1[-8:-1]];z=m15[-1]
+        if ranges and nr["high"]-nr["low"]<min(ranges):
+            if z["close"]>nr["high"]:
+                q=_signal("S23","buy","M15",z,z["close"],nr["low"],"D1 range was narrowest of seven sessions; completed M15 close broke its high.",2.5)
+                if q:out.append(q)
+            elif z["close"]<nr["low"]:
+                q=_signal("S23","sell","M15",z,z["close"],nr["high"],"D1 range was narrowest of seven sessions; completed M15 close broke its low.",2.5)
+                if q:out.append(q)
+    notes.extend([
+      "S15 needs a current DXY/valid proxy series; FRED broad-dollar index is not ICE DXY and is not used as an intraday trigger.",
+      "S16 FRED real yields are slow macro context, not a real-time yield-sweep trigger.",
+      "S17/S24 are disabled until a permitted XAGUSD reference series and cointegration validation exist; BULLIONYX execution remains XAUUSD-only.",
+      "S18 needs scheduled event times, first-print actual/consensus and verified release data; headline text alone cannot trigger it.",
+      "S22 needs official LBMA auction benchmark values; broker spot candles alone are insufficient."
+    ])
+    atrs=[_atr(h4[:i]) for i in range(25,len(h4)+1)] if len(h4)>=40 else []
+    atrs=[x for x in atrs if x is not None];current=_atr(h4) if h4 else None
+    pct=sum(x<=current for x in atrs)/len(atrs) if atrs and current is not None else None
+    regime=("extreme_realized_volatility",.25) if pct is not None and pct>=.95 else (("elevated_realized_volatility",.5) if pct is not None and pct>=.8 else (("compressed_realized_volatility",.75) if pct is not None and pct<=.2 else ("normal_realized_volatility",1.0)))
+    coverage={tf:{"closed_bars":len(b.get(tf,[])),"required":n,"ready":len(b.get(tf,[]))>=n} for tf,n in {"M5":30,"M15":30,"H1":30,"H4":215,"D1":205}.items()}
+    return out,{"coverage":coverage,"regime":{"label":regime[0],"risk_multiplier":regime[1],"atr_percentile":round(pct,3) if pct is not None else None,"source":"XAUUSD H4 ATR percentile; realized-volatility proxy, NOT GVZ"},"notes":notes}
+
+
+def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]|None=None,*,now:datetime|None=None,spread_price:float=0.0,max_scalp_spread_price:float=.20)->dict[str,Any]:
+    """Evaluate the catalogue; emit one state transition per source candle."""
+    now=_utc(now);previous_state=previous_state if isinstance(previous_state,dict) else {}
+    bars={tf:_bars(candles.get(tf),tf,now) for tf in SECONDS if tf in candles}
+    raw,detail=_detect(bars,now,max(0,float(spread_price)),max(0,float(max_scalp_spread_price)))
+    old=previous_state.get("strategy_states",{}) if isinstance(previous_state.get("strategy_states"),dict) else {}
+    detected={x["strategy_id"]:x for x in raw};states={};transitions=[];visible=[]
+    for definition in CATALOG:
+        sid=definition["id"];prior=old.get(sid,{}) if isinstance(old.get(sid),dict) else {};candidate=detected.get(sid)
+        if candidate:
+            key="|".join((sid,candidate["direction"],candidate["timeframe"],candidate["source_bar_at"]))
+            current={**candidate,"event_key":key,"last_transition_at":now.isoformat()}
+            if prior.get("event_key")!=key:
+                transitions.append({**candidate,"transition":f"{prior.get('state','IDLE')}->TRIGGERED","event_key":key})
+            states[sid]=current;visible.append(current);continue
+        pstate=str(prior.get("state","IDLE"));stamp=None
+        try:stamp=datetime.fromisoformat(str(prior.get("source_bar_at","")).replace("Z","+00:00"))
+        except (TypeError,ValueError):pass
+        tf=str(prior.get("timeframe") or definition.get("tf") or "M15")
+        expired=bool(stamp and (now-stamp).total_seconds()>2*SECONDS.get(tf,900))
+        if pstate in {"ARMED","TRIGGERED"} and expired:
+            current={**prior,"state":"INVALIDATED","last_transition_at":now.isoformat(),"rationale":"Signal source bar expired without a new confirming trigger."}
+            if pstate=="ARMED":transitions.append({**current,"transition":"ARMED->INVALIDATED"})
+            states[sid]=current
+        elif pstate=="TRIGGERED" and stamp and (now-stamp).total_seconds()<=SECONDS.get(tf,900)*2:
+            states[sid]=prior;visible.append(prior)
+        else:
+            states[sid]={"strategy_id":sid,"strategy":definition["name"],"state":"IDLE","timeframe":definition["tf"]}
+    return {"version":"1.0.0","symbol":"XAUUSD","updated_at":now.isoformat(),"mode":"shadow_strategy_radar",
+            "orders_submitted":False,"catalogue_size":len(CATALOG),
+            "active_rule_count":sum(x["status"]=="active" for x in CATALOG),
+            "strategy_states":states,"candidates":visible,"transitions":transitions,
+            "realized_volatility_regime":detail["regime"],"data_coverage":detail["coverage"],"notes":detail["notes"]}
