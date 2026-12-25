@@ -278,6 +278,11 @@ def compute_mt5_metrics_from_deals(
         "closing_deal_pnl_usd": round(sum(row["closing_deal_pnl"] for row in completed), 2),
         "broker_account": account,
         "broker_balance_minus_reconstructed_equity": balance_delta,
+        "equity_baseline_method": (
+            "First-sync broker balance less net synced XAUUSD position P&L over the "
+            "configured history lookback. Deposits, withdrawals and non-XAUUSD "
+            "account activity remain visible in the broker-balance difference."
+        ),
         "equity_curve": equity_curve,
         "sharpe_method": "annualized daily realized returns; undefined with fewer than two trading days",
         "computed_at": datetime.now(timezone.utc).isoformat(),
@@ -374,6 +379,8 @@ class MT5TradeSynchronizer:
         # Persist first, then reconcile from the durable complete set. Every
         # re-fetch is an upsert keyed by the immutable MT5 deal ticket.
         rows_upserted = self.journal.upsert_mt5_deals(history)
+        targeted_history_deals_received = 0
+        targeted_deal_rows_upserted = 0
         all_deals = self.journal.get_mt5_deals(symbol=XAUUSD_CANONICAL)
         grouped = _group_deals(all_deals)
 
@@ -551,7 +558,8 @@ class MT5TradeSynchronizer:
                         continue
                     if not position_deals:
                         continue
-                    self.journal.upsert_mt5_deals(position_deals)
+                    targeted_history_deals_received += len(position_deals)
+                    targeted_deal_rows_upserted += self.journal.upsert_mt5_deals(position_deals)
                     targeted_groups = _group_deals(position_deals)
                     for targeted_id, targeted_rows in targeted_groups.items():
                         grouped[targeted_id] = targeted_rows
@@ -613,9 +621,11 @@ class MT5TradeSynchronizer:
             "last_success_at": now.isoformat(),
             "history_start": history_start.isoformat(),
             "history_end": now.isoformat(),
-            "history_deals_received": len(history),
-            "deal_rows_upserted": rows_upserted,
-            "persisted_deal_count": len(all_deals),
+            "history_deals_received": len(history) + targeted_history_deals_received,
+            "bulk_history_deals_received": len(history),
+            "targeted_history_deals_received": targeted_history_deals_received,
+            "deal_rows_upserted": rows_upserted + targeted_deal_rows_upserted,
+            "persisted_deal_count": len(self.journal.get_mt5_deals(symbol=XAUUSD_CANONICAL)),
             "open_positions": len(positions),
             "open_position_ids": sorted(active_history_ids),
             "open_position_tickets": sorted(live_positions),
