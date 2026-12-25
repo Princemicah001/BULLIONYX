@@ -40,13 +40,14 @@ def test_dashboard_refresh_is_independent_when_market_price_is_unavailable():
     assert "Quote unavailable · market may be closed or data stale" in html
     assert "Stream connected · waiting for a fresh XAUUSD tick" in html
     assert "if (m.type === 'error')" in html
-    assert "Fresh MT5 tick confirmed" in html
+    assert "Live · MT5 quote stream" in html
     assert "Market stream disconnected · reconnecting" in html
     assert "const [h, acc, px, pos, props, journal, perf, run] = values;" in html
 
     # Broker heartbeat and market-data freshness are separate states.
     error_block = html.split("if (m.type === 'error') {", 1)[1].split("return;", 1)[0]
     assert "setConnected(false)" not in error_block
+    assert "chartDataStatus" not in error_block
 
 
 def test_dashboard_maps_stale_broker_market_data_to_service_unavailable():
