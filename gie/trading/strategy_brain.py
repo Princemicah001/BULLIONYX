@@ -71,6 +71,9 @@ def _bars(rows: list[Any] | None, tf: str, now: datetime) -> list[dict[str, Any]
     result.sort(key=lambda x:x["time"])
     if any(b["time"]<=a["time"] for a,b in zip(result,result[1:])):
         raise ValueError(f"Duplicate/non-monotonic {tf} candle timestamps")
+    # A stale cached series must not create a fresh trigger after a terminal gap.
+    if result and (now - result[-1]["time"]).total_seconds() > 2 * SECONDS[tf] + 90:
+        return []
     return result
 
 
@@ -108,6 +111,15 @@ def _reject(x:dict[str,Any],side:str)->bool:
     return x["close"]>x["open"] and lw>=max(body*.7,span*.2) if side=="buy" else x["close"]<x["open"] and uw>=max(body*.7,span*.2)
 
 
+def _armed(sid:str,side:str,tf:str,bar:dict[str,Any],level:float,reason:str)->dict[str,Any]:
+    return {"strategy_id":sid,"strategy":CATALOG_BY_ID[sid]["name"],"direction":side,"timeframe":tf,
+            "state":"ARMED","source_bar_at":bar["time"].isoformat(),"reference_entry":None,
+            "reference_stop":None,"reference_target":None,"reference_risk_reward":None,
+            "trigger_level":round(float(level),2),"rationale":reason[:800],
+            "invalidation":"The market closes through the setup's structural invalidation boundary.",
+            "data_source":"MT5 broker XAUUSD completed OHLC","is_order":False}
+
+
 def _signal(sid:str,side:str,tf:str,bar:dict[str,Any],entry:float,stop:float,reason:str,rr:float=2.0,level:float|None=None)->dict[str,Any]|None:
     risk=abs(entry-stop)
     if not math.isfinite(risk) or risk<=0:return None
@@ -143,6 +155,10 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
             elif e200[-1]<e200[-11] and z["close"]<e200[-1] and _reject(z,"sell"):
                 q=_signal("S02","sell","H4",z,z["close"],z["high"]+.5*a,"Falling H4 EMA200; pullback touched EMA50 and bearishly rejected.",2.5)
                 if q:out.append(q)
+            elif e200[-1]>e200[-11] and z["close"]>e200[-1]:
+                out.append(_armed("S02","buy","H4",z,e50,"Bullish H4 200 EMA slope and price is retesting the 50 EMA; waiting for a completed bullish rejection candle."))
+            elif e200[-1]<e200[-11] and z["close"]<e200[-1]:
+                out.append(_armed("S02","sell","H4",z,e50,"Bearish H4 200 EMA slope and price is retesting the 50 EMA; waiting for a completed bearish rejection candle."))
     # S03: H4 9 SMA / 20 EMA cross.
     if len(h4)>=30:
         c=[x["close"] for x in h4];f0,f1=_sma(c[:-1],9),_sma(c,9);e0,e1=_ema(c[:-1],20),_ema(c,20);a=_atr(h4);z=h4[-1]
@@ -191,6 +207,10 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
                 if abs(c["close"]-entry)<=1.25*atr:
                     q=_signal("S06","sell","M5",c,entry,sl,"PDH swept/rejected; bearish displacement left a three-candle FVG. Entry reference is its midpoint.",3.0)
                     if q:out.append(q)
+            elif swept_low:
+                out.append(_armed("S06","buy","M5",c,pdl,"PDL has been swept and reclaimed; waiting for bullish displacement and a three-candle FVG before the setup triggers."))
+            elif swept_high:
+                out.append(_armed("S06","sell","M5",c,pdh,"PDH has been swept and rejected; waiting for bearish displacement and a three-candle FVG before the setup triggers."))
     # S07: objective order-block proxy: range displacement, last opposite candle, retest.
     if len(h1)>=30:
         z=h1[-1];a=_atr(h1);prior=h1[-12:-1]
@@ -255,6 +275,10 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
             elif z["close"]<lo and z["close"]<z["open"] and vr>=1.2:
                 q=_signal("S11","sell","M15",z,z["close"],(hi+lo)/2,"M15 close broke UTC Asian range with tick-volume at least 1.2x its prior-20-bar average.",2.0)
                 if q:out.append(q)
+            elif abs(z["close"]-hi)<=.25*a and z["close"]<=hi:
+                out.append(_armed("S11","buy","M15",z,hi,"Price is approaching the UTC Asian high; waiting for a completed M15 close above range with tick-volume confirmation."))
+            elif abs(z["close"]-lo)<=.25*a and z["close"]>=lo:
+                out.append(_armed("S11","sell","M15",z,lo,"Price is approaching the UTC Asian low; waiting for a completed M15 close below range with tick-volume confirmation."))
     # S12: Bollinger width / ATR compression then range break.
     if len(h1)>=45:
         z=h1[-1];c=[x["close"] for x in h1];sd=pstdev(c[-21:-1]) if len(c[-21:-1])==20 else None;mid=_sma(c[:-1],20);a=_atr(h1)
@@ -358,10 +382,13 @@ def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]
     for definition in CATALOG:
         sid=definition["id"];prior=old.get(sid,{}) if isinstance(old.get(sid),dict) else {};candidate=detected.get(sid)
         if candidate:
-            key="|".join((sid,candidate["direction"],candidate["timeframe"],candidate["source_bar_at"]))
+            if candidate.get("state") == "ARMED":
+                key="|".join((sid,candidate["direction"],candidate["timeframe"],str(candidate.get("trigger_level")),"ARMED"))
+            else:
+                key="|".join((sid,candidate["direction"],candidate["timeframe"],candidate["source_bar_at"],"TRIGGERED"))
             current={**candidate,"event_key":key,"last_transition_at":now.isoformat()}
             if prior.get("event_key")!=key:
-                transitions.append({**candidate,"transition":f"{prior.get('state','IDLE')}->TRIGGERED","event_key":key})
+                transitions.append({**candidate,"transition":f"{prior.get('state','IDLE')}->{candidate.get('state','TRIGGERED')}","event_key":key})
             states[sid]=current;visible.append(current);continue
         pstate=str(prior.get("state","IDLE"));stamp=None
         try:stamp=datetime.fromisoformat(str(prior.get("source_bar_at","")).replace("Z","+00:00"))
