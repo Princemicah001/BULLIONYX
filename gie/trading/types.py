@@ -190,6 +190,7 @@ class BrokerPosition:
     magic: int | None = None
     time: datetime | None = None
     updated_at: datetime | None = None
+    position_id: int | str | None = None  # MT5 POSITION_IDENTIFIER used by history deals
 
 
 @dataclass
