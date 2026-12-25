@@ -170,6 +170,7 @@ class BrokerDeal:
     time: datetime | None = None
     comment: str = ""
     reason: str = ""
+    fee: float = 0.0  # MT5 DEAL_FEE, separate from DEAL_COMMISSION
 
 
 @dataclass
