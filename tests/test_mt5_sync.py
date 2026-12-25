@@ -190,3 +190,73 @@ def test_missing_mt5_history_marks_ghost_for_review_then_backfills(tmp_path):
         await broker.disconnect()
 
     asyncio.run(scenario())
+
+def test_missing_position_uses_position_specific_mt5_history_fallback(tmp_path):
+    async def scenario():
+        class EmptyBulkHistoryBroker(MockBroker):
+            async def get_history_deals(
+                self,
+                start_time,
+                end_time=None,
+                symbol=None,
+                position_id=None,
+            ):
+                if position_id is None:
+                    return []
+                return await super().get_history_deals(
+                    start_time=start_time,
+                    end_time=end_time,
+                    symbol=symbol,
+                    position_id=position_id,
+                )
+
+        broker = EmptyBulkHistoryBroker()
+        await broker.connect()
+        journal = TradeJournal(
+            backend="sqlite",
+            sqlite_path=tmp_path / "position-filter.db",
+        )
+        settings = SimpleNamespace(
+            broker_type="mock",
+            mt5_server="",
+            mt5_history_lookback_days=365,
+        )
+        record = TradeRecord(
+            trade_id="position-filter-ghost",
+            symbol="XAUUSD",
+            direction=TradeDirection.BUY,
+            entry_price=3000.0,
+            position_size_lots=0.01,
+            status=TradeStatus.OPEN,
+            broker_position_ticket="701",
+            open_order_id="701",
+            created_at=datetime.now(timezone.utc) - timedelta(minutes=20),
+        )
+        await journal.write(record)
+        broker._deals.append(
+            _deal(
+                951,
+                701,
+                "out",
+                "sell",
+                price=3012.5,
+                profit=12.5,
+                at=datetime.now(timezone.utc),
+                order=952,
+            )
+        )
+
+        sync = MT5TradeSynchronizer(broker, journal, settings=settings)
+        result = await sync.sync_once()
+        reconciled = await journal.get_by_id("position-filter-ghost")
+
+        assert result["positions_missing_history"] == []
+        assert reconciled is not None
+        assert reconciled.status == TradeStatus.CLOSED
+        assert reconciled.close_price == 3012.5
+        assert reconciled.pnl_usd == 12.5
+        assert "951" in reconciled.metadata["mt5_close_deal_ids"]
+
+        await broker.disconnect()
+
+    asyncio.run(scenario())
