@@ -426,6 +426,10 @@ class MT5TradeSynchronizer:
                 await self.journal.update(record)
                 closed_updated += 1
 
+        # Refresh the open list after applying history-backed closures above;
+        # otherwise stale in-memory objects could overwrite newly reconciled P&L.
+        open_records = await self.journal.get_open_trades()
+
         # Reconcile local "open" rows absent from both MT5 positions and
         # pending orders. If history has no closing deal, close the ghost row
         # as an unmatched broker closure, but never fabricate a price or P&L.
