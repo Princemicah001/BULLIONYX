@@ -379,7 +379,25 @@ class MT5TradeSynchronizer:
 
         live_positions = {str(position.ticket): position for position in positions}
         pending_ids = {str(order.ticket) for order in pending_orders}
-        active_ids = set(live_positions)
+
+        # MT5 history uses POSITION_IDENTIFIER, which can differ from the
+        # current POSITION_TICKET after broker-side service operations. Keep
+        # both identifiers and correlate them through opening deal order IDs.
+        active_ids = {
+            str(position.position_id or position.ticket)
+            for position in positions
+        }
+        active_reference_ids: set[str] = set()
+        for position in positions:
+            active_reference_ids.add(str(position.ticket))
+            active_reference_ids.add(str(position.position_id or position.ticket))
+        active_history_ids: set[str] = set(active_ids)
+        for position_id, rows in grouped.items():
+            references = _group_refs(position_id, rows)
+            if references & active_reference_ids:
+                active_history_ids.add(position_id)
+                active_reference_ids.update(references)
+
         all_records: list[TradeRecord] = await self.journal.get_all(limit=50000)
         missing_history: list[str] = []
         closed_updated = 0
@@ -391,7 +409,7 @@ class MT5TradeSynchronizer:
             closing = [deal for deal in rows if deal.entry in CLOSING_ENTRIES]
             if not closing:
                 continue
-            if position_id in active_ids:
+            if position_id in active_history_ids:
                 partial_positions += 1
                 continue
             references = _group_refs(position_id, rows)
@@ -437,12 +455,26 @@ class MT5TradeSynchronizer:
             refs = _record_refs(record)
             if not refs:
                 continue
-            if refs & active_ids or refs & pending_ids:
+            if refs & active_reference_ids or refs & pending_ids:
                 continue
-            position_id = str(record.broker_position_ticket or record.metadata.get("mt5_position_id") or "")
-            rows = grouped.get(position_id, []) if position_id else []
-            closing = [deal for deal in rows if deal.entry in CLOSING_ENTRIES]
-            if closing:
+
+            # A local broker_order_id may be different from the current MT5
+            # position ticket. Match by every observed order/deal/position ID.
+            matching_groups = [
+                (position_id, rows)
+                for position_id, rows in grouped.items()
+                if refs & _group_refs(position_id, rows)
+            ]
+            matched_closure = next(
+                (
+                    (position_id, rows)
+                    for position_id, rows in matching_groups
+                    if any(deal.entry in CLOSING_ENTRIES for deal in rows)
+                ),
+                None,
+            )
+            if matched_closure is not None:
+                position_id, rows = matched_closure
                 self._apply_history_to_record(record, position_id, rows)
                 await self.journal.update(record)
             else:
@@ -475,7 +507,7 @@ class MT5TradeSynchronizer:
         if baseline is None:
             closed_deals_by_position = [
                 rows for position_id, rows in grouped.items()
-                if position_id not in active_ids
+                if position_id not in active_history_ids
                 and any(deal.entry in CLOSING_ENTRIES for deal in rows)
             ]
             historical_net = sum(_deal_pnl(deal) for rows in closed_deals_by_position for deal in rows)
@@ -491,7 +523,8 @@ class MT5TradeSynchronizer:
             "deal_rows_upserted": rows_upserted,
             "persisted_deal_count": len(all_deals),
             "open_positions": len(positions),
-            "open_position_ids": sorted(active_ids),
+            "open_position_ids": sorted(active_history_ids),
+            "open_position_tickets": sorted(live_positions),
             "pending_order_ids": sorted(pending_ids),
             "closed_journal_rows_updated": closed_updated,
             "closed_positions_imported": imported_closed,
