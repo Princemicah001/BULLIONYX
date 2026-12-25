@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     openalex_mailto: str = ""
     crossref_mailto: str = ""
     fred_api_key: str = ""
+    bls_api_key: str = ""  # BLS Public Data API v2 key is free; v1 works without it at lower limits
+    bea_api_key: str = ""  # BEA Data API UserID is free; no paid subscription required
     twelve_data_api_key: str = ""
     embedding_dimension: int = 384
     embedding_api_key: str = ""
