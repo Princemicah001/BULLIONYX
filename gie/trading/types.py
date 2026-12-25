@@ -101,6 +101,7 @@ class BrokerAccount:
     equity: float
     margin: float
     free_margin: float
+    profit: float = 0.0  # floating account P&L reported by MT5 account_info()
     margin_level: float | None = None
     currency: str = "USD"
     leverage: int | None = None
@@ -160,7 +161,7 @@ class BrokerDeal:
     position_id: int | str
     symbol: str
     type: str  # "buy" | "sell"
-    entry: str  # "in" | "out" | "inout"
+    entry: str  # "in" | "out" | "inout" | "out_by"
     volume: float
     price: float
     profit: float
