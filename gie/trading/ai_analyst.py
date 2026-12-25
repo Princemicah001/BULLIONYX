@@ -1128,6 +1128,49 @@ def compact_decision_context(context: dict[str, Any],
         compact_frames[timeframe] = summary
     compact["timeframes"] = compact_frames
 
+    # Strategy scanner output is deliberately bounded. The scanner supplies
+    # state/evidence; it never supplies a position size or authorises an order.
+    brain = context.get("strategy_brain") or {}
+    if isinstance(brain, dict):
+        compact["strategy_brain"] = {
+            "symbol": brain.get("symbol", "XAUUSD"),
+            "generated_at": brain.get("generated_at"),
+            "catalog_size": brain.get("catalog_size"),
+            "triggered_count": brain.get("triggered_count", 0),
+            "armed_count": brain.get("armed_count", 0),
+            "blocked_data_count": brain.get("blocked_data_count", 0),
+            "execution_policy": brain.get("execution_policy", "SHADOW_CANDIDATES_ONLY"),
+            "triggered": [
+                {
+                    "strategy_id": row.get("strategy_id"),
+                    "strategy": row.get("strategy"),
+                    "timeframe": row.get("timeframe"),
+                    "direction": row.get("direction"),
+                    "trigger": str(row.get("trigger") or "")[:180],
+                    "invalidation": str(row.get("invalidation") or "")[:140],
+                    "evidence": [str(x)[:100] for x in (row.get("evidence") or [])[:4]],
+                    "event_key": row.get("event_key"),
+                }
+                for row in (brain.get("triggered") or [])[:6]
+                if isinstance(row, dict)
+            ],
+            "armed": [
+                {
+                    "strategy_id": row.get("strategy_id"),
+                    "strategy": row.get("strategy"),
+                    "timeframe": row.get("timeframe"),
+                    "direction": row.get("direction"),
+                    "reason": str(row.get("reason") or "")[:160],
+                    "event_key": row.get("event_key"),
+                }
+                for row in (brain.get("armed") or [])[:6]
+                if isinstance(row, dict)
+            ],
+            "data_quality": brain.get("data_quality", {}),
+        }
+    else:
+        compact["strategy_brain"] = {}
+
     macro_rows = context.get("raw_macro_observations") or []
     compact["raw_macro_observations"] = (
         macro_rows[:4 if aggressive else 6] if isinstance(macro_rows, list) else []
@@ -1504,7 +1547,8 @@ class AITradingAnalyst:
                 "news_risk":"unknown","evidence_quality":"weak",
                 "_generated_at":utc_now().isoformat(),"_timeframes":summaries}
 
-    async def analyze_market(self, price, spec, candles: dict[str,list[Any]], fundamental) -> dict[str,Any]:
+    async def analyze_market(self, price, spec, candles: dict[str,list[Any]], fundamental,
+                             strategy_findings: dict[str, Any] | None = None) -> dict[str,Any]:
         summaries = {tf:summarize_candles(rows,tf) for tf,rows in candles.items() if tf in {"M1","M5","M15","H1","H4","D1"}}
         bar_key = summaries.get("M5",{}).get("latest_closed_at")
         cache = self._state("ai_market_decision_cache",{})
@@ -1734,6 +1778,7 @@ class AITradingAnalyst:
                 "net_bias":fundamental.net_bias,"confidence":fundamental.confidence,
                 "supporting":fundamental.supporting_factors,"opposing":fundamental.opposing_factors},
             "recent_news":news,"retrieved_research":retrieved_research,
+            "strategy_brain": strategy_findings or {},
             "owner_guidance":self._state("ai_user_guidance",[])[-12:],
             "hard_limits_read_only":{"min_reward_risk":float(self.settings.min_risk_reward_ratio),
                 "max_spread_points":float(self.settings.max_spread_points),
@@ -1748,7 +1793,12 @@ class AITradingAnalyst:
                 "decision is a market proposal at the current ask/bid. Give positive USD/oz "
                 "stop_distance_usd and target_distance_usd; do not return lot size. Use NO_TRADE "
                 "when no valid entry exists now and state the precise trigger being awaited. "
-                "Use the evidence and all timeframe summaries below. Do not invent missing inputs.\\n"
+                "Use the deterministic strategy_brain as a candidate map, not as orders or proof of edge. "
+                "Prioritize TRIGGERED candidates only when their trigger is still valid at the current quote; "
+                "treat ARMED as conditions still awaited and BLOCKED_DATA as unavailable. Resolve conflicting "
+                "candidates, require a fresh executable quote, preserve XAUUSD-only scope, and return NO_TRADE "
+                "if the live trigger has passed or spread/news/risk conditions are unsuitable. "
+                "Do not invent missing inputs.\\n"
                 + json.dumps(payload,ensure_ascii=False,default=str,separators=(",",":"))
             )
 
