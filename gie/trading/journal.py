@@ -298,11 +298,13 @@ class TradeJournal:
                     profit DOUBLE PRECISION NOT NULL DEFAULT 0,
                     swap DOUBLE PRECISION NOT NULL DEFAULT 0,
                     commission DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    fee DOUBLE PRECISION NOT NULL DEFAULT 0,
                     deal_time TIMESTAMPTZ NOT NULL,
                     reason TEXT NOT NULL DEFAULT '',
                     comment TEXT NOT NULL DEFAULT '',
                     synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 )""",
+                "ALTER TABLE mt5_deals ADD COLUMN IF NOT EXISTS fee DOUBLE PRECISION NOT NULL DEFAULT 0",
                 "CREATE INDEX IF NOT EXISTS idx_mt5_deals_position ON mt5_deals(position_id)",
                 "CREATE INDEX IF NOT EXISTS idx_mt5_deals_symbol_time ON mt5_deals(symbol, deal_time)",
             ]
@@ -379,6 +381,7 @@ class TradeJournal:
                         profit REAL NOT NULL DEFAULT 0,
                         swap REAL NOT NULL DEFAULT 0,
                         commission REAL NOT NULL DEFAULT 0,
+                        fee REAL NOT NULL DEFAULT 0,
                         deal_time TEXT NOT NULL,
                         reason TEXT NOT NULL DEFAULT '',
                         comment TEXT NOT NULL DEFAULT '',
@@ -388,6 +391,13 @@ class TradeJournal:
                     CREATE INDEX IF NOT EXISTS idx_mt5_deals_symbol_time ON mt5_deals(symbol, deal_time);
                     """
                 )
+                deal_columns = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(mt5_deals)").fetchall()
+                }
+                if "fee" not in deal_columns:
+                    conn.execute(
+                        "ALTER TABLE mt5_deals ADD COLUMN fee REAL NOT NULL DEFAULT 0"
+                    )
 
     # ------------------------------------------------------------------
     # Trade journal CRUD
@@ -642,6 +652,7 @@ class TradeJournal:
                 "profit": float(deal.profit),
                 "swap": float(deal.swap),
                 "commission": float(deal.commission),
+                "fee": float(deal.fee),
                 "deal_time": _ensure_aware(deal.time),
                 "reason": str(deal.reason or ""),
                 "comment": str(deal.comment or ""),
@@ -656,12 +667,12 @@ class TradeJournal:
                     conn.execute(
                         """INSERT INTO mt5_deals(
                             deal_id, order_id, position_id, symbol, deal_type, entry,
-                            volume, price, profit, swap, commission, deal_time,
+                            volume, price, profit, swap, commission, fee, deal_time,
                             reason, comment, synced_at
                         ) VALUES (
                             %(deal_id)s, %(order_id)s, %(position_id)s, %(symbol)s,
                             %(deal_type)s, %(entry)s, %(volume)s, %(price)s,
-                            %(profit)s, %(swap)s, %(commission)s, %(deal_time)s,
+                            %(profit)s, %(swap)s, %(commission)s, %(fee)s, %(deal_time)s,
                             %(reason)s, %(comment)s, %(synced_at)s
                         )
                         ON CONFLICT(deal_id) DO UPDATE SET
@@ -675,6 +686,7 @@ class TradeJournal:
                             profit=EXCLUDED.profit,
                             swap=EXCLUDED.swap,
                             commission=EXCLUDED.commission,
+                            fee=EXCLUDED.fee,
                             deal_time=EXCLUDED.deal_time,
                             reason=EXCLUDED.reason,
                             comment=EXCLUDED.comment,
@@ -686,11 +698,11 @@ class TradeJournal:
                 conn.executemany(
                     """INSERT INTO mt5_deals(
                         deal_id, order_id, position_id, symbol, deal_type, entry,
-                        volume, price, profit, swap, commission, deal_time,
+                        volume, price, profit, swap, commission, fee, deal_time,
                         reason, comment, synced_at
                     ) VALUES (
                         :deal_id, :order_id, :position_id, :symbol, :deal_type,
-                        :entry, :volume, :price, :profit, :swap, :commission,
+                        :entry, :volume, :price, :profit, :swap, :commission, :fee,
                         :deal_time, :reason, :comment, :synced_at
                     )
                     ON CONFLICT(deal_id) DO UPDATE SET
@@ -704,6 +716,7 @@ class TradeJournal:
                         profit=excluded.profit,
                         swap=excluded.swap,
                         commission=excluded.commission,
+                        fee=excluded.fee,
                         deal_time=excluded.deal_time,
                         reason=excluded.reason,
                         comment=excluded.comment,
@@ -768,6 +781,7 @@ class TradeJournal:
                 time=_parse_dt(row["deal_time"]),
                 reason=str(row.get("reason") or ""),
                 comment=str(row.get("comment") or ""),
+                fee=float(row.get("fee") or 0.0),
             ))
         return out
 
