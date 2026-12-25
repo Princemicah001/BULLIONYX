@@ -128,6 +128,9 @@ class Settings(BaseSettings):
     mt5_connect_timeout_seconds: float = 30.0
     mt5_initialize_timeout_ms: int = 20000
     mt5_heartbeat_timeout_seconds: float = 5.0
+    mt5_order_tick_max_age_seconds: float = 3.0
+    mt5_history_lookback_days: int = 365
+    mt5_sync_interval_seconds: float = 15.0
     mt5_process_isolation: bool = True
     # MT5 data timestamps may use broker server wall time rather than UTC.
     # Subtract this offset from raw MT5 timestamps to normalize them to UTC.
