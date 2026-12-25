@@ -54,3 +54,15 @@ def test_dashboard_maps_stale_broker_market_data_to_service_unavailable():
     assert "from .broker import Broker, BrokerError, MT5Broker, create_broker" in source
     assert "Fresh {sym} market data unavailable" in source
     assert "Fresh {sym} {timeframe} candle data unavailable" in source
+
+def test_chart_can_show_stale_history_without_relaxing_strategy_freshness():
+    broker = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "broker.py").read_text(encoding="utf-8")
+    dashboard = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "dashboard.py").read_text(encoding="utf-8")
+    html = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "dashboard.html").read_text(encoding="utf-8")
+
+    assert "allow_stale: bool = False" in broker
+    assert "latest_age > maximum_age and not allow_stale" in broker
+    assert "count=bounded, allow_stale=True" in dashboard
+    assert '"candle_data_stale": latest_age_seconds > live_bar_max_age' in dashboard
+    assert "Historical candles · last bar" in html
+    assert "Live quote unavailable · historical chart retained" in html
