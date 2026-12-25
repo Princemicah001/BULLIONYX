@@ -255,9 +255,14 @@ def compute_mt5_metrics_from_deals(
             "pnl_usd": round(pnl, 2),
         })
 
-    # Daily realized returns provide a more defensible Sharpe estimate than
-    # treating raw USD P&L as a return series. Fewer than two days => undefined.
-    daily_returns = [value / base_equity for value in daily_pnl.values()]
+    # Daily realized returns use each day's opening reconstructed equity,
+    # not one fixed denominator for every day. Fewer than two days => undefined.
+    daily_returns: list[float] = []
+    daily_equity = base_equity
+    for day in sorted(daily_pnl):
+        opening_equity = max(daily_equity, 1.0)
+        daily_returns.append(daily_pnl[day] / opening_equity)
+        daily_equity += daily_pnl[day]
     if len(daily_returns) >= 2:
         mean_return = sum(daily_returns) / len(daily_returns)
         variance = sum((value - mean_return) ** 2 for value in daily_returns) / len(daily_returns)
@@ -289,7 +294,7 @@ def compute_mt5_metrics_from_deals(
             "account activity remain visible in the broker-balance difference."
         ),
         "equity_curve": equity_curve,
-        "sharpe_method": "annualized daily realized returns; undefined with fewer than two trading days",
+        "sharpe_method": "annualized daily realized returns using each day's opening reconstructed equity; undefined with fewer than two trading days",
         "computed_at": datetime.now(timezone.utc).isoformat(),
     }
     return PerformanceMetrics(
