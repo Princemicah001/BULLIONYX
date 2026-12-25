@@ -72,7 +72,7 @@ The catalogue contains 25 stable strategy identifiers. The first deterministic r
 | S08 | London / New York kill-zone reversal | Active | M5 XAUUSD and DST-aware New York clock |
 | S09 | 78.6% impulse retracement | Active | H4 XAUUSD |
 | S10 | Monday initial range / Tuesday-Wednesday expansion | Active | D1 XAUUSD |
-| S11 | Asian-session range breakout | Active with ARMED state | M15 XAUUSD; UTC session window |
+| S11 | Asian-session range breakout | Active with ARMED state | M15 XAUUSD; 00:00–07:00 UTC Asian range and London-local 07:00–12:00 entry window |
 | S12 | Bollinger / ATR squeeze expansion | Active | H1 XAUUSD |
 | S13 | Trendline + horizontal confluence break | Research-only | Objective pivot and line-fitting specification still needed |
 | S14 | EMA190 + daily swing breakout | Active | D1 XAUUSD |
@@ -81,7 +81,7 @@ The catalogue contains 25 stable strategy identifiers. The first deterministic r
 | S17 | Gold / silver confirmation | Data-dependent | XAG reference series; execution remains XAUUSD-only |
 | S18 | Post-CPI / NFP second-wave response | Data-dependent | Event timestamp, actual, consensus, first print and verified source |
 | S19 | Session VWAP volatility-adjusted reversion | Active, tick-volume proxy | M5 XAUUSD; broker tick volume is not consolidated exchange volume |
-| S20 | First-touch psychological round-number rejection | Active | H1 XAUUSD |
+| S20 | First-touch psychological round-number rejection | Active | H1 XAUUSD; no touch in the prior 10 completed D1 sessions |
 | S21 | Donchian / Turtle 20- and 55-day breakout | Active | D1 XAUUSD |
 | S22 | LBMA auction-fix anomaly | Data-dependent | Official auction benchmark values and eligible use |
 | S23 | NR7 daily compression breakout | Active | D1 and M15 XAUUSD |
