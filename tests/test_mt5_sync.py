@@ -233,6 +233,17 @@ def test_missing_position_uses_position_specific_mt5_history_fallback(tmp_path):
             created_at=datetime.now(timezone.utc) - timedelta(minutes=20),
         )
         await journal.write(record)
+        sync = MT5TradeSynchronizer(broker, journal, settings=settings)
+        first = await sync.sync_once()
+        ghost = await journal.get_by_id("position-filter-ghost")
+        assert first["positions_missing_history"] == ["701"]
+        assert ghost is not None
+        assert ghost.status == TradeStatus.CLOSED
+        assert ghost.pnl_usd is None
+        assert ghost.metadata["mt5_reconciliation_status"] == "needs_review"
+
+        # The next bulk history poll still returns nothing; the previously
+        # marked row must be retried with history_deals_get(position=701).
         broker._deals.append(
             _deal(
                 951,
@@ -245,8 +256,6 @@ def test_missing_position_uses_position_specific_mt5_history_fallback(tmp_path):
                 order=952,
             )
         )
-
-        sync = MT5TradeSynchronizer(broker, journal, settings=settings)
         result = await sync.sync_once()
         reconciled = await journal.get_by_id("position-filter-ghost")
 
