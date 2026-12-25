@@ -550,7 +550,7 @@ async def run_market_sync(
     start_date: str = "2000-01-01",
     include_news: bool = True,
     include_cot: bool = True,
-    include_price: bool = True,
+    include_price: bool = False,
 ) -> dict[str, Any]:
     """Run the configured Stage 2 sources; partial provider failures do not erase data."""
     date.fromisoformat(start_date)
@@ -578,7 +578,7 @@ async def run_market_sync(
             "Missing provider keys are reported as skipped, not silently substituted.",
             "FRED release dates and frequencies differ; latest does not mean real-time.",
             "CFTC gold positioning is a weekly futures-only proxy, not spot positioning.",
-            "Third-party XAU/USD candles must be validated against the eventual broker feed.",
+            "Twelve Data is optional and disabled by default; broker MT5 XAUUSD remains the execution-price source.",
             "GDELT article metadata is discovery context, not proof of causality or sentiment impact.",
         ],
     }
