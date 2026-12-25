@@ -543,23 +543,27 @@ class TradeJournal:
         return [self._row_to_record(dict(r)) for r in rows]
 
     async def find_by_position(self, position_ticket: str) -> TradeRecord | None:
-        if self.backend == "postgres":
-            with self._pg_connect() as conn:
-                row = conn.execute(
-                    """SELECT * FROM trade_journal
-                       WHERE broker_position_ticket=%s OR open_order_id=%s
-                       ORDER BY created_at DESC LIMIT 1""",
-                    (position_ticket, position_ticket),
-                ).fetchone()
-        else:
-            with self._sqlite_connect() as conn:
-                row = conn.execute(
-                    """SELECT * FROM trade_journal
-                       WHERE broker_position_ticket=? OR open_order_id=?
-                       ORDER BY created_at DESC LIMIT 1""",
-                    (position_ticket, position_ticket),
-                ).fetchone()
-        return self._row_to_record(dict(row)) if row else None
+        """Find an active journal row by MT5 ticket, order ID, or stable identifier."""
+        target = str(position_ticket)
+        # MT5 POSITION_IDENTIFIER can differ from POSITION_TICKET. The
+        # synchronizer stores it in metadata so management can still match
+        # the active broker position after ticket changes.
+        records = await self.get_open_trades()
+        for record in records:
+            meta = record.metadata or {}
+            candidates = {
+                str(value)
+                for value in (
+                    record.broker_position_ticket,
+                    record.broker_order_id,
+                    record.open_order_id,
+                    meta.get("mt5_position_id"),
+                )
+                if value not in (None, "")
+            }
+            if target in candidates:
+                return record
+        return None
 
     async def get_all(self, limit: int = 1000) -> list[TradeRecord]:
         if self.backend == "postgres":
