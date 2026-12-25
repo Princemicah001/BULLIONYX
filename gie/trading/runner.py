@@ -117,6 +117,9 @@ class AutonomousTrader:
         self._task: asyncio.Task | None = None
         self._last_eval: dict[tuple[str, SetupType], datetime] = {}
         self._pair_cursor: int = 0
+        self._brain_candles: dict[str, list[Any]] = {}
+        self._brain_last_bucket: dict[str, int] = {}
+        self._brain_last_fetch_at: dict[str, datetime] = {}
         self._session_lock_handle = None
         self.status = RunnerStatus(
             mode=self.mode,
@@ -174,6 +177,94 @@ class AutonomousTrader:
             else self.settings.setup_cooldown_seconds
         )
         return (now - last).total_seconds() >= cooldown
+
+    async def _scan_strategy_brain(self) -> dict[str, Any] | None:
+        """Poll each XAUUSD timeframe at its bar boundary and persist radar states."""
+        from .strategy_brain import SECONDS, scan_strategy_brain
+
+        now = datetime.now(timezone.utc)
+        refresh_errors: dict[str, str] = {}
+        counts = {"M5": 240, "M15": 240, "H1": 240, "H4": 240, "D1": 240}
+        for timeframe, count in counts.items():
+            bucket = int(now.timestamp() // SECONDS[timeframe])
+            if timeframe in self._brain_candles and self._brain_last_bucket.get(timeframe) == bucket:
+                continue
+            try:
+                rows = await self.broker.get_candles("XAUUSD", timeframe, count=count)
+                if not rows:
+                    raise BrokerError(f"No {timeframe} bars returned for XAUUSD.")
+                self._brain_candles[timeframe] = rows
+                self._brain_last_bucket[timeframe] = bucket
+                self._brain_last_fetch_at[timeframe] = now
+            except Exception as exc:
+                refresh_errors[timeframe] = f"{type(exc).__name__}: {exc}"[:350]
+                # Do not advance the bucket on failure; the next runner cycle retries.
+
+        try:
+            price = await self.broker.get_price("XAUUSD")
+            spec = await self.broker.get_instrument_spec("XAUUSD")
+            configured_cap = float(self.settings.max_scalp_spread_points) * float(spec.point or 0.01)
+            # Keep the M5/M15 radar conservative even if a broker config is loose.
+            scalp_cap = min(0.20, max(0.01, configured_cap))
+            previous = self.journal.get_state("xau_strategy_brain_state", {})
+            result = scan_strategy_brain(
+                self._brain_candles,
+                previous_state=previous if isinstance(previous, dict) else {},
+                now=now,
+                spread_price=float(price.spread_price),
+                max_scalp_spread_price=scalp_cap,
+            )
+            result["scanner_health"] = {
+                "status": "healthy" if not refresh_errors else ("degraded" if self._brain_candles else "unavailable"),
+                "last_scan_at": now.isoformat(),
+                "last_quote_at": price.timestamp.isoformat(),
+                "quote_age_seconds": round(max(0.0, (now - price.timestamp).total_seconds()), 2),
+                "spread_price": float(price.spread_price),
+                "max_scalp_spread_price": scalp_cap,
+                "last_fetch_at": {tf: stamp.isoformat() for tf, stamp in self._brain_last_fetch_at.items()},
+                "refresh_errors": refresh_errors,
+                "source": "MT5 broker XAUUSD; no external quote is used for execution",
+            }
+            self.journal.set_state("xau_strategy_brain_state", result)
+            self.journal.set_state("xau_strategy_brain_health", result["scanner_health"])
+
+            for transition in result.get("transitions", []):
+                if not str(transition.get("transition", "")).endswith("->TRIGGERED"):
+                    continue
+                record_activity(self.journal, {
+                    "category": "STRATEGY_RADAR",
+                    "title": (
+                        f"{transition.get('direction', 'unknown').upper()} candidate · "
+                        f"{transition.get('strategy_id')} {transition.get('strategy')}"
+                    ),
+                    "message": (
+                        f"Completed {transition.get('timeframe')} bar at "
+                        f"{transition.get('source_bar_at')}; reference entry="
+                        f"{transition.get('reference_entry')}, stop={transition.get('reference_stop')}, "
+                        f"target={transition.get('reference_target')}, reference R:R="
+                        f"{transition.get('reference_risk_reward')}. "
+                        f"{transition.get('rationale')} This is a radar candidate, not an order."
+                    ),
+                    "strategy_id": transition.get("strategy_id"),
+                    "direction": transition.get("direction"),
+                    "timeframe": transition.get("timeframe"),
+                    "source_bar_at": transition.get("source_bar_at"),
+                    "reference_entry": transition.get("reference_entry"),
+                    "reference_stop": transition.get("reference_stop"),
+                    "reference_target": transition.get("reference_target"),
+                    "status": "triggered",
+                })
+            return result
+        except Exception as exc:
+            log.warning("XAUUSD strategy brain scan failed: %s", exc, exc_info=True)
+            health = {
+                "status": "unavailable",
+                "last_scan_at": now.isoformat(),
+                "refresh_errors": refresh_errors,
+                "error": f"{type(exc).__name__}: {exc}"[:500],
+            }
+            self.journal.set_state("xau_strategy_brain_health", health)
+            return None
 
     async def _review_ai_positions(
         self,
@@ -282,6 +373,10 @@ class AutonomousTrader:
         if not await self.broker.is_connected():
             await self.broker.connect()
         self.status.broker_connected = await self.broker.is_connected()
+
+        # Strategy radar runs independently of the slower LLM review timer.
+        # It scans completed broker bars, persists transitions and never places orders.
+        await self._scan_strategy_brain()
 
         now = datetime.now(timezone.utc)
         cycle_summary: dict[str, Any] = {
