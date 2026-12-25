@@ -82,3 +82,25 @@ def test_stale_candle_series_is_not_used_for_new_setups():
     result = brain.scan_strategy_brain({"M5": [old]}, now=now)
     assert result["data_coverage"]["M5"]["closed_bars"] == 0
     assert result["orders_submitted"] is False
+
+
+
+def test_daily_sma_50_100_crossover_emits_reference_candidate():
+    now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+    candles = []
+    start = now - timedelta(days=106)
+    for index in range(105):
+        close = 3010.0 if index < 55 else 3000.0
+        stamp = start + timedelta(days=index)
+        candles.append(_bar(stamp, close - 0.1, close + 1.0, close - 1.0, close))
+    last_stamp = start + timedelta(days=105)
+    candles.append(_bar(last_stamp, 3000.0, 3301.0, 2999.0, 3300.0))
+
+    result = brain.scan_strategy_brain({"D1": candles}, now=now)
+
+    s01 = [item for item in result["candidates"] if item["strategy_id"] == "S01"]
+    assert len(s01) == 1
+    assert s01[0]["direction"] == "buy"
+    assert s01[0]["reference_stop"] < s01[0]["reference_entry"]
+    assert s01[0]["reference_target"] > s01[0]["reference_entry"]
+    assert s01[0]["is_order"] is False
