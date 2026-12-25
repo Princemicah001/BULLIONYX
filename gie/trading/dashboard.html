@@ -1261,6 +1261,13 @@ function drawChart(candles) {
 function timeframeSeconds(tf) {
   return ({M1:60, M5:300, M15:900, H1:3600, H4:14400})[String(tf || 'M15').toUpperCase()] || 900;
 }
+function formatDataAge(seconds) {
+  const age = Math.max(0, Number(seconds) || 0);
+  if (age < 60) return `${Math.floor(age)}s`;
+  if (age < 3600) return `${Math.floor(age / 60)}m`;
+  if (age < 86400) return `${Math.floor(age / 3600)}h ${Math.floor((age % 3600) / 60)}m`;
+  return `${Math.floor(age / 86400)}d ${Math.floor((age % 86400) / 3600)}h`;
+}
 function updateLiveCandle(price) {
   if (!price || !Number.isFinite(Number(price.bid))) return;
   const tf = document.getElementById('tfSelect').value, sec = timeframeSeconds(tf);
@@ -1297,8 +1304,13 @@ async function loadCandles() {
     if (changed) tvChartHasData = false;
     latestCandles = data.candles;
     document.getElementById('chartTitle').textContent = `${data.symbol} · ${data.timeframe}`;
-    status.textContent = `${data.candles.length} broker candles`;
-    status.classList.remove('waiting');
+    const latestAge = Number.isFinite(Number(data.latest_candle_age_seconds))
+      ? Number(data.latest_candle_age_seconds)
+      : Math.max(0, (Date.now() - Date.parse(data.candles[data.candles.length - 1].t)) / 1000);
+    status.textContent = data.candle_data_stale
+      ? `Historical candles · last bar ${formatDataAge(latestAge)} old`
+      : `${data.candles.length} broker candles · last bar ${formatDataAge(latestAge)} old`;
+    status.classList.toggle('waiting', !!data.candle_data_stale);
     drawChart(latestCandles);
   } catch (e) {
     status.textContent = 'Broker candles unavailable';
@@ -1639,20 +1651,14 @@ function connectWS() {
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { console.warn('Ignored malformed market-stream message:', e); return; }
     if (m.type === 'error') {
-      // A stale quote is a market-data problem, not proof that the broker
-      // heartbeat or dashboard API has disconnected. /health owns that badge.
-      document.getElementById('chartTitle').textContent = 'XAUUSD · No fresh quote';
-      document.getElementById('chartDataStatus').textContent = 'Market data unavailable';
-      document.getElementById('chartDataStatus').classList.add('waiting');
+      // The live tick is stale/unavailable, but historical chart candles are
+      // independent and must remain visible while the market is closed.
       const feed = document.getElementById('chartFeedStatus');
-      if (feed) feed.innerHTML = '<span class="dot off"></span> Quote unavailable · ' + esc(m.message || 'waiting for fresh quote');
+      if (feed) feed.innerHTML = '<span class="dot off"></span> Live quote unavailable · historical chart retained · ' + esc(m.message || 'waiting for fresh quote');
       return;
     }
     if (m.type === 'tick' && m.price && m.account) {
       setConnected(true);
-      document.getElementById('chartTitle').textContent = 'XAUUSD · Live market';
-      document.getElementById('chartDataStatus').textContent = 'Fresh MT5 tick confirmed';
-      document.getElementById('chartDataStatus').classList.remove('waiting');
       document.getElementById('priceDisplay').textContent = m.price.mid.toFixed(2);
       document.getElementById('bidAsk').textContent = `Bid ${m.price.bid.toFixed(2)} / Ask ${m.price.ask.toFixed(2)}`;
       document.getElementById('spreadBadge').textContent = `Spread: ${m.price.spread_points.toFixed(1)} pts ($${m.price.spread_price.toFixed(2)})`;
