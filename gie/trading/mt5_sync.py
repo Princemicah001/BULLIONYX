@@ -711,8 +711,6 @@ class MT5TradeSynchronizer:
         swap = round(sum(float(deal.swap) for deal in rows), 2)
         commission = round(sum(float(deal.commission) for deal in rows), 2)
         point = float((record.metadata or {}).get("point") or 0.01)
-        digits = int((record.metadata or {}).get("digits") or 2)
-
         record.symbol = "XAUUSD"
         record.status = TradeStatus.CLOSED
         record.broker_position_ticket = str(position_id)
@@ -723,7 +721,9 @@ class MT5TradeSynchronizer:
             record.filled_at = record.filled_at or _aware(first_open.time)
             if record.position_size_lots <= 0:
                 record.position_size_lots = sum(float(deal.volume) for deal in opening)
-        record.close_price = round(float(last_close.price), digits)
+        # Preserve the exact broker-reported deal price; do not round
+        # imported history to a guessed default number of digits.
+        record.close_price = float(last_close.price)
         record.pnl_usd = all_deal_pnl
         record.closed_at = _aware(last_close.time)
         record.exit_reason = _exit_reason(rows)
