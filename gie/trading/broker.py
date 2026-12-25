@@ -1786,8 +1786,22 @@ class MT5Broker(Broker):
                 for name in reason_names
                 if getattr(mt5, f"DEAL_REASON_{name}", None) is not None
             }
+            buy_code = getattr(mt5, "DEAL_TYPE_BUY", 0)
+            sell_code = getattr(mt5, "DEAL_TYPE_SELL", 1)
             for d in deals:
                 if resolved_filter and str(d.symbol) != resolved_filter:
+                    continue
+                raw_position_id = getattr(d, "position_id", None)
+                if raw_position_id in (None, 0, "0", ""):
+                    # Balance, credit, charge and other non-position history
+                    # rows are not XAUUSD trades and must not enter analytics.
+                    continue
+                raw_deal_type = getattr(d, "type", None)
+                if raw_deal_type == buy_code:
+                    deal_type = "buy"
+                elif raw_deal_type == sell_code:
+                    deal_type = "sell"
+                else:
                     continue
                 entry_code = getattr(d, "entry", 1)
                 entry_str = entry_codes.get(entry_code, f"unknown:{entry_code}")
@@ -1801,9 +1815,9 @@ class MT5Broker(Broker):
                 out.append(BrokerDeal(
                     ticket=d.ticket,
                     order=getattr(d, "order", d.ticket),
-                    position_id=getattr(d, "position_id", d.ticket),
+                    position_id=raw_position_id,
                     symbol=str(d.symbol),
-                    type="buy" if getattr(d, "type", 0) == getattr(mt5, "DEAL_TYPE_BUY", 0) else "sell",
+                    type=deal_type,
                     entry=entry_str,
                     volume=float(d.volume),
                     price=float(d.price),
