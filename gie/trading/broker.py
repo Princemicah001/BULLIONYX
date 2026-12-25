@@ -1252,7 +1252,7 @@ class MT5Broker(Broker):
                 positions = self._mt5.positions_get()
             if positions is None:
                 try:
-                    error = mt5.last_error()
+                    error = self._mt5.last_error()
                 except Exception:
                     error = "unavailable"
                 raise BrokerError(f"MT5 positions_get() failed: {error}")
