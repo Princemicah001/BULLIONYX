@@ -925,6 +925,7 @@ input[type=number] { font-variant-numeric: tabular-nums; }
         </div>
       </div>
       <div class="perf-value" id="perfPnl">—</div>
+      <div class="sub" id="brokerReconciliation" style="margin:4px 0 12px">Awaiting MT5 deal reconciliation</div>
       <div class="perf-grid">
         <div class="perf-tile"><div class="label">Win rate</div><div class="val" id="perfWin">—</div></div>
         <div class="perf-tile"><div class="label">Profit factor</div><div class="val" id="perfPF">—</div></div>
@@ -1481,6 +1482,19 @@ async function refreshAll() {
       const winRate = Number(perf.win_rate || 0);
       document.getElementById('perfPnl').textContent = `${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}`;
       document.getElementById('perfWin').textContent = `${(winRate * 100).toFixed(1)}%`;
+      const reconciliation = document.getElementById('brokerReconciliation');
+      if (reconciliation) {
+        const meta = perf.metadata || {};
+        const brokerAccount = meta.broker_account || {};
+        const difference = Number(meta.broker_balance_minus_reconstructed_equity);
+        const reconstructed = Number(meta.reconstructed_final_equity);
+        if (Number.isFinite(difference) && Number.isFinite(Number(brokerAccount.balance))) {
+          reconciliation.textContent =
+            `MT5 balance ${Number(brokerAccount.balance).toFixed(2)} · reconstructed ${reconstructed.toFixed(2)} · difference ${difference >= 0 ? '+' : ''}${difference.toFixed(2)}`;
+        } else {
+          reconciliation.textContent = 'Broker balance reconciliation unavailable';
+        }
+      }
       document.getElementById('perfPF').textContent = perf.profit_factor == null ? '∞' : Number(perf.profit_factor).toFixed(2);
       document.getElementById('perfDD').textContent = `${Number(perf.max_drawdown_pct || 0).toFixed(2)}%`;
       document.getElementById('perfSharpe').textContent = perf.sharpe_ratio == null ? '—' : Number(perf.sharpe_ratio).toFixed(2);
@@ -1489,6 +1503,8 @@ async function refreshAll() {
       if (edb) edb.textContent = `${pnl >= 0 ? '+' : ''}${pnl.toFixed(0)}`;
     } else {
       for (const id of ['perfPnl','perfWin','perfPF','perfDD','perfSharpe','coveragePct']) document.getElementById(id).textContent = '—';
+      const reconciliation = document.getElementById('brokerReconciliation');
+      if (reconciliation) reconciliation.textContent = 'Broker balance reconciliation unavailable';
       const edb = document.getElementById('equityDeltaBadge'); if (edb) edb.textContent = '—';
     }
 
