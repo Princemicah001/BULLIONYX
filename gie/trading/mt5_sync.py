@@ -38,8 +38,13 @@ def _aware(value: datetime | None) -> datetime | None:
 
 
 def _deal_pnl(deal: BrokerDeal) -> float:
-    """Broker deal P&L including MT5 swap and commission fields."""
-    return float(deal.profit) + float(deal.swap) + float(deal.commission)
+    """Broker net deal contribution including profit, swap, commission and fee."""
+    return (
+        float(deal.profit)
+        + float(deal.swap)
+        + float(deal.commission)
+        + float(deal.fee)
+    )
 
 
 def _group_deals(deals: Iterable[BrokerDeal]) -> dict[str, list[BrokerDeal]]:
@@ -723,6 +728,7 @@ class MT5TradeSynchronizer:
         profit = round(sum(float(deal.profit) for deal in rows), 2)
         swap = round(sum(float(deal.swap) for deal in rows), 2)
         commission = round(sum(float(deal.commission) for deal in rows), 2)
+        fees = round(sum(float(deal.fee) for deal in rows), 2)
         point = float((record.metadata or {}).get("point") or 0.01)
         record.symbol = "XAUUSD"
         record.status = TradeStatus.CLOSED
@@ -768,6 +774,7 @@ class MT5TradeSynchronizer:
                     "profit": float(deal.profit),
                     "swap": float(deal.swap),
                     "commission": float(deal.commission),
+                    "fee": float(deal.fee),
                     "pnl_usd": round(_deal_pnl(deal), 2),
                     "time": (_aware(deal.time) or datetime.now(timezone.utc)).isoformat(),
                     "reason": deal.reason,
@@ -778,6 +785,7 @@ class MT5TradeSynchronizer:
                 "profit": profit,
                 "swap": swap,
                 "commission": commission,
+                "fee": fees,
                 "net_total": all_deal_pnl,
                 "closing_deal_net": closing_pnl,
             },
