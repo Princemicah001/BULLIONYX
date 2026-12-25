@@ -562,10 +562,11 @@ class MT5TradeSynchronizer:
                         break
                     except Exception:
                         log.exception(
-                            "MT5 position-specific history lookup failed for position %s",
+                            "MT5 position-specific history lookup failed for position %s; "
+                            "aborting this sync cycle without ghost closure.",
                             candidate,
                         )
-                        continue
+                        raise
                     if not position_deals:
                         continue
                     targeted_history_deals_received += len(position_deals)
@@ -590,13 +591,13 @@ class MT5TradeSynchronizer:
                 self._apply_history_to_record(record, position_id, rows)
                 await self.journal.update(record)
             else:
+                record.metadata = record.metadata or {}
                 record.status = TradeStatus.CLOSED
                 if record.closed_at is None or record.metadata.get("mt5_reconciliation_status") != "needs_review":
                     record.closed_at = now
                 record.exit_reason = "BROKER_CLOSED_HISTORY_UNMATCHED"
                 record.pnl_usd = None
                 record.close_price = None
-                record.metadata = record.metadata or {}
                 record.metadata.update({
                     "mt5_reconciliation_status": "needs_review",
                     "mt5_reconciliation_note": (
@@ -650,12 +651,13 @@ class MT5TradeSynchronizer:
         }
         self.journal.set_state("mt5_sync_status", status)
         log.info(
-            "MT5 sync complete: received=%d upserted=%d live_positions=%d "
-            "closed_updated=%d imported_closed=%d missing_history=%d "
+            "MT5 sync complete: received=%d (bulk=%d targeted=%d) upserted=%d "
+            "live_positions=%d closed_updated=%d imported_closed=%d missing_history=%d "
             "balance=%.2f equity=%.2f broker_profit=%.2f",
-            len(history), rows_upserted, len(positions), closed_updated,
-            imported_closed, len(missing_history), account.balance,
-            account.equity, account.profit,
+            len(history) + targeted_history_deals_received, len(history),
+            targeted_history_deals_received, rows_upserted + targeted_deal_rows_upserted,
+            len(positions), closed_updated, imported_closed, len(missing_history),
+            account.balance, account.equity, account.profit,
         )
         return status
 
