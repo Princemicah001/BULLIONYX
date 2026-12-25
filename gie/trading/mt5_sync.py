@@ -510,6 +510,63 @@ class MT5TradeSynchronizer:
                 ),
                 None,
             )
+
+            # Targeted history lookup is the authoritative fallback for a
+            # missing journal position. MT5 filters this by DEAL_POSITION_ID
+            # (POSITION_IDENTIFIER), not by an order ticket.
+            if matched_closure is None:
+                candidate_position_ids = []
+                for candidate in (
+                    (record.metadata or {}).get("mt5_position_id"),
+                    record.broker_position_ticket,
+                ):
+                    value = str(candidate).strip() if candidate not in (None, "") else ""
+                    if value and value not in candidate_position_ids:
+                        candidate_position_ids.append(value)
+                opened_at = _aware(record.filled_at or record.created_at)
+                targeted_start = (
+                    opened_at - timedelta(hours=1)
+                    if opened_at is not None else history_start
+                )
+                for candidate in candidate_position_ids:
+                    try:
+                        position_deals = await self.broker.get_history_deals(
+                            start_time=targeted_start,
+                            end_time=now,
+                            symbol=XAUUSD_CANONICAL,
+                            position_id=candidate,
+                        )
+                    except TypeError:
+                        # Compatibility with third-party test adapters which
+                        # have not implemented the optional position filter.
+                        log.debug(
+                            "Broker history adapter does not support position_id filtering."
+                        )
+                        break
+                    except Exception:
+                        log.exception(
+                            "MT5 position-specific history lookup failed for position %s",
+                            candidate,
+                        )
+                        continue
+                    if not position_deals:
+                        continue
+                    self.journal.upsert_mt5_deals(position_deals)
+                    targeted_groups = _group_deals(position_deals)
+                    for targeted_id, targeted_rows in targeted_groups.items():
+                        grouped[targeted_id] = targeted_rows
+                        if (
+                            _record_refs(record) & _group_refs(targeted_id, targeted_rows)
+                            and any(
+                                deal.entry in CLOSING_ENTRIES
+                                for deal in targeted_rows
+                            )
+                        ):
+                            matched_closure = (targeted_id, targeted_rows)
+                            break
+                    if matched_closure is not None:
+                        break
+
             if matched_closure is not None:
                 position_id, rows = matched_closure
                 self._apply_history_to_record(record, position_id, rows)
