@@ -32,7 +32,7 @@ The RSS collector validates HTTPS links, publisher hosts, publication timestamps
 
 BULLIONYX retrieves a small group of macro series in one low-frequency API request. Without BLS_API_KEY it uses the unregistered V1 endpoint, which has lower public quotas. With a BLS_API_KEY it uses V2. BLS registration is free; no subscription is required.
 
-The current BLS integration requests CPI-U, PPI final demand, total nonfarm payrolls, unemployment and JOLTS job openings. It is scheduled daily, not polled on every market tick. Its values are stored with series identifier, period, observation date, units and provenance.
+The current BLS integration requests CPI-U, PPI final demand, total nonfarm payrolls, unemployment and JOLTS job openings. The official BLS documentation currently lists V1 at 25 queries/day and 25 series/query; registered V2 at 500 queries/day and 50 series/query; both allow 50 requests per 10 seconds. It is scheduled daily, not polled on every market tick. Its values are stored with series identifier, period, observation date, units and provenance.
 
 Official developer documentation:
 https://www.bls.gov/developers/api_faqs.htm
