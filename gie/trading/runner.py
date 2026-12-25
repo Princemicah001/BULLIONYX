@@ -21,6 +21,7 @@ from .decision import DecisionEngine
 from .execution import ExecutionEngine
 from .journal import TradeJournal
 from .ai_analyst import record_activity
+from .strategy_brain import StrategyBrain
 from .types import SetupType, TradeDirection, TradeStatus
 
 log = logging.getLogger(__name__)
@@ -111,6 +112,7 @@ class AutonomousTrader:
         self.broker = broker or create_broker(symbol=self.symbol)
         self.journal = journal or TradeJournal()
         self.decision = DecisionEngine(broker=self.broker, journal=self.journal, settings=self.settings)
+        self.strategy_brain = StrategyBrain()
         self.execution = ExecutionEngine(broker=self.broker, journal=self.journal, settings=self.settings)
         self.auto_execute = bool(auto_execute)
         self._stop_event = asyncio.Event()
@@ -262,6 +264,84 @@ class AutonomousTrader:
                     "status": "warning",
                 })
 
+    async def _scan_strategy_opportunities(self, now: datetime) -> tuple[dict[str, Any], dict[str, list[Any]]]:
+        """Poll broker OHLC snapshots and update every registered XAUUSD strategy state.
+
+        This is a separate fast scanner: it runs even when AI review cooldowns,
+        user entry pauses, or account risk limits prevent new order proposals.
+        The broker feed is the price source of truth; no web quote is used to
+        execute or validate an entry.
+        """
+        candle_counts = {"M5": 200, "M15": 200, "H1": 220, "H4": 220, "D1": 220}
+        candles: dict[str, list[Any]] = {}
+        for timeframe, count in candle_counts.items():
+            try:
+                candles[timeframe] = await self.broker.get_candles("XAUUSD", timeframe, count=count)
+            except Exception as exc:
+                candles[timeframe] = []
+                log.warning("Strategy brain has no live XAUUSD %s candles: %s", timeframe, exc)
+
+        quote = None
+        try:
+            quote = await self.broker.get_price("XAUUSD")
+        except Exception as exc:
+            log.warning("Strategy brain cannot read the current XAUUSD quote: %s", exc)
+
+        prior_states = self.journal.get_state("xauusd_strategy_brain_states", {})
+        if not isinstance(prior_states, dict):
+            prior_states = {}
+        macro = self.journal.get_state("xauusd_strategy_brain_macro", {})
+        events = self.journal.get_state("xauusd_strategy_brain_events", {})
+        if not isinstance(macro, dict):
+            macro = {}
+        if not isinstance(events, dict):
+            events = {}
+
+        report = self.strategy_brain.scan(
+            candles=candles,
+            quote=quote,
+            macro=macro,
+            events=events,
+            prior_states=prior_states,
+            now=now,
+        )
+        self.journal.set_state("xauusd_strategy_brain_states", report["states"])
+        latest = {
+            "symbol": "XAUUSD",
+            "generated_at": report["generated_at"],
+            "catalog_size": report["catalog_size"],
+            "triggered_count": report["triggered_count"],
+            "armed_count": report["armed_count"],
+            "blocked_data_count": report["blocked_data_count"],
+            "triggered": report["triggered"][:10],
+            "armed": report["armed"][:10],
+            "transitions": report["transitions"][:20],
+            "data_quality": report["data_quality"],
+            "execution_policy": report["execution_policy"],
+        }
+        self.journal.set_state("xauusd_strategy_brain_latest", latest)
+
+        # Activity is emitted only when a strategy changes state, never on every tick.
+        for transition in report["transitions"]:
+            target = transition.get("to")
+            if target not in {"TRIGGERED", "ARMED"}:
+                continue
+            if target == "TRIGGERED":
+                record_activity(self.journal, {
+                    "category": "STRATEGY_TRIGGERED",
+                    "title": f"Strategy #{transition['strategy_id']} triggered · XAUUSD",
+                    "message": (
+                        f"{transition['strategy']} generated a {transition.get('direction') or 'directionless'} "
+                        f"candidate on {transition.get('timeframe')}. This is a shadow candidate, not an order. "
+                        "It must be revalidated against the live quote, spread, news state and deterministic risk gates."
+                    ),
+                    "strategy_id": transition["strategy_id"],
+                    "event_key": transition.get("event_key"),
+                    "status": "shadow_candidate",
+                })
+
+        return report, candles
+
     async def run_cycle(self) -> dict[str, Any]:
         """Run one monitoring + evaluation + optional execution cycle."""
         if self.settings.broker_type == "mt5_live":
@@ -295,6 +375,20 @@ class AutonomousTrader:
         }
 
         try:
+            # The deterministic scanner runs independently of the slower AI
+            # review cadence and before entry-pause/risk gates. It only emits
+            # shadow candidates; the DecisionEngine and RiskEngine stay in charge.
+            strategy_report, strategy_candles = await self._scan_strategy_opportunities(now)
+            cycle_summary["strategy_brain"] = {
+                "catalog_size": strategy_report["catalog_size"],
+                "triggered_count": strategy_report["triggered_count"],
+                "armed_count": strategy_report["armed_count"],
+                "blocked_data_count": strategy_report["blocked_data_count"],
+                "triggered": strategy_report["triggered"][:10],
+                "armed": strategy_report["armed"][:10],
+                "data_quality": strategy_report["data_quality"],
+            }
+
             # Position management is a broker-write path (trailing SL, closes,
             # reconciliation). Never invoke it from a read-only dry-run.
             if self.auto_execute:
@@ -428,6 +522,7 @@ class AutonomousTrader:
                             setup_type=st,
                             symbol=sym,
                             persist=self.auto_execute,
+                            broker_candles=strategy_candles if self.settings.ai_trader_enabled else None,
                         )
                     except Exception as sym_exc:
                         log.warning("Evaluation skipped for %s [%s]: %s", sym, st.value, sym_exc)
