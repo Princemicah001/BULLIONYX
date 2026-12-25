@@ -1250,7 +1250,13 @@ class MT5Broker(Broker):
                 positions = self._mt5.positions_get(symbol=resolved)
             else:
                 positions = self._mt5.positions_get()
-            if not positions:
+            if positions is None:
+                try:
+                    error = mt5.last_error()
+                except Exception:
+                    error = "unavailable"
+                raise BrokerError(f"MT5 positions_get() failed: {error}")
+            if len(positions) == 0:
                 return []
             out: list[BrokerPosition] = []
             for pos in positions:
@@ -1286,7 +1292,13 @@ class MT5Broker(Broker):
                 orders = self._mt5.orders_get(symbol=resolved)
             else:
                 orders = self._mt5.orders_get()
-            if not orders:
+            if orders is None:
+                try:
+                    error = self._mt5.last_error()
+                except Exception:
+                    error = "unavailable"
+                raise BrokerError(f"MT5 orders_get() failed: {error}")
+            if len(orders) == 0:
                 return []
             out: list[BrokerOrder] = []
             for order in orders:
@@ -1767,7 +1779,16 @@ class MT5Broker(Broker):
                     int(start_time.timestamp()),
                     int(end.timestamp()),
                 )
-            if not deals:
+            if deals is None:
+                try:
+                    error = mt5.last_error()
+                except Exception:
+                    error = "unavailable"
+                query_kind = f"position={position_id}" if position_id is not None else "date range"
+                raise BrokerError(
+                    f"MT5 history_deals_get({query_kind}) failed: {error}"
+                )
+            if len(deals) == 0:
                 return []
             resolved_filter = self._resolve_symbol_sync(symbol) if symbol else None
             out: list[BrokerDeal] = []
