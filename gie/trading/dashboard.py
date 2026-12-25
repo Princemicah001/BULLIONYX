@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from ..config import get_settings
 from .broker import Broker, BrokerError, MT5Broker, create_broker, timeframe_to_minutes
+from .mt5_sync import MT5TradeSynchronizer
 from .decision import DecisionEngine
 from .execution import ExecutionEngine
 from .journal import TradeJournal
@@ -41,7 +42,18 @@ def _autonomous_demo_enabled() -> bool:
 
 @asynccontextmanager
 async def _dashboard_lifespan(_app: FastAPI):
+    sync_task = None
+    if get_settings().broker_type == "mt5_demo":
+        # Read-only sync starts immediately and repeats at the configured
+        # interval. It never submits or modifies a broker order.
+        sync_task = asyncio.create_task(
+            _dashboard_mt5_sync_loop(),
+            name="bullionyx-mt5-history-sync",
+        )
     yield
+    if sync_task is not None:
+        sync_task.cancel()
+        await asyncio.gather(sync_task, return_exceptions=True)
     # Stop the in-process autonomous loop before tearing down its MT5 broker.
     if _runner is not None:
         _runner.stop()
@@ -77,6 +89,7 @@ _broker: Broker | None = None
 _journal: TradeJournal | None = None
 _execution: ExecutionEngine | None = None
 _runner: AutonomousTrader | None = None
+_mt5_synchronizer: MT5TradeSynchronizer | None = None
 _broker_last_error: str | None = None
 _state_lock = asyncio.Lock()
 _ai_chat_lock = asyncio.Lock()
@@ -194,11 +207,35 @@ async def get_runner() -> AutonomousTrader:
     return _runner
 
 
+async def get_mt5_synchronizer() -> MT5TradeSynchronizer:
+    global _mt5_synchronizer
+    broker = await get_broker()
+    journal = get_journal()
+    if _mt5_synchronizer is None or _mt5_synchronizer.broker is not broker:
+        _mt5_synchronizer = MT5TradeSynchronizer(broker=broker, journal=journal)
+    return _mt5_synchronizer
+
+
+async def _dashboard_mt5_sync_loop() -> None:
+    settings = get_settings()
+    interval = max(10.0, float(settings.mt5_sync_interval_seconds))
+    while True:
+        try:
+            synchronizer = await get_mt5_synchronizer()
+            await synchronizer.sync_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Background MT5 deal/position sync failed; previous journal state retained.")
+        await asyncio.sleep(interval)
+
+
 def reset_dashboard_state(broker: Broker | None = None, journal: TradeJournal | None = None) -> None:
     """Helper used by tests to inject isolated broker/journal instances."""
-    global _broker, _journal, _execution, _runner, _broker_last_error
+    global _broker, _journal, _execution, _runner, _mt5_synchronizer, _broker_last_error
     _broker = broker
     _journal = journal
+    _mt5_synchronizer = None
     _broker_last_error = None
     _execution = ExecutionEngine(broker=broker, journal=journal) if (broker is not None or journal is not None) else None
     _runner = AutonomousTrader(broker=broker, journal=journal) if (broker is not None or journal is not None) else None
@@ -433,7 +470,9 @@ async def get_account():
         "login": acc.login,
         "balance": acc.balance,
         "equity": acc.equity,
+        "profit": acc.profit,
         "margin": acc.margin,
+        "account_source": "MT5 account_info()" if isinstance(broker, MT5Broker) else "broker account snapshot",
         "free_margin": acc.free_margin,
         "margin_level": acc.margin_level,
         "currency": acc.currency,
@@ -963,6 +1002,28 @@ async def get_journal_entries(limit: int = 100, status: str | None = None):
         }
         for r in records
     ]
+
+
+@dashboard_app.get("/api/v1/mt5/sync")
+async def mt5_sync_status():
+    """Read-only status of the last completed MT5 history/position sync."""
+    settings = get_settings()
+    if settings.broker_type != "mt5_demo":
+        raise HTTPException(status_code=404, detail="MT5 history sync is available only for MT5 demo accounts.")
+    status = get_journal().get_state("mt5_sync_status", {}) or {}
+    return {
+        "status": status.get("status", "initializing"),
+        "last_success_at": status.get("last_success_at"),
+        "history_start": status.get("history_start"),
+        "history_end": status.get("history_end"),
+        "history_deals_received": status.get("history_deals_received", 0),
+        "persisted_deal_count": status.get("persisted_deal_count", 0),
+        "open_positions": status.get("open_positions", 0),
+        "closed_journal_rows_updated": status.get("closed_journal_rows_updated", 0),
+        "closed_positions_imported": status.get("closed_positions_imported", 0),
+        "positions_missing_history": status.get("positions_missing_history", []),
+        "account": status.get("account"),
+    }
 
 
 @dashboard_app.get("/api/v1/performance")
