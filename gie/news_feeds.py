@@ -22,10 +22,35 @@ from .config import get_settings
 log = logging.getLogger(__name__)
 
 OFFICIAL_FEEDS: dict[str, dict[str, str]] = {
+    "fed_all_press": {
+        "url": "https://www.federalreserve.gov/feeds/press_all.xml",
+        "domain": "www.federalreserve.gov",
+        "publisher": "Federal Reserve — all press releases",
+    },
     "fed_monetary": {
         "url": "https://www.federalreserve.gov/feeds/press_monetary.xml",
         "domain": "www.federalreserve.gov",
-        "publisher": "Federal Reserve",
+        "publisher": "Federal Reserve — monetary policy",
+    },
+    "ecb_mid": {
+        "url": "https://mid.ecb.europa.eu/rss/mid.xml",
+        "domain": "mid.ecb.europa.eu",
+        "publisher": "European Central Bank — Market Information Dissemination",
+    },
+    "boj_news": {
+        "url": "https://www.boj.or.jp/en/rss/whatsnew.xml",
+        "domain": "www.boj.or.jp",
+        "publisher": "Bank of Japan — What's New",
+    },
+    "boe_news": {
+        "url": "https://www.bankofengland.co.uk/rss/news",
+        "domain": "www.bankofengland.co.uk",
+        "publisher": "Bank of England — news",
+    },
+    "boe_publications": {
+        "url": "https://www.bankofengland.co.uk/rss/publications",
+        "domain": "www.bankofengland.co.uk",
+        "publisher": "Bank of England — publications",
     },
     "bls_cpi": {
         "url": "https://www.bls.gov/feed/cpi.rss",
@@ -200,5 +225,5 @@ async def sync_official_news() -> dict[str, Any]:
         "articles_received": len(all_records),
         "articles_stored": stored,
         "retrieved_at": datetime.now(timezone.utc).isoformat(),
-        "source_note": "Official Fed, BLS and BEA RSS metadata retained for up to 45 days as macro reference; live-news freshness is evaluated separately. Verify linked release before using factual claims.",
+        "source_note": "Free official Fed, ECB MID, BoJ, BoE, BLS and BEA RSS metadata retained for up to 45 days as macro reference; verify the linked release and its original publication timestamp before acting. RSS is discovery/notification data, not a low-latency executable news wire.",
     }
