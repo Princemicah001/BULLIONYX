@@ -1782,8 +1782,15 @@ class MT5Broker(Broker):
             if deals is None:
                 try:
                     error = mt5.last_error()
+                    error_code = int(error[0]) if isinstance(error, (tuple, list)) and error else None
                 except Exception:
                     error = "unavailable"
+                    error_code = None
+                # RES_E_NOT_FOUND (-4) means the requested history is absent,
+                # not that MT5 transport failed. Treat it as a legitimate
+                # empty result; all other error codes fail the sync closed.
+                if error_code in {1, -4}:
+                    return []
                 query_kind = f"position={position_id}" if position_id is not None else "date range"
                 raise BrokerError(
                     f"MT5 history_deals_get({query_kind}) failed: {error}"
