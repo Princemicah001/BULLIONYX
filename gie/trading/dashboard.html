@@ -1407,8 +1407,10 @@ async function refreshAll() {
       document.getElementById('balance').textContent = Number(acc.balance).toFixed(2);
       document.getElementById('acctMeta').textContent = `${acc.currency} • ${acc.server || '—'} • 1:${acc.leverage || '?'}`;
       document.getElementById('equity').textContent = Number(acc.equity).toFixed(2);
-      const delta = Number(acc.equity) - Number(acc.balance);
-      document.getElementById('equityDelta').textContent = `${delta >= 0 ? '+' : ''}${delta.toFixed(2)} USD floating`;
+      const floating = Number.isFinite(Number(acc.profit))
+        ? Number(acc.profit)
+        : Number(acc.equity) - Number(acc.balance);
+      document.getElementById('equityDelta').textContent = `${floating >= 0 ? '+' : ''}${floating.toFixed(2)} USD · MT5 floating P&L`;
       document.getElementById('freeMargin').textContent = Number(acc.free_margin).toFixed(2);
       document.getElementById('marginLvl').textContent = `Level: ${acc.margin_level ? Number(acc.margin_level).toFixed(1) + '%' : '—'}`;
       document.getElementById('dailyLoss').textContent = `${Number(acc.daily_loss_usd || 0).toFixed(2)}`;
