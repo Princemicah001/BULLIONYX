@@ -579,9 +579,34 @@ class TradeJournal:
         return [self._row_to_record(dict(r)) for r in rows]
 
     async def get_daily_loss_usd(self, day_utc: datetime | None = None) -> float:
-        """Return realized loss magnitude (positive USD) for the current UTC day."""
+        """Return realized daily loss from broker history on MT5 demo accounts."""
         ref = (day_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
         start = ref.replace(hour=0, minute=0, second=0, microsecond=0)
+
+        if get_settings().broker_type == "mt5_demo":
+            # Avoid counting incomplete/duplicated local trade rows. Rebuild
+            # today's realized result from unique broker position histories.
+            from .mt5_sync import CLOSING_ENTRIES, _aware, _deal_pnl, _group_deals
+
+            state = self.get_state("mt5_sync_status", {}) or {}
+            active_ids = {
+                str(value)
+                for value in state.get("open_position_ids", [])
+            } if isinstance(state, dict) else set()
+            groups = _group_deals(self.get_mt5_deals(symbol="XAUUSD"))
+            net = 0.0
+            for position_id, deals in groups.items():
+                closing = [deal for deal in deals if deal.entry in CLOSING_ENTRIES]
+                if not closing or position_id in active_ids:
+                    continue
+                close_time = max(
+                    (_aware(deal.time) for deal in closing if _aware(deal.time) is not None),
+                    default=None,
+                )
+                if close_time is not None and close_time >= start:
+                    net += sum(_deal_pnl(deal) for deal in deals)
+            return round(abs(net), 2) if net < 0 else 0.0
+
         records = await self.get_all(limit=1000)
         net = 0.0
         for r in records:
