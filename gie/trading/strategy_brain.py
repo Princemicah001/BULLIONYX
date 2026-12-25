@@ -267,7 +267,8 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
     if len(m15)>=40 and spread<=max_scalp_spread:
         z=m15[-1];asia=[x for x in m15 if x["time"].date()==z["time"].date() and time(0,0)<=x["time"].time()<time(7,0)];a=_atr(m15)
         vol=[x["volume"] for x in m15[-21:-1] if x["volume"]>0];vr=z["volume"]/mean(vol) if vol and z["volume"]>0 else 0
-        if a and len(asia)>=12 and time(7,0)<=now.time()<time(12,0):
+        london_local=now.astimezone(ZoneInfo("Europe/London")).time()
+        if a and len(asia)>=12 and time(7,0)<=london_local<time(12,0):
             hi=max(x["high"] for x in asia);lo=min(x["low"] for x in asia)
             if z["close"]>hi and z["close"]>z["open"] and vr>=1.2:
                 q=_signal("S11","buy","M15",z,z["close"],(hi+lo)/2,"M15 close broke UTC Asian range with tick-volume at least 1.2x its prior-20-bar average.",2.0)
@@ -319,20 +320,25 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
                 elif z["close"]>vwap+2.5*sd and _reject(z,"sell"):
                     q=_signal("S19","sell","M5",z,z["close"],z["high"]+.5*a,"M5 price extended above VWAP+2.5 weighted SD and printed bearish rejection; tick-volume VWAP proxy.",max(.8,(z["close"]-vwap)/a))
                     if q and q["reference_target"]>=vwap-0.1*a:out.append(q)
-    # S20: first observed test of $50/$100 handle plus extreme RSI/rejection.
-    if len(h1)>=35:
+    # S20: first observed test of $100/$50 handle not traded during prior 10 D1 sessions.
+    if len(h1)>=35 and len(d1)>=12:
         z=h1[-1];r=_rsi([x["close"] for x in h1]);a=_atr(h1)
         if a and r is not None:
-            for step in (50.0,100.0):
-                level=round(z["close"]/step)*step
-                already=any(x["low"]<=level<=x["high"] for x in h1[-21:-1])
+            proposed=[round(z["close"]/step)*step for step in (100.0,50.0)]
+            levels=sorted(set(proposed),key=lambda level:abs(z["close"]-level))
+            for level in levels:
+                step=100.0 if level%100==0 else 50.0
+                touched_before=any(x["low"]<=level<=x["high"] for x in d1[-11:-1])
                 near=abs(z["close"]-level)<=.25*a or z["low"]<=level<=z["high"]
-                if already or not near:continue
+                if not near:
+                    continue
+                if touched_before:
+                    break
                 if r<25 and _reject(z,"buy"):
-                    q=_signal("S20","buy","H1",z,z["close"],min(z["low"],level-.35*a),"First observed H1 test of a psychological round level, RSI<25, bullish rejection; testable hypothesis, not evidence of institutional orders.",2.5,level)
+                    q=_signal("S20","buy","H1",z,z["close"],min(z["low"],level-.35*a),"First observed H1 test of a psychological handle with no touch in the prior 10 completed D1 sessions, RSI<25 and bullish rejection; testable hypothesis, not evidence of institutional orders.",2.5,level)
                     if q:out.append(q)
                 elif r>75 and _reject(z,"sell"):
-                    q=_signal("S20","sell","H1",z,z["close"],max(z["high"],level+.35*a),"First observed H1 test of a psychological round level, RSI>75, bearish rejection; testable hypothesis, not evidence of institutional orders.",2.5,level)
+                    q=_signal("S20","sell","H1",z,z["close"],max(z["high"],level+.35*a),"First observed H1 test of a psychological handle with no touch in the prior 10 completed D1 sessions, RSI>75 and bearish rejection; testable hypothesis, not evidence of institutional orders.",2.5,level)
                     if q:out.append(q)
                 break
     # S21: Donchian/Turtle close beyond previous 20/55 D1 range.
