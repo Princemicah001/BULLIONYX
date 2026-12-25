@@ -323,7 +323,7 @@ async def sync_fred(start_date: str) -> dict[str, Any]:
 
 BLS_SERIES: dict[str, dict[str, str]] = {
     "CUSR0000SA0": {"name":"CPI-U all items, seasonally adjusted","unit":"index","frequency":"monthly"},
-    "WPUFD4": {"name":"PPI final demand, seasonally adjusted","unit":"index","frequency":"monthly"},
+    "WPUFD4": {"name":"PPI final demand, not seasonally adjusted","unit":"index","frequency":"monthly"},
     "CES0000000001": {"name":"All employees, total nonfarm","unit":"thousands of persons","frequency":"monthly"},
     "LNS14000000": {"name":"Unemployment rate","unit":"percent","frequency":"monthly"},
     "JTS100000000000000JOL": {"name":"JOLTS total nonfarm job openings","unit":"thousands of jobs","frequency":"monthly"},
