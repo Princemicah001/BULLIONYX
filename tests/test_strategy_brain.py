@@ -94,7 +94,7 @@ def test_daily_sma_50_100_crossover_emits_reference_candidate():
         stamp = start + timedelta(days=index)
         candles.append(_bar(stamp, close - 0.1, close + 1.0, close - 1.0, close))
     last_stamp = start + timedelta(days=105)
-    candles.append(_bar(last_stamp, 3000.0, 3301.0, 2999.0, 3300.0))
+    candles.append(_bar(last_stamp, 3000.0, 4001.0, 2999.0, 4000.0))
 
     result = brain.scan_strategy_brain({"D1": candles}, now=now)
 
