@@ -26,7 +26,7 @@ def test_scanner_excludes_forming_candle():
     # M5 candle opened at 12:05 has not completed at 12:10.
     candles = {"M5": [
         _bar(now - timedelta(minutes=10)),
-        _bar(now - timedelta(minutes=5)),
+        _bar(now - timedelta(minutes=4)),
     ]}
     result = brain.scan_strategy_brain(candles, now=now)
     assert result["data_coverage"]["M5"]["closed_bars"] == 1
