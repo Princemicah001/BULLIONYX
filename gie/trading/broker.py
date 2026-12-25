@@ -154,8 +154,9 @@ class Broker(ABC):
         take_profit: float | None = None,
         comment: str = "",
         magic: int | None = None,
+        expected_price: float | None = None,
     ) -> BrokerOrder:
-        """Submit a market order and return the confirmed broker order."""
+        """Submit a market order against a fresh quote and optional expected price."""
 
     @abstractmethod
     async def close_position(
@@ -397,6 +398,7 @@ class MockBroker(Broker):
             equity=equity,
             margin=margin_used,
             free_margin=free_margin,
+            profit=round(unrealized, 2),
             margin_level=margin_level,
             currency="USD",
             leverage=self._leverage,
@@ -466,6 +468,7 @@ class MockBroker(Broker):
         take_profit: float | None = None,
         comment: str = "",
         magic: int | None = None,
+        expected_price: float | None = None,
     ) -> BrokerOrder:
         if not self._connected:
             raise BrokerNotConnected("MockBroker is not connected")
@@ -1118,6 +1121,7 @@ class MT5Broker(Broker):
             equity=float(info.equity),
             margin=float(info.margin),
             free_margin=float(info.margin_free),
+            profit=float(getattr(info, "profit", 0.0) or 0.0),
             margin_level=float(info.margin_level) if getattr(info, "margin_level", 0) else None,
             currency=str(info.currency),
             leverage=int(info.leverage) if getattr(info, "leverage", 0) else None,
@@ -1307,9 +1311,13 @@ class MT5Broker(Broker):
         take_profit: float | None = None,
         comment: str = "",
         magic: int | None = None,
+        expected_price: float | None = None,
     ) -> BrokerOrder:
         if self.process_isolated:
-            return await self._agent_call("place_order", symbol, direction, volume, stop_loss, take_profit, comment, magic)
+            return await self._agent_call(
+                "place_order", symbol, direction, volume, stop_loss, take_profit,
+                comment, magic, expected_price=expected_price,
+            )
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
         if direction not in (TradeDirection.BUY, TradeDirection.SELL):
@@ -1340,13 +1348,87 @@ class MT5Broker(Broker):
             retcode_done = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
             retcode_requote = getattr(mt5, "TRADE_RETCODE_REQUOTE", 10004)
             retcode_price_changed = getattr(mt5, "TRADE_RETCODE_PRICE_CHANGED", 10020)
+            retcode_client_disabled = getattr(mt5, "TRADE_RETCODE_CLIENT_DISABLES_AT", 10027)
+            settings = get_settings()
+            max_tick_age = max(
+                0.5,
+                min(
+                    float(getattr(settings, "mt5_order_tick_max_age_seconds", 3.0)),
+                    float(settings.max_tick_age_seconds),
+                ),
+            )
 
             last_result = None
             for attempt in range(2):
+                # Check terminal Algo Trading permissions immediately before
+                # obtaining the quote and submitting this market request.
+                terminal = mt5.terminal_info()
+                if terminal is None:
+                    raise BrokerError("MT5 terminal_info() returned None before order_send.")
+                if not bool(getattr(terminal, "connected", False)):
+                    raise BrokerError("MT5 terminal is disconnected; order_send blocked.")
+                if not bool(getattr(terminal, "trade_allowed", False)) or bool(
+                    getattr(terminal, "tradeapi_disabled", True)
+                ):
+                    raise BrokerError(
+                        "MT5 Algo Trading is disabled (terminal_info.trade_allowed=false "
+                        "or tradeapi_disabled=true). Enable Algo Trading in the MT5 terminal "
+                        "before attempting an order. No order was sent."
+                    )
+
                 tick = mt5.symbol_info_tick(resolved)
                 if tick is None:
                     raise BrokerError(f"MT5 symbol_info_tick({resolved}) returned None")
-                price = normalize_price(tick.ask if direction == TradeDirection.BUY else tick.bid, digits)
+
+                raw_tick_time = getattr(tick, "time_msc", None)
+                if raw_tick_time and float(raw_tick_time) > 0:
+                    tick_time = mt5_server_time_to_utc(
+                        float(raw_tick_time) / 1000.0, self.server_utc_offset_hours
+                    )
+                else:
+                    raw_tick_time = getattr(tick, "time", None)
+                    tick_time = mt5_server_time_to_utc(
+                        raw_tick_time, self.server_utc_offset_hours
+                    ) if raw_tick_time is not None else None
+                if tick_time is None:
+                    raise BrokerError(f"MT5 {resolved} tick has no valid broker timestamp.")
+                tick_age = (datetime.now(timezone.utc) - tick_time).total_seconds()
+                if tick_age < -5.0:
+                    raise BrokerError(
+                        f"MT5 {resolved} tick timestamp is {-tick_age:.2f}s in the future; order_send blocked."
+                    )
+                if tick_age > max_tick_age:
+                    raise BrokerError(
+                        f"MT5 {resolved} tick is stale ({tick_age:.2f}s old; "
+                        f"maximum order tick age {max_tick_age:.2f}s); order_send blocked."
+                    )
+
+                live_bid = float(tick.bid)
+                live_ask = float(tick.ask)
+                spread_price = max(0.0, live_ask - live_bid)
+                spread_points = spread_price / point if point > 0 else float("inf")
+                live_exec_price = live_ask if direction == TradeDirection.BUY else live_bid
+                price = normalize_price(live_exec_price, digits)
+
+                if expected_price is not None and point > 0:
+                    slippage_points = abs(live_exec_price - float(expected_price)) / point
+                    if slippage_points > float(settings.max_slippage_points):
+                        log.warning(
+                            "MT5 order rejected for slippage: symbol=%s direction=%s "
+                            "expected_price=%.5f live_bid=%.5f live_ask=%.5f "
+                            "tick_time=%s tick_age_s=%.2f spread_price=%.5f "
+                            "spread_points=%.1f slippage_points=%.1f maximum=%.1f",
+                            resolved, direction.value, float(expected_price), live_bid,
+                            live_ask, tick_time.isoformat(), tick_age, spread_price,
+                            spread_points, slippage_points,
+                            float(settings.max_slippage_points),
+                        )
+                        raise BrokerError(
+                            f"Slippage {slippage_points:.1f} points exceeds maximum "
+                            f"{float(settings.max_slippage_points):.1f}; fresh tick "
+                            f"bid={live_bid:.5f} ask={live_ask:.5f} at {tick_time.isoformat()}."
+                        )
+
                 request = {
                     "action": mt5.TRADE_ACTION_DEAL,
                     "symbol": resolved,
@@ -1365,6 +1447,12 @@ class MT5Broker(Broker):
                 last_result = result
                 if result is None:
                     raise BrokerError(f"MT5 order_send() returned None (last_error={mt5.last_error()})")
+                if result.retcode == retcode_client_disabled:
+                    raise BrokerError(
+                        "MT5 rejected order with retcode=10027: Algo Trading is disabled "
+                        "by the MT5 terminal. Enable Algo Trading in the terminal; no retry "
+                        "will be attempted."
+                    )
                 if result.retcode == retcode_done:
                     pos_ticket = getattr(result, "order", 0) or getattr(result, "deal", 0)
                     return BrokerOrder(
@@ -1616,28 +1704,48 @@ class MT5Broker(Broker):
                 return []
             resolved_filter = self._resolve_symbol_sync(symbol) if symbol else None
             out: list[BrokerDeal] = []
-            entry_in = getattr(mt5, "DEAL_ENTRY_IN", 0)
-            entry_out = getattr(mt5, "DEAL_ENTRY_OUT", 1)
+            entry_codes = {
+                getattr(mt5, "DEAL_ENTRY_IN", 0): "in",
+                getattr(mt5, "DEAL_ENTRY_OUT", 1): "out",
+                getattr(mt5, "DEAL_ENTRY_INOUT", 2): "inout",
+                getattr(mt5, "DEAL_ENTRY_OUT_BY", 3): "out_by",
+            }
+            reason_names = (
+                "CLIENT", "MOBILE", "WEB", "EXPERT", "SL", "TP", "SO",
+                "ROLLOVER", "VMARGIN", "SPLIT", "CORPORATE_ACTION",
+            )
+            reason_codes = {
+                getattr(mt5, f"DEAL_REASON_{name}"): name
+                for name in reason_names
+                if getattr(mt5, f"DEAL_REASON_{name}", None) is not None
+            }
             for d in deals:
                 if resolved_filter and str(d.symbol) != resolved_filter:
                     continue
-                entry_code = getattr(d, "entry", entry_out)
-                entry_str = "in" if entry_code == entry_in else ("out" if entry_code == entry_out else "inout")
+                entry_code = getattr(d, "entry", 1)
+                entry_str = entry_codes.get(entry_code, f"unknown:{entry_code}")
+                reason_code = getattr(d, "reason", "")
+                reason_label = reason_codes.get(reason_code, str(reason_code or ""))
+                raw_time = getattr(d, "time", None)
+                deal_time = mt5_server_time_to_utc(raw_time, self.server_utc_offset_hours)
+                if deal_time is None:
+                    log.warning("Ignoring MT5 history deal %s without a valid timestamp", getattr(d, "ticket", "?"))
+                    continue
                 out.append(BrokerDeal(
                     ticket=d.ticket,
                     order=getattr(d, "order", d.ticket),
                     position_id=getattr(d, "position_id", d.ticket),
                     symbol=str(d.symbol),
-                    type="buy" if getattr(d, "type", 0) == 0 else "sell",
+                    type="buy" if getattr(d, "type", 0) == getattr(mt5, "DEAL_TYPE_BUY", 0) else "sell",
                     entry=entry_str,
                     volume=float(d.volume),
                     price=float(d.price),
-                    profit=float(d.profit),
+                    profit=float(getattr(d, "profit", 0.0) or 0.0),
                     swap=float(getattr(d, "swap", 0.0) or 0.0),
                     commission=float(getattr(d, "commission", 0.0) or 0.0),
-                    time=mt5_server_time_to_utc(getattr(d, "time", None), self.server_utc_offset_hours),
+                    time=deal_time,
                     comment=str(getattr(d, "comment", "")),
-                    reason=str(getattr(d, "reason", "")),
+                    reason=reason_label,
                 ))
             return out
 
