@@ -58,4 +58,4 @@ def test_mt5_demo_execution_guard_still_requires_real_demo_broker():
     guard = source[start:end]
     assert 'settings.broker_type != "mt5_demo"' in guard
     assert "isinstance(broker, MT5Broker)" in guard
-    assert "broker.demo_only" in guard
+    assert 'getattr(broker, "demo_only", False)' in guard
