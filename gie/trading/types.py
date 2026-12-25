@@ -101,7 +101,6 @@ class BrokerAccount:
     equity: float
     margin: float
     free_margin: float
-    profit: float = 0.0  # floating account P&L reported by MT5 account_info()
     margin_level: float | None = None
     currency: str = "USD"
     leverage: int | None = None
@@ -109,6 +108,7 @@ class BrokerAccount:
     trade_allowed: bool = True
     connected_at: datetime | None = None
     updated_at: datetime | None = None
+    profit: float = 0.0  # floating account P&L reported by MT5 account_info()
 
     @property
     def usable_equity(self) -> float:
