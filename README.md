@@ -6,6 +6,8 @@ The research/RAG subsystem is the Stage 1 foundation of BULLIONYX. This reposito
 
 ## XAUUSD autonomous demo engine
 
+The XAUUSD strategy radar evaluates a 25-rule catalogue on completed M5/M15/H1/H4/D1 broker candles, records ARMED/TRIGGERED/INVALIDATED state transitions and passes fresh candidates into the AI analyst. It is shadow-only and never bypasses deterministic risk or demo-account gates. See [the Strategy Brain specification](docs/XAUUSD_STRATEGY_BRAIN.md) and [free market-intelligence source register](docs/FREE_MARKET_INTELLIGENCE_SOURCES.md).
+
 The persistent MT5 demo engine, single-account Groq configuration, dashboard
 controls, risk gates, position ownership and operating procedures are
 documented in [AUTONOMOUS_TRADING.md](AUTONOMOUS_TRADING.md).
