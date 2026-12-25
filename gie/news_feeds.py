@@ -22,10 +22,15 @@ from .config import get_settings
 log = logging.getLogger(__name__)
 
 OFFICIAL_FEEDS: dict[str, dict[str, str]] = {
+    "fed_all_press": {
+        "url": "https://www.federalreserve.gov/feeds/press_all.xml",
+        "domain": "www.federalreserve.gov",
+        "publisher": "Federal Reserve Board — all press releases",
+    },
     "fed_monetary": {
         "url": "https://www.federalreserve.gov/feeds/press_monetary.xml",
         "domain": "www.federalreserve.gov",
-        "publisher": "Federal Reserve",
+        "publisher": "Federal Reserve Board — monetary policy",
     },
     "bls_cpi": {
         "url": "https://www.bls.gov/feed/cpi.rss",
@@ -35,12 +40,37 @@ OFFICIAL_FEEDS: dict[str, dict[str, str]] = {
     "bls_employment": {
         "url": "https://www.bls.gov/feed/empsit.rss",
         "domain": "www.bls.gov",
-        "publisher": "U.S. Bureau of Labor Statistics — Employment",
+        "publisher": "U.S. Bureau of Labor Statistics — Employment Situation",
+    },
+    "bls_ppi": {
+        "url": "https://www.bls.gov/feed/ppi.rss",
+        "domain": "www.bls.gov",
+        "publisher": "U.S. Bureau of Labor Statistics — PPI",
+    },
+    "bls_jolts": {
+        "url": "https://www.bls.gov/feed/jolts.rss",
+        "domain": "www.bls.gov",
+        "publisher": "U.S. Bureau of Labor Statistics — JOLTS",
     },
     "bea_releases": {
         "url": "https://apps.bea.gov/rss/rss.xml",
         "domain": "apps.bea.gov",
         "publisher": "U.S. Bureau of Economic Analysis",
+    },
+    "ecb_mid": {
+        "url": "https://mid.ecb.europa.eu/rss/mid.xml",
+        "domain": "mid.ecb.europa.eu",
+        "publisher": "European Central Bank — Market Information Dissemination",
+    },
+    "boj_whats_new": {
+        "url": "https://www.boj.or.jp/en/rss/whatsnew.xml",
+        "domain": "www.boj.or.jp",
+        "publisher": "Bank of Japan",
+    },
+    "boe_publications": {
+        "url": "https://www.bankofengland.co.uk/rss/publications",
+        "domain": "www.bankofengland.co.uk",
+        "publisher": "Bank of England — publications",
     },
 }
 MAX_AGE = timedelta(days=45)  # monthly macro releases remain useful as reference data
@@ -200,5 +230,5 @@ async def sync_official_news() -> dict[str, Any]:
         "articles_received": len(all_records),
         "articles_stored": stored,
         "retrieved_at": datetime.now(timezone.utc).isoformat(),
-        "source_note": "Official Fed, BLS and BEA RSS metadata retained for up to 45 days as macro reference; live-news freshness is evaluated separately. Verify linked release before using factual claims.",
+        "source_note": "Free official Fed, BLS, BEA, ECB, BoJ and BoE RSS metadata retained for up to 45 days as macro reference. Feed headlines are discovery metadata, not real-time consensus or a verified trade trigger. Open the linked primary release before using factual claims; article text is not republished.",
     }
