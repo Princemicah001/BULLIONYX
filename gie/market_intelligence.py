@@ -22,6 +22,8 @@ from .db import connect
 log = logging.getLogger(__name__)
 
 FRED_BASE = "https://api.stlouisfed.org/fred/series/observations"
+BLS_V1_URL = "https://api.bls.gov/publicAPI/v1/timeseries/data/"
+BLS_V2_URL = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
 CFTC_GOLD_URL = "https://publicreporting.cftc.gov/resource/6dca-aqww.json"
 GDELT_DOC_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
@@ -319,6 +321,102 @@ async def sync_fred(start_date: str) -> dict[str, Any]:
     }
 
 
+BLS_SERIES: dict[str, dict[str, str]] = {
+    "CUSR0000SA0": {"name":"CPI-U all items, seasonally adjusted","unit":"index","frequency":"monthly"},
+    "WPUFD4": {"name":"PPI final demand, seasonally adjusted","unit":"index","frequency":"monthly"},
+    "CES0000000001": {"name":"All employees, total nonfarm","unit":"thousands of persons","frequency":"monthly"},
+    "LNS14000000": {"name":"Unemployment rate","unit":"percent","frequency":"monthly"},
+    "JTS100000000000000JOL": {"name":"JOLTS total nonfarm job openings","unit":"thousands of jobs","frequency":"monthly"},
+}
+
+
+def parse_bls_macro(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Parse official BLS API series observations into market-observation records."""
+    results = payload.get("Results") or {}
+    if payload.get("status") not in (None, "REQUEST_SUCCEEDED"):
+        messages = payload.get("message") or []
+        raise ValueError("BLS API request failed: " + "; ".join(str(x) for x in messages)[:400])
+    records: list[dict[str, Any]] = []
+    for series in results.get("series") or []:
+        series_id = str(series.get("seriesID") or "")
+        definition = BLS_SERIES.get(series_id)
+        if not definition:
+            continue
+        for item in series.get("data") or []:
+            period = str(item.get("period") or "")
+            if not period.startswith("M") or period in {"M13"}:
+                continue
+            value = _number(item.get("value"))
+            try:
+                year, month = int(item["year"]), int(period[1:])
+                observed_at = datetime(year, month, 1, tzinfo=timezone.utc)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if value is None or not 1 <= month <= 12:
+                continue
+            records.append({
+                "provider": "bls",
+                "series_id": series_id,
+                "observed_at": observed_at,
+                "value": value,
+                "unit": definition["unit"],
+                "frequency": definition["frequency"],
+                "source_url": f"https://www.bls.gov/data/",
+                "metadata": {
+                    "series_name": definition["name"],
+                    "period": period,
+                    "period_name": item.get("periodName"),
+                    "year": year,
+                    "latest": item.get("latest") == "true",
+                    "footnotes": item.get("footnotes") or [],
+                    "release_vintage": "current_api_response; original first-print values must be archived at release time",
+                },
+            })
+    return records
+
+
+async def sync_bls_macro() -> dict[str, Any]:
+    """Fetch core monthly US inflation/labour series from the free BLS public API.
+
+    Without BLS_API_KEY this uses the lower-quota, unregistered v1 endpoint.
+    With a free BLS registration key it uses v2 and its higher public limits.
+    This is scheduled at a slow cadence, never polled in the tick/entry loop.
+    """
+    settings = get_settings()
+    today = datetime.now(timezone.utc)
+    body: dict[str, Any] = {
+        "seriesid": list(BLS_SERIES),
+        "startyear": str(today.year - 2),
+        "endyear": str(today.year),
+    }
+    if settings.bls_api_key:
+        url = BLS_V2_URL
+        body["registrationkey"] = settings.bls_api_key
+        api_version = "v2_registered_free_key"
+    else:
+        url = BLS_V1_URL
+        api_version = "v1_unregistered_public_quota"
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(settings.request_timeout_seconds),
+        headers={"User-Agent": settings.user_agent},
+    ) as client:
+        response = await client.post(url, json=body)
+        response.raise_for_status()
+        payload = response.json()
+    records = parse_bls_macro(payload)
+    stored = _upsert_observations(records)
+    return {
+        "status": "ok" if records else "empty",
+        "api_version": api_version,
+        "series_requested": len(BLS_SERIES),
+        "observations_received": len(records),
+        "observations_stored": stored,
+        "source_url": "https://www.bls.gov/developers/",
+        "subscription_cost": 0,
+        "source_note": "Official BLS observations; latest values can be revised. RSS release headlines provide discovery, while this API provides current series data. No subscription.",
+    }
+
+
 async def sync_twelve_data(symbol: str = "XAU/USD", interval: str = "1min", outputsize: int = 500) -> dict[str, Any]:
     settings = get_settings()
     if not settings.twelve_data_api_key:
@@ -459,6 +557,7 @@ async def run_market_sync(
     results: dict[str, Any] = {}
     for name, task in (
         ("fred", sync_fred(start_date)),
+        ("bls", sync_bls_macro()),
         ("twelve_data", sync_twelve_data() if include_price else asyncio.sleep(0, result={"status": "skipped", "reason": "disabled"})),
         ("cftc", sync_cftc_gold() if include_cot else asyncio.sleep(0, result={"status": "skipped", "reason": "disabled"})),
         ("gdelt", sync_gdelt_news() if include_news else asyncio.sleep(0, result={"status": "skipped", "reason": "disabled"})),
