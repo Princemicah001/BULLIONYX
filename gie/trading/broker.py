@@ -192,8 +192,9 @@ class Broker(ABC):
         start_time: datetime,
         end_time: datetime | None = None,
         symbol: str | None = None,
+        position_id: int | str | None = None,
     ) -> list[BrokerDeal]:
-        """Return historical executed deals for reconciliation."""
+        """Return historical deals for a time window or one MT5 position identifier."""
         return []
 
     async def resolve_symbol(self, symbol: str) -> str:
@@ -643,12 +644,15 @@ class MockBroker(Broker):
         start_time: datetime,
         end_time: datetime | None = None,
         symbol: str | None = None,
+        position_id: int | str | None = None,
     ) -> list[BrokerDeal]:
         if not self._connected:
             raise BrokerNotConnected("MockBroker is not connected")
         end = end_time or datetime.now(timezone.utc)
         out = []
         for deal in self._deals:
+            if position_id is not None and str(deal.position_id) != str(position_id):
+                continue
             if deal.time and (deal.time < start_time or deal.time > end):
                 continue
             if symbol and deal.symbol != symbol:
@@ -1736,22 +1740,33 @@ class MT5Broker(Broker):
         start_time: datetime,
         end_time: datetime | None = None,
         symbol: str | None = None,
+        position_id: int | str | None = None,
     ) -> list[BrokerDeal]:
-        if self.process_isolated: return await self._agent_call("get_history_deals", start_time, end_time, symbol)
+        if self.process_isolated:
+            return await self._agent_call(
+                "get_history_deals", start_time, end_time, symbol,
+                position_id=position_id,
+            )
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
         def _fetch():
             mt5 = self._mt5
             end = end_time or datetime.now(timezone.utc)
-            # mt5linux evaluates remote calls in a separate Windows process. Passing
-            # datetime objects makes its eval bridge depend on a remote `datetime`
-            # import that is not guaranteed to exist. MetaTrader5 accepts Unix
-            # epoch seconds for both range arguments, so send primitive integers.
-            deals = mt5.history_deals_get(
-                int(start_time.timestamp()),
-                int(end.timestamp()),
-            )
+            if position_id is not None:
+                # MT5's position filter uses DEAL_POSITION_ID / POSITION_IDENTIFIER
+                # and retrieves the complete life-cycle for this position.
+                try:
+                    deals = mt5.history_deals_get(position=int(position_id))
+                except (TypeError, ValueError):
+                    deals = mt5.history_deals_get(position=position_id)
+            else:
+                # mt5linux's remote evaluator is safest with primitive epoch
+                # values; MetaTrader5 officially accepts seconds since epoch.
+                deals = mt5.history_deals_get(
+                    int(start_time.timestamp()),
+                    int(end.timestamp()),
+                )
             if not deals:
                 return []
             resolved_filter = self._resolve_symbol_sync(symbol) if symbol else None
