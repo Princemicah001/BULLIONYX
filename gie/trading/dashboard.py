@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from ..config import get_settings
-from .broker import Broker, BrokerError, MT5Broker, create_broker
+from .broker import Broker, BrokerError, MT5Broker, create_broker, timeframe_to_minutes
 from .decision import DecisionEngine
 from .execution import ExecutionEngine
 from .journal import TradeJournal
@@ -494,16 +494,30 @@ async def get_candles(symbol: str | None = None, timeframe: str = "M15", count: 
     bounded = max(20, min(int(count), 500))
     await _require_expected_demo_server(broker)
     try:
-        candles = await broker.get_candles(sym, timeframe=timeframe, count=bounded)
+        # Charting may display the last broker OHLC history during a market
+        # closure. Trading/strategy callers keep get_candles()'s strict default
+        # and still reject bars that are too old for a new decision.
+        candles = await broker.get_candles(
+            sym, timeframe=timeframe, count=bounded, allow_stale=True
+        )
     except BrokerError as exc:
-        log.info("Fresh %s %s candle data unavailable: %s", sym, timeframe, exc)
+        log.info("Broker %s %s chart history unavailable: %s", sym, timeframe, exc)
         raise HTTPException(
             status_code=503,
-            detail=f"Fresh {sym} {timeframe} candle data unavailable: {exc}",
+            detail=f"Broker {sym} {timeframe} chart history unavailable: {exc}",
         ) from exc
+    latest_age_seconds = max(
+        0.0, (datetime.now(timezone.utc) - candles[-1].timestamp).total_seconds()
+    )
+    live_bar_max_age = timeframe_to_minutes(timeframe) * 60 + float(
+        get_settings().max_tick_age_seconds
+    )
     return {
         "symbol": sym,
         "timeframe": timeframe,
+        "latest_candle_at": candles[-1].timestamp.isoformat(),
+        "latest_candle_age_seconds": latest_age_seconds,
+        "candle_data_stale": latest_age_seconds > live_bar_max_age,
         "candles": [
             {
                 "t": c.timestamp.isoformat(),
