@@ -1504,11 +1504,57 @@ class MT5Broker(Broker):
             digits = int(getattr(info, "digits", 2)) if info else 2
             filling_mode = self._select_filling_mode(mt5, info) if info else getattr(mt5, "ORDER_FILLING_IOC", 1)
             close_volume = float(volume) if volume is not None else float(pos.volume)
+            terminal = mt5.terminal_info()
+            if terminal is None or not bool(getattr(terminal, "connected", False)):
+                raise BrokerError("MT5 terminal is disconnected; close order blocked.")
+            if not bool(getattr(terminal, "trade_allowed", False)) or bool(
+                getattr(terminal, "tradeapi_disabled", True)
+            ):
+                raise BrokerError(
+                    "MT5 Algo Trading is disabled; terminal permissions block the close order."
+                )
+
             tick = mt5.symbol_info_tick(symbol)
             if tick is None:
                 raise BrokerError(f"MT5 symbol_info_tick({symbol}) returned None")
+            raw_tick_time = getattr(tick, "time_msc", None)
+            if raw_tick_time and float(raw_tick_time) > 0:
+                tick_time = mt5_server_time_to_utc(
+                    float(raw_tick_time) / 1000.0, self.server_utc_offset_hours
+                )
+            else:
+                raw_tick_time = getattr(tick, "time", None)
+                tick_time = mt5_server_time_to_utc(
+                    raw_tick_time, self.server_utc_offset_hours
+                ) if raw_tick_time is not None else None
+            settings = get_settings()
+            max_tick_age = max(
+                0.5,
+                min(
+                    float(getattr(settings, "mt5_order_tick_max_age_seconds", 3.0)),
+                    float(settings.max_tick_age_seconds),
+                ),
+            )
+            if tick_time is None:
+                raise BrokerError(f"MT5 {symbol} close tick has no valid timestamp.")
+            tick_age = (datetime.now(timezone.utc) - tick_time).total_seconds()
+            if tick_age < -5.0 or tick_age > max_tick_age:
+                raise BrokerError(
+                    f"MT5 {symbol} close tick is not fresh ({tick_age:.2f}s old; "
+                    f"allowed range -5.00..{max_tick_age:.2f}s); close order blocked."
+                )
+            live_bid = float(tick.bid)
+            live_ask = float(tick.ask)
+            spread_price = max(0.0, live_ask - live_bid)
+            spread_points = spread_price / float(getattr(info, "point", 0.01) or 0.01)
             close_type = mt5.ORDER_TYPE_SELL if pos.type == mt5.ORDER_TYPE_BUY else mt5.ORDER_TYPE_BUY
-            close_price = normalize_price(tick.bid if pos.type == mt5.ORDER_TYPE_BUY else tick.ask, digits)
+            close_price = normalize_price(live_bid if pos.type == mt5.ORDER_TYPE_BUY else live_ask, digits)
+            log.info(
+                "MT5 close quote validated: ticket=%s symbol=%s bid=%.5f ask=%.5f "
+                "tick_time=%s age_s=%.2f spread_price=%.5f spread_points=%.1f",
+                position_ticket, symbol, live_bid, live_ask, tick_time.isoformat(),
+                tick_age, spread_price, spread_points,
+            )
             request = {
                 "action": mt5.TRADE_ACTION_DEAL,
                 "symbol": symbol,
@@ -1525,6 +1571,11 @@ class MT5Broker(Broker):
             result = mt5.order_send(request)
             if result is None:
                 raise BrokerError("MT5 order_send(close) returned None")
+            if result.retcode == getattr(mt5, "TRADE_RETCODE_CLIENT_DISABLES_AT", 10027):
+                raise BrokerError(
+                    "MT5 close_position rejected with retcode=10027: Algo Trading is disabled "
+                    "in the MT5 terminal. Enable Algo Trading before retrying the close."
+                )
             if result.retcode != getattr(mt5, "TRADE_RETCODE_DONE", 10009):
                 raise BrokerError(f"MT5 close_position failed: retcode={result.retcode}, comment={result.comment}")
             return BrokerOrder(
