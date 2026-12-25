@@ -126,7 +126,10 @@ async def get_broker() -> Broker:
 async def _require_expected_demo_server(broker: Broker) -> None:
     """Prevent dashboard analysis from silently using another terminal account."""
     settings = get_settings()
-    if settings.broker_type != "mt5_demo":
+    # Unit tests and local UI previews may inject an in-memory MockBroker
+    # while the process environment is configured for MT5 demo. It has no
+    # MT5 account server to verify; execution-write guards still reject it.
+    if settings.broker_type != "mt5_demo" or not isinstance(broker, MT5Broker):
         return
     expected_server = str(settings.mt5_server or "").strip()
     if not expected_server:
@@ -134,7 +137,7 @@ async def _require_expected_demo_server(broker: Broker) -> None:
             status_code=403,
             detail="MT5_SERVER must identify the intended MT5 demo server before market data can be used.",
         )
-    if not isinstance(broker, MT5Broker) or not bool(getattr(broker, "demo_only", False)):
+    if not bool(getattr(broker, "demo_only", False)):
         raise HTTPException(status_code=403, detail="Active broker is not an MT5 demo-only broker.")
     if not await broker.is_connected():
         raise HTTPException(status_code=503, detail="MT5 broker heartbeat failed.")
@@ -221,6 +224,11 @@ async def _dashboard_mt5_sync_loop() -> None:
     interval = max(10.0, float(settings.mt5_sync_interval_seconds))
     while True:
         try:
+            broker = await get_broker()
+            if not isinstance(broker, MT5Broker):
+                log.debug("MT5 history sync skipped: injected broker is not an MT5 broker.")
+                await asyncio.sleep(interval)
+                continue
             synchronizer = await get_mt5_synchronizer()
             await synchronizer.sync_once()
         except asyncio.CancelledError:
@@ -536,9 +544,14 @@ async def get_candles(symbol: str | None = None, timeframe: str = "M15", count: 
         # Charting may display the last broker OHLC history during a market
         # closure. Trading/strategy callers keep get_candles()'s strict default
         # and still reject bars that are too old for a new decision.
-        candles = await broker.get_candles(
-            sym, timeframe=timeframe, count=bounded, allow_stale=True
-        )
+        if isinstance(broker, MT5Broker):
+            candles = await broker.get_candles(
+                sym, timeframe=timeframe, count=bounded, allow_stale=True
+            )
+        else:
+            # Third-party and test brokers may implement the original
+            # three-argument method without the MT5 chart-only freshness flag.
+            candles = await broker.get_candles(sym, timeframe=timeframe, count=bounded)
     except BrokerError as exc:
         log.info("Broker %s %s chart history unavailable: %s", sym, timeframe, exc)
         raise HTTPException(
