@@ -19,6 +19,7 @@ from typing import Any
 
 from ..config import get_settings
 from .types import (
+    BrokerDeal,
     PerformanceMetrics,
     SetupType,
     TradeDirection,
@@ -285,6 +286,25 @@ class TradeJournal:
                     value JSONB NOT NULL,
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 )""",
+                """CREATE TABLE IF NOT EXISTS mt5_deals (
+                    deal_id TEXT PRIMARY KEY,
+                    order_id TEXT NOT NULL,
+                    position_id TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    deal_type TEXT NOT NULL,
+                    entry TEXT NOT NULL,
+                    volume DOUBLE PRECISION NOT NULL,
+                    price DOUBLE PRECISION NOT NULL,
+                    profit DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    swap DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    commission DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    deal_time TIMESTAMPTZ NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    comment TEXT NOT NULL DEFAULT '',
+                    synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )""",
+                "CREATE INDEX IF NOT EXISTS idx_mt5_deals_position ON mt5_deals(position_id)",
+                "CREATE INDEX IF NOT EXISTS idx_mt5_deals_symbol_time ON mt5_deals(symbol, deal_time)",
             ]
             with self._pg_connect() as conn:
                 with conn.cursor() as cur:
@@ -347,6 +367,25 @@ class TradeJournal:
                         value TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS mt5_deals (
+                        deal_id TEXT PRIMARY KEY,
+                        order_id TEXT NOT NULL,
+                        position_id TEXT NOT NULL,
+                        symbol TEXT NOT NULL,
+                        deal_type TEXT NOT NULL,
+                        entry TEXT NOT NULL,
+                        volume REAL NOT NULL,
+                        price REAL NOT NULL,
+                        profit REAL NOT NULL DEFAULT 0,
+                        swap REAL NOT NULL DEFAULT 0,
+                        commission REAL NOT NULL DEFAULT 0,
+                        deal_time TEXT NOT NULL,
+                        reason TEXT NOT NULL DEFAULT '',
+                        comment TEXT NOT NULL DEFAULT '',
+                        synced_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_mt5_deals_position ON mt5_deals(position_id);
+                    CREATE INDEX IF NOT EXISTS idx_mt5_deals_symbol_time ON mt5_deals(symbol, deal_time);
                     """
                 )
 
@@ -379,8 +418,13 @@ class TradeJournal:
                         %(created_at)s,%(submitted_at)s,%(filled_at)s,%(closed_at)s,%(metadata)s::jsonb
                     ) ON CONFLICT(trade_id) DO UPDATE SET
                         status=EXCLUDED.status,
-                        stop_loss=EXCLUDED.stop_loss,
-                        take_profit=EXCLUDED.take_profit,
+                        entry_price=COALESCE(EXCLUDED.entry_price, trade_journal.entry_price),
+                        position_size_lots=EXCLUDED.position_size_lots,
+                        broker_order_id=COALESCE(EXCLUDED.broker_order_id, trade_journal.broker_order_id),
+                        broker_position_ticket=COALESCE(EXCLUDED.broker_position_ticket, trade_journal.broker_position_ticket),
+                        open_order_id=COALESCE(EXCLUDED.open_order_id, trade_journal.open_order_id),
+                        stop_loss=COALESCE(EXCLUDED.stop_loss, trade_journal.stop_loss),
+                        take_profit=COALESCE(EXCLUDED.take_profit, trade_journal.take_profit),
                         close_price=EXCLUDED.close_price,
                         pnl_usd=EXCLUDED.pnl_usd,
                         pnl_pips=EXCLUDED.pnl_pips,
@@ -444,8 +488,13 @@ class TradeJournal:
                     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(trade_id) DO UPDATE SET
                         status=excluded.status,
-                        stop_loss=excluded.stop_loss,
-                        take_profit=excluded.take_profit,
+                        entry_price=COALESCE(excluded.entry_price, trade_journal.entry_price),
+                        position_size_lots=excluded.position_size_lots,
+                        broker_order_id=COALESCE(excluded.broker_order_id, trade_journal.broker_order_id),
+                        broker_position_ticket=COALESCE(excluded.broker_position_ticket, trade_journal.broker_position_ticket),
+                        open_order_id=COALESCE(excluded.open_order_id, trade_journal.open_order_id),
+                        stop_loss=COALESCE(excluded.stop_loss, trade_journal.stop_loss),
+                        take_profit=COALESCE(excluded.take_profit, trade_journal.take_profit),
                         close_price=excluded.close_price,
                         pnl_usd=excluded.pnl_usd,
                         pnl_pips=excluded.pnl_pips,
@@ -537,6 +586,161 @@ class TradeJournal:
                 if ts >= start:
                     net += r.pnl_usd
         return round(abs(net), 2) if net < 0 else 0.0
+
+
+    # ------------------------------------------------------------------
+    # Idempotent MT5 account-history store
+    # ------------------------------------------------------------------
+    def upsert_mt5_deals(self, deals: list[BrokerDeal]) -> int:
+        """Persist broker history by MT5 deal ticket; repeated syncs are safe."""
+        if not deals:
+            return 0
+        now = datetime.now(timezone.utc)
+        rows = []
+        for deal in deals:
+            if deal.time is None:
+                log.warning("Skipping MT5 deal %s without a timestamp", deal.ticket)
+                continue
+            rows.append({
+                "deal_id": str(deal.ticket),
+                "order_id": str(deal.order),
+                "position_id": str(deal.position_id),
+                "symbol": str(deal.symbol),
+                "deal_type": str(deal.type).lower(),
+                "entry": str(deal.entry).lower(),
+                "volume": float(deal.volume),
+                "price": float(deal.price),
+                "profit": float(deal.profit),
+                "swap": float(deal.swap),
+                "commission": float(deal.commission),
+                "deal_time": _ensure_aware(deal.time),
+                "reason": str(deal.reason or ""),
+                "comment": str(deal.comment or ""),
+                "synced_at": now,
+            })
+        if not rows:
+            return 0
+
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                for row in rows:
+                    conn.execute(
+                        """INSERT INTO mt5_deals(
+                            deal_id, order_id, position_id, symbol, deal_type, entry,
+                            volume, price, profit, swap, commission, deal_time,
+                            reason, comment, synced_at
+                        ) VALUES (
+                            %(deal_id)s, %(order_id)s, %(position_id)s, %(symbol)s,
+                            %(deal_type)s, %(entry)s, %(volume)s, %(price)s,
+                            %(profit)s, %(swap)s, %(commission)s, %(deal_time)s,
+                            %(reason)s, %(comment)s, %(synced_at)s
+                        )
+                        ON CONFLICT(deal_id) DO UPDATE SET
+                            order_id=EXCLUDED.order_id,
+                            position_id=EXCLUDED.position_id,
+                            symbol=EXCLUDED.symbol,
+                            deal_type=EXCLUDED.deal_type,
+                            entry=EXCLUDED.entry,
+                            volume=EXCLUDED.volume,
+                            price=EXCLUDED.price,
+                            profit=EXCLUDED.profit,
+                            swap=EXCLUDED.swap,
+                            commission=EXCLUDED.commission,
+                            deal_time=EXCLUDED.deal_time,
+                            reason=EXCLUDED.reason,
+                            comment=EXCLUDED.comment,
+                            synced_at=NOW()""",
+                        row,
+                    )
+        else:
+            with self._sqlite_connect() as conn:
+                conn.executemany(
+                    """INSERT INTO mt5_deals(
+                        deal_id, order_id, position_id, symbol, deal_type, entry,
+                        volume, price, profit, swap, commission, deal_time,
+                        reason, comment, synced_at
+                    ) VALUES (
+                        :deal_id, :order_id, :position_id, :symbol, :deal_type,
+                        :entry, :volume, :price, :profit, :swap, :commission,
+                        :deal_time, :reason, :comment, :synced_at
+                    )
+                    ON CONFLICT(deal_id) DO UPDATE SET
+                        order_id=excluded.order_id,
+                        position_id=excluded.position_id,
+                        symbol=excluded.symbol,
+                        deal_type=excluded.deal_type,
+                        entry=excluded.entry,
+                        volume=excluded.volume,
+                        price=excluded.price,
+                        profit=excluded.profit,
+                        swap=excluded.swap,
+                        commission=excluded.commission,
+                        deal_time=excluded.deal_time,
+                        reason=excluded.reason,
+                        comment=excluded.comment,
+                        synced_at=excluded.synced_at""",
+                    {
+                        **row,
+                        "deal_time": _iso(row["deal_time"]),
+                        "synced_at": _iso(row["synced_at"]),
+                    }
+                    for row in rows
+                )
+        log.info("Upserted %d MT5 deal-history rows (unique by deal ticket)", len(rows))
+        return len(rows)
+
+    def get_mt5_deals(
+        self,
+        symbol: str = "XAUUSD",
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        position_id: str | int | None = None,
+        limit: int = 250000,
+    ) -> list[BrokerDeal]:
+        """Read persisted MT5 deals in broker-time order."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if symbol:
+            clauses.append("symbol = %s" if self.backend == "postgres" else "symbol = ?")
+            params.append(symbol)
+        if start_time is not None:
+            clauses.append("deal_time >= %s" if self.backend == "postgres" else "deal_time >= ?")
+            params.append(_ensure_aware(start_time) if self.backend == "postgres" else _iso(_ensure_aware(start_time)))
+        if end_time is not None:
+            clauses.append("deal_time <= %s" if self.backend == "postgres" else "deal_time <= ?")
+            params.append(_ensure_aware(end_time) if self.backend == "postgres" else _iso(_ensure_aware(end_time)))
+        if position_id is not None:
+            clauses.append("position_id = %s" if self.backend == "postgres" else "position_id = ?")
+            params.append(str(position_id))
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        limit = max(1, min(int(limit), 500000))
+        query = f"SELECT * FROM mt5_deals{where} ORDER BY deal_time ASC, deal_id ASC LIMIT {limit}"
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                rows = conn.execute(query, tuple(params)).fetchall()
+        else:
+            with self._sqlite_connect() as conn:
+                rows = conn.execute(query, tuple(params)).fetchall()
+        out: list[BrokerDeal] = []
+        for raw in rows:
+            row = dict(raw)
+            out.append(BrokerDeal(
+                ticket=str(row["deal_id"]),
+                order=str(row["order_id"]),
+                position_id=str(row["position_id"]),
+                symbol=str(row["symbol"]),
+                type=str(row["deal_type"]),
+                entry=str(row["entry"]),
+                volume=float(row["volume"]),
+                price=float(row["price"]),
+                profit=float(row["profit"]),
+                swap=float(row["swap"]),
+                commission=float(row["commission"]),
+                time=_parse_dt(row["deal_time"]),
+                reason=str(row.get("reason") or ""),
+                comment=str(row.get("comment") or ""),
+            ))
+        return out
 
     # ------------------------------------------------------------------
     # Persistent proposal store (shared between CLI & Dashboard)
