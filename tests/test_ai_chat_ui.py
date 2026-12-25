@@ -40,17 +40,30 @@ def test_dashboard_refresh_is_independent_when_market_price_is_unavailable():
     assert "Quote unavailable · market may be closed or data stale" in html
     assert "Stream connected · waiting for a fresh XAUUSD tick" in html
     assert "if (m.type === 'error')" in html
-    assert "Fresh MT5 tick confirmed" in html
+    assert "Live · MT5 quote stream" in html
     assert "Market stream disconnected · reconnecting" in html
     assert "const [h, acc, px, pos, props, journal, perf, run] = values;" in html
 
     # Broker heartbeat and market-data freshness are separate states.
     error_block = html.split("if (m.type === 'error') {", 1)[1].split("return;", 1)[0]
     assert "setConnected(false)" not in error_block
+    assert "chartDataStatus" not in error_block
 
 
 def test_dashboard_maps_stale_broker_market_data_to_service_unavailable():
     source = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "dashboard.py").read_text(encoding="utf-8")
-    assert "from .broker import Broker, BrokerError, MT5Broker, create_broker" in source
+    assert "from .broker import Broker, BrokerError, MT5Broker, create_broker, timeframe_to_minutes" in source
     assert "Fresh {sym} market data unavailable" in source
-    assert "Fresh {sym} {timeframe} candle data unavailable" in source
+    assert "Broker {sym} {timeframe} chart history unavailable" in source
+
+def test_chart_can_show_stale_history_without_relaxing_strategy_freshness():
+    broker = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "broker.py").read_text(encoding="utf-8")
+    dashboard = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "dashboard.py").read_text(encoding="utf-8")
+    html = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "dashboard.html").read_text(encoding="utf-8")
+
+    assert "allow_stale: bool = False" in broker
+    assert "latest_age > maximum_age and not allow_stale" in broker
+    assert "count=bounded, allow_stale=True" in dashboard
+    assert '"candle_data_stale": latest_age_seconds > live_bar_max_age' in dashboard
+    assert "Historical candles · last bar" in html
+    assert "Live quote unavailable · historical chart retained" in html
