@@ -1299,12 +1299,20 @@ async function loadCandles() {
     if (changed) tvChartHasData = false;
     latestCandles = data.candles;
     document.getElementById('chartTitle').textContent = `${data.symbol} · ${data.timeframe}`;
-    status.textContent = `${data.candles.length} broker candles`;
-    status.classList.remove('waiting');
+    const historyIsStale = Boolean(data.candle_data_stale);
+    status.textContent = historyIsStale
+      ? 'Historical candles · last bar'
+      : `${data.candles.length} broker candles`;
+    status.classList.toggle('waiting', historyIsStale);
+    status.title = data.latest_candle_at
+      ? `Last broker candle: ${new Date(data.latest_candle_at).toLocaleString()}${historyIsStale ? ' · historical data' : ''}`
+      : '';
     drawChart(latestCandles);
   } catch (e) {
-    status.textContent = 'Broker candles unavailable';
-    status.classList.add('waiting');
+    if (latestCandles.length < 2) {
+      status.textContent = 'Broker candles unavailable';
+      status.classList.add('waiting');
+    }
     console.debug('Could not load broker candles:', e);
   }
 }
@@ -1439,10 +1447,13 @@ async function refreshAll() {
       document.getElementById('bidAsk').textContent = 'No fresh XAUUSD quote';
       document.getElementById('spreadBadge').textContent = 'Spread unavailable · trading blocked';
       document.getElementById('chartTitle').textContent = 'XAUUSD · No fresh quote';
-      document.getElementById('chartDataStatus').textContent = 'Market data unavailable';
-      document.getElementById('chartDataStatus').classList.add('waiting');
       const feed = document.getElementById('chartFeedStatus');
-      if (feed) feed.innerHTML = '<span class="dot off"></span> Quote unavailable · market may be closed or data stale';
+      const hasHistoricalChart = Array.isArray(latestCandles) && latestCandles.length >= 2;
+      if (feed) {
+        feed.innerHTML = hasHistoricalChart
+          ? '<span class="dot off"></span> Live quote unavailable · historical chart retained'
+          : '<span class="dot off"></span> Quote unavailable · market may be closed or data stale';
+      }
     }
 
     if (run) renderRunner(run);
@@ -1699,17 +1710,18 @@ function connectWS() {
       // A stale quote is a market-data problem, not proof that the broker
       // heartbeat or dashboard API has disconnected. /health owns that badge.
       document.getElementById('chartTitle').textContent = 'XAUUSD · No fresh quote';
-      document.getElementById('chartDataStatus').textContent = 'Market data unavailable';
-      document.getElementById('chartDataStatus').classList.add('waiting');
       const feed = document.getElementById('chartFeedStatus');
-      if (feed) feed.innerHTML = '<span class="dot off"></span> Quote unavailable · ' + esc(m.message || 'waiting for fresh quote');
+      const hasHistoricalChart = Array.isArray(latestCandles) && latestCandles.length >= 2;
+      if (feed) {
+        feed.innerHTML = hasHistoricalChart
+          ? '<span class="dot off"></span> Live quote unavailable · historical chart retained'
+          : '<span class="dot off"></span> Quote unavailable · ' + esc(m.message || 'waiting for fresh quote');
+      }
       return;
     }
     if (m.type === 'tick' && m.price && m.account) {
       setConnected(true);
       document.getElementById('chartTitle').textContent = 'XAUUSD · Live market';
-      document.getElementById('chartDataStatus').textContent = 'Fresh MT5 tick confirmed';
-      document.getElementById('chartDataStatus').classList.remove('waiting');
       document.getElementById('priceDisplay').textContent = m.price.mid.toFixed(2);
       document.getElementById('bidAsk').textContent = `Bid ${m.price.bid.toFixed(2)} / Ask ${m.price.ask.toFixed(2)}`;
       document.getElementById('spreadBadge').textContent = `Spread: ${m.price.spread_points.toFixed(1)} pts ($${m.price.spread_price.toFixed(2)})`;
