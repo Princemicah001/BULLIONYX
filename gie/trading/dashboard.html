@@ -1440,8 +1440,6 @@ async function refreshAll() {
       document.getElementById('bidAsk').textContent = `Bid ${Number(px.bid).toFixed(2)} / Ask ${Number(px.ask).toFixed(2)}`;
       document.getElementById('spreadBadge').textContent = `Spread: ${Number(px.spread_points).toFixed(1)} pts (${Number(px.spread_price).toFixed(2)})`;
       document.getElementById('chartTitle').textContent = `${px.symbol || 'XAUUSD'} · Live market`;
-      document.getElementById('chartDataStatus').textContent = 'Fresh MT5 quote confirmed';
-      document.getElementById('chartDataStatus').classList.remove('waiting');
     } else {
       document.getElementById('priceDisplay').textContent = '—';
       document.getElementById('bidAsk').textContent = 'No fresh XAUUSD quote';
