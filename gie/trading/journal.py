@@ -721,12 +721,14 @@ class TradeJournal:
                         reason=excluded.reason,
                         comment=excluded.comment,
                         synced_at=excluded.synced_at""",
-                    {
-                        **row,
-                        "deal_time": _iso(row["deal_time"]),
-                        "synced_at": _iso(row["synced_at"]),
-                    }
-                    for row in rows
+                    [
+                        {
+                            **row,
+                            "deal_time": _iso(row["deal_time"]),
+                            "synced_at": _iso(row["synced_at"]),
+                        }
+                        for row in rows
+                    ]
                 )
         log.info("Upserted %d MT5 deal-history rows (unique by deal ticket)", len(rows))
         return len(rows)
