@@ -26,6 +26,7 @@ from .strategy import (
     make_setup_config,
 )
 from .strategy_performance import build_strategy_performance, rank_strategy_candidates
+from .strategy_outcomes import summarize_shadow_strategy_outcomes
 from .types import (
     BrokerAccount,
     BrokerPrice,
@@ -294,11 +295,27 @@ class DecisionEngine:
                     performance_by_id = {
                         row["strategy_id"]: row for row in performance_rows
                     }
-                    ranked_candidates = rank_strategy_candidates(
-                        [candidate for _, candidate in fresh],
-                        performance_by_id,
+                    shadow_state = self.journal.get_state("xau_strategy_outcomes", {})
+                    shadow_closed = (
+                        shadow_state.get("closed", [])
+                        if isinstance(shadow_state, dict) else []
+                    )
+                    shadow_rows = summarize_shadow_strategy_outcomes(
+                        shadow_closed,
                         min_sample_size=30,
                     )
+                    shadow_by_id = {
+                        row["strategy_id"]: row for row in shadow_rows
+                    }
+                    ranked_candidates = rank_strategy_candidates(
+                        [candidate for _, candidate in fresh],
+                        shadow_by_id,
+                        min_sample_size=30,
+                    )
+                    for ranked_candidate in ranked_candidates:
+                        ranked_candidate["executed_context_evidence"] = performance_by_id.get(
+                            ranked_candidate.get("strategy_id"), {}
+                        )
                     ranked_by_event = {
                         row.get("event_key"): row for row in ranked_candidates
                     }
@@ -321,12 +338,14 @@ class DecisionEngine:
                         f"{candidate.get('reference_entry')}/{candidate.get('reference_stop')}/"
                         f"{candidate.get('reference_target')}; R:R={candidate.get('reference_risk_reward')}. "
                         f"Rationale: {candidate.get('rationale')}. It is an unvalidated candidate, not an instruction. "
-                        f"Observed historical context: {candidate.get('performance_evidence', {}).get('closed_trades', 0)} "
-                        f"closed context-linked trades; win rate={candidate.get('performance_evidence', {}).get('win_rate')}; "
+                        f"Independent shadow outcomes: {candidate.get('performance_evidence', {}).get('closed_trades', 0)} "
+                        f"resolved candidate simulations; win rate={candidate.get('performance_evidence', {}).get('win_rate')}; "
                         f"expectancy_R={candidate.get('performance_evidence', {}).get('expectancy_r')}; "
                         f"profit_factor={candidate.get('performance_evidence', {}).get('profit_factor')}; "
                         f"evidence_state={candidate.get('performance_evidence', {}).get('state', 'unproven')}. "
-                        "This is co-occurrence evidence, not causal attribution or a win probability."
+                        f"Executed-trade context co-occurrence: "
+                        f"{candidate.get('executed_context_evidence', {}).get('closed_trades', 0)} closed trades. "
+                        "Shadow outcomes exclude commission, swap and broker slippage; context association is not causation."
                     )
                     if factor not in fundamental.supporting_factors:
                         fundamental.supporting_factors.append(factor)

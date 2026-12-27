@@ -1051,11 +1051,18 @@ async def get_strategy_performance():
         DEFAULT_MIN_SAMPLE_SIZE,
         build_strategy_performance,
     )
+    from .strategy_outcomes import summarize_shadow_strategy_outcomes
 
     journal = get_journal()
     records = await journal.get_all(limit=5000)
     strategy_rows = build_strategy_performance(
         records,
+        min_sample_size=DEFAULT_MIN_SAMPLE_SIZE,
+    )
+    outcome_state = journal.get_state("xau_strategy_outcomes", {})
+    outcome_state = outcome_state if isinstance(outcome_state, dict) else {}
+    shadow_rows = summarize_shadow_strategy_outcomes(
+        outcome_state.get("closed", []),
         min_sample_size=DEFAULT_MIN_SAMPLE_SIZE,
     )
     radar = journal.get_state("xau_strategy_brain_state", {})
@@ -1070,6 +1077,18 @@ async def get_strategy_performance():
         ),
         "minimum_sample_size": DEFAULT_MIN_SAMPLE_SIZE,
         "strategies": strategy_rows,
+        "shadow_performance": shadow_rows,
+        "shadow_tracking": {
+            "open_candidates": len(outcome_state.get("open", [])),
+            "closed_candidates": len(outcome_state.get("closed", [])),
+            "updated_at": outcome_state.get("updated_at"),
+            "quote_stale": bool(outcome_state.get("tracking_paused_for_stale_quote", False)),
+            "model": "quote_side_shadow_simulation",
+            "limitations": (
+                "Shadow candidates use broker bid/ask quote observations. They are not executed trades "
+                "and exclude commission, swap, broker slippage and outages."
+            ),
+        },
         "radar": {
             "updated_at": radar.get("updated_at"),
             "mode": radar.get("mode"),

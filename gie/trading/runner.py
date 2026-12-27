@@ -224,6 +224,7 @@ class AutonomousTrader:
     async def _scan_strategy_brain(self) -> dict[str, Any] | None:
         """Poll each XAUUSD timeframe at its bar boundary and persist radar states."""
         from .strategy_brain import SECONDS, scan_strategy_brain
+        from .strategy_outcomes import advance_strategy_outcomes
 
         now = datetime.now(timezone.utc)
         refresh_errors: dict[str, str] = {}
@@ -268,6 +269,39 @@ class AutonomousTrader:
                 "refresh_errors": refresh_errors,
                 "source": "MT5 broker XAUUSD; no external quote is used for execution",
             }
+            outcome_state = self.journal.get_state("xau_strategy_outcomes", {})
+            outcome_state, outcome_summary = advance_strategy_outcomes(
+                outcome_state if isinstance(outcome_state, dict) else {},
+                result.get("candidates", []),
+                bid=float(price.bid),
+                ask=float(price.ask),
+                now=now,
+                quote_fresh=not price.is_stale(self.settings.max_tick_age_seconds),
+            )
+            self.journal.set_state("xau_strategy_outcomes", outcome_state)
+            result["shadow_outcomes"] = {
+                key: value for key, value in outcome_summary.items()
+                if key != "newly_closed"
+            }
+            for outcome in outcome_summary.get("newly_closed", []):
+                record_activity(self.journal, {
+                    "category": "STRATEGY_SHADOW_OUTCOME",
+                    "title": (
+                        f"Shadow candidate resolved · {outcome.get('strategy_id')} "
+                        f"{outcome.get('outcome', 'unknown').upper()}"
+                    ),
+                    "message": (
+                        f"{outcome.get('direction', '').upper()} {outcome.get('timeframe')} "
+                        f"candidate closed by {outcome.get('exit_reason')}; "
+                        f"result={outcome.get('pnl_r')}R; MFE={outcome.get('max_favourable_r')}R; "
+                        f"MAE={outcome.get('max_adverse_r')}R. Shadow result, not an executed trade."
+                    ),
+                    "strategy_id": outcome.get("strategy_id"),
+                    "event_key": outcome.get("event_key"),
+                    "pnl_r": outcome.get("pnl_r"),
+                    "exit_reason": outcome.get("exit_reason"),
+                    "status": "closed",
+                })
             self.journal.set_state("xau_strategy_brain_state", result)
             self.journal.set_state("xau_strategy_brain_health", result["scanner_health"])
             self.status.strategy_brain = {
@@ -279,6 +313,9 @@ class AutonomousTrader:
                 "realized_volatility_regime": result.get("realized_volatility_regime", {}),
                 "data_coverage": result.get("data_coverage", {}),
                 "scanner_health": result.get("scanner_health", {}),
+                "shadow_open_candidates": outcome_summary.get("open_candidates", 0),
+                "shadow_closed_candidates": outcome_summary.get("closed_candidates", 0),
+                "shadow_tracking_paused": outcome_summary.get("tracking_paused_for_stale_quote", False),
                 "orders_submitted": False,
             }
 

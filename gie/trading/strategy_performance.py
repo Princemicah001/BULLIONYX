@@ -230,6 +230,7 @@ def rank_strategy_candidates(
             "minimum_sample_size": floor,
             "ranking_score": round(score, 2),
             "is_win_probability": False,
+            "source_model": "quote_side_shadow_simulation",
             "attribution_model": ATTRIBUTION_MODEL,
         }
         ranked.append(item)

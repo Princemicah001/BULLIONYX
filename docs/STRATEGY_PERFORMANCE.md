@@ -28,3 +28,14 @@ No strategy is automatically promoted to execution based on this first attributi
 - Decision analysis appends performance context for fresh Strategy Brain candidates.
 - GET /api/v1/strategy-performance returns all catalogue entries and their current attribution summary.
 - The deterministic risk and execution engines remain authoritative.
+
+
+## Independent shadow-candidate outcomes
+
+The runner now records each fresh TRIGGERED candidate as an independent virtual position at the first fresh executable-side quote observed after the completed-bar signal. BUY entries use ask and exits use bid; SELL entries use bid and exits use ask. A candidate is closed by its reference stop, target or expiry, and records its realised R, maximum favourable excursion (MFE) and maximum adverse excursion (MAE).
+
+The shadow ledger is persisted in journal state and bounded to a maximum of 500 open candidates and 5,000 closed outcomes. Repeated event keys are deduplicated. Stale quotes neither register new shadow candidates nor advance existing ones.
+
+The selector now uses these independent shadow outcomes for performance-based candidate ordering after the minimum sample threshold. The executed-trade context co-occurrence metrics remain separately visible and are supplied to the analyst as secondary context.
+
+Shadow outcomes are **not actual fills or realised account P/L**. Bid/ask reflects spread, but the simulation does not include commissions, swaps, broker slippage, network outages, order rejection, or exact tick-by-tick paths between runner observations. They are preliminary evidence only; historical out-of-sample and demo forward validation are still required.
