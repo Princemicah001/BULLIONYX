@@ -105,6 +105,8 @@ def run_strategy_brain_backtest(
     max_spread_points: float = 50.0,
     leverage: float = 100.0,
     max_total_exposure_pct: float = 10.0,
+    evaluation_start: datetime | str | None = None,
+    evaluation_end: datetime | str | None = None,
 ) -> dict[str, Any]:
     """Replay Strategy Brain signals against M1 OHLC using conservative fills."""
     numeric_inputs = (
@@ -133,6 +135,19 @@ def run_strategy_brain_backtest(
         raise ValueError("Spread, slippage and commission cannot be negative")
     if max_spread_points <= 0 or leverage <= 0 or not 0 < max_total_exposure_pct <= 100:
         raise ValueError("Invalid spread, leverage or exposure limit")
+
+    evaluation_start_at = (
+        _stamp({"timestamp": evaluation_start}) if evaluation_start is not None else None
+    )
+    evaluation_end_at = (
+        _stamp({"timestamp": evaluation_end}) if evaluation_end is not None else None
+    )
+    if evaluation_start is not None and evaluation_start_at is None:
+        raise ValueError("evaluation_start must be a valid datetime or ISO-8601 timestamp")
+    if evaluation_end is not None and evaluation_end_at is None:
+        raise ValueError("evaluation_end must be a valid datetime or ISO-8601 timestamp")
+    if evaluation_start_at and evaluation_end_at and evaluation_end_at <= evaluation_start_at:
+        raise ValueError("evaluation_end must be later than evaluation_start")
 
     source = {
         tf: sorted(
@@ -203,6 +218,7 @@ def run_strategy_brain_backtest(
             "direction": position["direction"],
             "timeframe": position["timeframe"],
             "signal_at": position["source_bar_at"],
+            "decision_at": position.get("decision_at"),
             "entry_at": position["entry_at"].isoformat(),
             "exit_at": exit_at.isoformat(),
             "entry_price": round(position["entry_price"], 5),
@@ -307,6 +323,7 @@ def run_strategy_brain_backtest(
                 "direction": direction,
                 "timeframe": candidate["timeframe"],
                 "source_bar_at": candidate["source_bar_at"],
+                "decision_at": candidate.get("decision_at"),
                 "entry_at": bar_at,
                 "entry_price": entry,
                 "stop_loss": stop,
@@ -418,10 +435,17 @@ def run_strategy_brain_backtest(
                 if strategy_id not in active_ids or strategy_id in open_positions or strategy_id in pending:
                     continue
                 row = stats[strategy_id]
-                row["signals"] += 1
                 source_at = _stamp({"timestamp": event.get("source_bar_at")})
                 if source_at is None:
                     continue
+                # The scanner is warmed with all earlier completed bars, but a
+                # candidate can only enter the measured period when its decision
+                # timestamp (the completed-bar boundary) is inside the window.
+                if evaluation_start_at is not None and bar_end < evaluation_start_at:
+                    continue
+                if evaluation_end_at is not None and bar_end >= evaluation_end_at:
+                    continue
+                row["signals"] += 1
                 period = SECONDS.get(str(event.get("timeframe", "")), 900)
                 expires_at = source_at + timedelta(seconds=2 * period)
                 ref_entry = _number(event, "reference_entry")
@@ -435,6 +459,7 @@ def run_strategy_brain_backtest(
                     "direction": direction,
                     "timeframe": str(event.get("timeframe", "")),
                     "source_bar_at": source_at.isoformat(),
+                    "decision_at": bar_end.isoformat(),
                     "reference_entry": ref_entry,
                     "reference_stop": ref_stop,
                     "reference_target": ref_target,
@@ -493,6 +518,10 @@ def run_strategy_brain_backtest(
                 "leverage": leverage,
                 "minimum_lot": min_lot,
                 "lot_step": lot_step,
+            },
+            "evaluation_window": {
+                "start_inclusive": evaluation_start_at.isoformat() if evaluation_start_at else None,
+                "end_exclusive": evaluation_end_at.isoformat() if evaluation_end_at else None,
             },
             "portfolio_assumption": "Each strategy is simulated independently with its own starting equity. Results are not a combined portfolio backtest.",
             "limitations": [

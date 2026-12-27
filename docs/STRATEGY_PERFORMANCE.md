@@ -54,3 +54,15 @@ The strategy-backtest endpoint accepts an optional spread_points query parameter
 
 
 The replay also rejects entries above the configured global spread ceiling, applies the autonomous 10% margin-exposure ceiling using the broker leverage snapshot, and enforces the broker minimum/maximum lot and lot-step constraints. Each strategy is isolated, so exposure is checked against that strategy's own simulated position rather than a shared multi-strategy portfolio.
+
+
+
+## Chronological, out-of-sample and walk-forward validation
+
+The read-only GET /api/v1/strategy-validation endpoint adds three chronological entry windows: 60% in-sample, 20% validation and 20% untouched out-of-sample. Each replay receives earlier completed candles for indicator warm-up, but the completed-bar decision timestamp must fall inside the measured window before a candidate is accepted. A trade entered inside a window may use later candles to resolve its stop, target or expiry; attribution is by entry window.
+
+The report also adds rolling fixed-rule test windows. These are not parameter-optimisation folds: the catalogue rules are not fitted or selected on the preceding window. The endpoint reports per-strategy trade count, expectancy in R, profit factor, net P/L, win rate and drawdown for each chronological partition and rolling test fold.
+
+The Monte Carlo section bootstraps the untouched OOS trade R-multiples with replacement and reports return percentiles, probability of a negative terminal return and frequency of breaching the configured drawdown threshold. This tests sensitivity to trade ordering only. It does not add new market observations, model strategy correlation, regime shifts, changing volatility, news gaps, swaps or execution outages.
+
+The default minimum OOS sample is 30 closed trades. Positive statistics below that threshold are labelled insufficient. Even when a strategy meets the threshold and reports positive research evidence, it is never automatically promoted or enabled for execution. Full local test execution, independent review and demo forward validation remain mandatory.

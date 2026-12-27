@@ -21,12 +21,24 @@ This document distinguishes completed engineering work from planned work. A merg
   - GET /api/v1/strategy-backtest
 - Added focused tests for identifier parsing, attribution, sample thresholds, shadow candidate lifecycle, quote-side execution assumptions, stop-first ambiguity, minimum-lot rejection, spread rejection and margin rejection.
 
+## Added in the chronological validation tranche
+
+- Added evaluation-window boundaries to the historical replay. The scanner continues to consume earlier completed candles for indicator warm-up, but a signal can only enter a measured period when its completed-bar decision time falls inside that period.
+- Added chronological 60% in-sample, 20% validation and 20% untouched out-of-sample partitions.
+- Added rolling fixed-rule test windows with separately reported trade count, expectancy, profit factor and drawdown.
+- Added seeded Monte Carlo bootstrap resampling of the out-of-sample R-multiple sequence, including return percentiles, loss probability and drawdown-limit breach frequency.
+- Added a minimum OOS sample gate (30 by default). Positive evidence is labelled research-only and never sets promotion eligibility.
+- Added read-only GET /api/v1/strategy-validation using the broker instrument snapshot and the replay's conservative demo assumptions.
+- Added tests for evaluation-window gating, chronological partitioning, minimum-sample handling, deterministic resampling and duplicate M1 timestamps.
+
+**Execution status:** the new tests have been committed but have not been run in the user's local environment. Compilation, the focused tests and the complete pytest suite remain mandatory before treating this tranche as verified.
+
 ## Important limitations of this tranche
 
 - Strategy-context executed-trade attribution is associative. It does not identify which candidate actually caused the AI analyst's decision.
 - Shadow outcomes are not actual fills or account P/L. They do not model commission, swap, broker slippage, requotes, outages or every intermediate tick between runner polls.
 - The strategy replay tests each rule in an isolated account. It is not a combined portfolio simulation and does not model correlation or cross-strategy capital competition.
-- The strategy replay is a baseline historical replay. It does not yet provide strategy-specific chronological train/validation/test reports, rolling walk-forward windows or Monte Carlo resampling.
+- The rolling report evaluates fixed catalogue rules; it does not fit or optimise strategy parameters, train an adaptive selector, or establish a statistically validated edge. Point-in-time macro/event inputs and historical variable spreads remain unavailable to this replay.
 - The replay does not test Groq's subjective decisions, AI position management, partial exits or the full production execution stack.
 - The dashboard APIs are available, but a dedicated visual Strategy Intelligence panel has not yet been integrated into dashboard.html.
 - The autonomous runner still uses its existing polling cadence. This tranche does not claim one-second end-to-end market surveillance.
@@ -40,20 +52,19 @@ This document distinguishes completed engineering work from planned work. A merg
 
 Run locally in the project virtual environment:
 - compileall for gie, scripts and tests
-- the focused strategy-performance, strategy-outcome and strategy-backtest tests
+- the focused strategy-performance, strategy-outcome, strategy-backtest and strategy-validation tests
 - the complete pytest suite
 - verify both APIs with a read-only demo connection
 
 Do not use CI to bypass local validation. No test result should be reported as passing until it has actually run.
 
-### B. Build strategy-specific validation reports
+### B. Verify the validation report against sufficient history
 
-- Add chronological in-sample, validation and untouched out-of-sample partitions.
-- Add rolling walk-forward windows for each eligible rule.
-- Add Monte Carlo trade-sequence stress tests.
-- Use point-in-time data for macro and event strategies.
-- Include realistic variable spreads where historical broker data permits.
-- Require minimum sample size and positive net expectancy after all available costs before any strategy can be promoted.
+- Run GET /api/v1/strategy-validation against a read-only demo connection with enough M1 history to create meaningful chronological partitions.
+- Collect at least 30 closed out-of-sample trades per strategy before drawing a sample-based conclusion; most rules may remain insufficiently sampled.
+- Add point-in-time data for macro and scheduled-event strategies before testing those catalogue entries.
+- Include realistic historical variable spreads where broker tick data permits.
+- Independently review the assumptions and reconcile simulated outcomes against later demo fills.
 
 ### C. Build the combined portfolio allocator
 

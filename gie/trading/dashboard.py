@@ -1156,6 +1156,131 @@ async def get_strategy_backtest(
     return result
 
 
+@dashboard_app.get("/api/v1/strategy-validation")
+async def get_strategy_validation(
+    m1_bars: int = 3000,
+    equity: float = 1000.0,
+    risk_per_trade_pct: float = 0.25,
+    slippage_points: float = 1.0,
+    spread_points: float | None = None,
+    min_oos_trades: int = 30,
+    monte_carlo_paths: int = 1000,
+    walk_forward_train_hours: float = 24.0,
+    walk_forward_test_hours: float = 12.0,
+    walk_forward_step_hours: float = 12.0,
+):
+    """Read-only chronological, out-of-sample and rolling XAUUSD strategy validation."""
+    from .strategy_validation import run_strategy_validation
+
+    settings = get_settings()
+    broker = await get_broker()
+    if not await broker.is_connected():
+        raise HTTPException(status_code=503, detail="Broker not connected")
+    await _require_expected_demo_server(broker)
+
+    count = max(300, min(int(m1_bars), 5000))
+    histories: dict[str, list[Any]] = {}
+    errors: dict[str, str] = {}
+    counts = {
+        "M1": count,
+        "M5": 1200,
+        "M15": 600,
+        "H1": 400,
+        "H4": 300,
+        "D1": 260,
+    }
+    for timeframe, candle_count in counts.items():
+        try:
+            if isinstance(broker, MT5Broker):
+                histories[timeframe] = await broker.get_candles(
+                    "XAUUSD",
+                    timeframe=timeframe,
+                    count=candle_count,
+                    allow_stale=True,
+                )
+            else:
+                histories[timeframe] = await broker.get_candles(
+                    "XAUUSD",
+                    timeframe=timeframe,
+                    count=candle_count,
+                )
+        except Exception as exc:
+            histories[timeframe] = []
+            errors[timeframe] = f"{type(exc).__name__}: {exc}"
+
+    if len(histories.get("M1", [])) < 30:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Insufficient M1 broker history for validation. Errors: {errors}",
+        )
+
+    try:
+        account_equity = float(equity)
+        account = await broker.get_account()
+        quote = await broker.get_price("XAUUSD")
+        quote_fresh = not quote.is_stale(settings.max_tick_age_seconds)
+        if spread_points is not None:
+            effective_spread_points = max(0.0, float(spread_points))
+            spread_source = "caller_supplied_static_assumption"
+        elif quote_fresh:
+            effective_spread_points = float(quote.spread_points)
+            spread_source = "current_broker_quote_snapshot"
+        else:
+            effective_spread_points = float(settings.max_spread_points)
+            spread_source = "configured_max_spread_fallback_stale_quote"
+        spec = await broker.get_instrument_spec("XAUUSD")
+        usd_per_unit = (
+            float(spec.tick_value / spec.tick_size)
+            if spec.tick_value > 0 and spec.tick_size > 0
+            else float(spec.contract_size)
+        )
+        result = run_strategy_validation(
+            histories,
+            initial_equity=account_equity,
+            risk_per_trade_pct=min(0.25, max(0.01, float(risk_per_trade_pct))),
+            min_oos_trades=max(1, min(int(min_oos_trades), 500)),
+            monte_carlo_paths=max(100, min(int(monte_carlo_paths), 5000)),
+            walk_forward_train_hours=float(walk_forward_train_hours),
+            walk_forward_test_hours=float(walk_forward_test_hours),
+            walk_forward_step_hours=float(walk_forward_step_hours),
+            replay_options={
+                "max_daily_loss_pct": 1.0,
+                "max_drawdown_pct": 2.0,
+                "spread_points": effective_spread_points,
+                "point": float(spec.point or 0.01),
+                "slippage_points": max(0.0, float(slippage_points)),
+                "contract_size": usd_per_unit,
+                "min_lot": float(spec.min_lot),
+                "max_lot": float(spec.max_lot),
+                "lot_step": float(spec.lot_step),
+                "commission_per_lot": float(settings.backtest_commission_per_lot),
+                "max_spread_points": float(settings.max_spread_points),
+                "leverage": float(account.leverage or 100.0),
+                "max_total_exposure_pct": 10.0,
+            },
+        )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    result["broker_snapshot"] = {
+        "broker_type": settings.broker_type,
+        "server": settings.mt5_server if settings.broker_type == "mt5_demo" else None,
+        "spread_points_used_as_static_assumption": effective_spread_points,
+        "spread_source": spread_source,
+        "latest_quote_fresh": quote_fresh,
+        "instrument": {
+            "contract_size": float(spec.contract_size),
+            "usd_value_per_price_unit_per_lot": usd_per_unit,
+            "point": float(spec.point),
+            "min_lot": float(spec.min_lot),
+            "lot_step": float(spec.lot_step),
+            "max_lot": float(spec.max_lot),
+        },
+    }
+    result["data_warnings"] = errors
+    return result
+
+
 @dashboard_app.get("/api/v1/strategy-performance")
 async def get_strategy_performance():
     """Read-only strategy catalogue and context-attributed closed-trade outcomes."""

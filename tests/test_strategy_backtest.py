@@ -191,3 +191,41 @@ def test_strategy_replay_rejects_spread_and_margin_violations(monkeypatch):
     )
     assert margin_result["summary"]["exposure_rejections"] == 1
     assert margin_result["summary"]["closed_trades_across_isolated_tests"] == 0
+
+
+
+def test_replay_warms_indicators_but_ignores_signals_before_evaluation_window(monkeypatch):
+    start = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+    m1 = [_bar(start + timedelta(minutes=i)) for i in range(12)]
+    candidate = {
+        "strategy_id": "S06",
+        "event_key": "S06|BUY|M5|before-window",
+        "transition": "IDLE->TRIGGERED",
+        "direction": "buy",
+        "timeframe": "M5",
+        "source_bar_at": start.isoformat(),
+        "reference_entry": 100.0,
+        "reference_stop": 99.0,
+        "reference_target": 102.0,
+    }
+    calls = {"count": 0}
+
+    def fake_scan(*args, **kwargs):
+        calls["count"] += 1
+        return {"transitions": [candidate] if calls["count"] == 1 else []}
+
+    monkeypatch.setattr(replay, "scan_strategy_brain", fake_scan)
+    result = replay.run_strategy_brain_backtest(
+        {"M1": m1},
+        evaluation_start=start + timedelta(minutes=6),
+        evaluation_end=start + timedelta(minutes=11),
+        spread_points=10.0,
+        commission_per_lot=0.0,
+    )
+    s06 = next(row for row in result["strategies"] if row["strategy_id"] == "S06")
+    assert calls["count"] >= 2  # Earlier bars still warm the scanner state.
+    assert s06["signals"] == 0
+    assert s06["closed_trades"] == 0
+    assert result["methodology"]["evaluation_window"]["start_inclusive"].startswith(
+        "2026-12-27T10:06:00"
+    )
