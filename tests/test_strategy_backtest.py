@@ -143,3 +143,51 @@ def test_buy_exit_uses_bid_ohlc_without_subtracting_spread_twice(monkeypatch):
     s06 = next(row for row in result["strategies"] if row["strategy_id"] == "S06")
     assert s06["closed_trades"] == 1
     assert s06["trades"][0]["exit_reason"] == "take_profit"
+
+
+
+def test_strategy_replay_rejects_spread_and_margin_violations(monkeypatch):
+    start = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+    m1 = [_bar(start + timedelta(minutes=i)) for i in range(8)]
+    candidate = {
+        "strategy_id": "S06",
+        "event_key": "S06|BUY|M5|risk-gates",
+        "transition": "IDLE->TRIGGERED",
+        "direction": "buy",
+        "timeframe": "M5",
+        "source_bar_at": start.isoformat(),
+        "reference_entry": 100.0,
+        "reference_stop": 99.0,
+        "reference_target": 102.0,
+    }
+
+    def install_one_signal():
+        calls = {"count": 0}
+
+        def fake_scan(*args, **kwargs):
+            calls["count"] += 1
+            return {"transitions": [candidate] if calls["count"] == 1 else []}
+
+        monkeypatch.setattr(replay, "scan_strategy_brain", fake_scan)
+
+    install_one_signal()
+    spread_result = replay.run_strategy_brain_backtest(
+        {"M1": m1},
+        initial_equity=1000.0,
+        spread_points=60.0,
+        max_spread_points=50.0,
+    )
+    assert spread_result["summary"]["spread_rejections"] == 1
+    assert spread_result["summary"]["closed_trades_across_isolated_tests"] == 0
+
+    install_one_signal()
+    margin_result = replay.run_strategy_brain_backtest(
+        {"M1": m1},
+        initial_equity=1000.0,
+        spread_points=10.0,
+        max_spread_points=50.0,
+        leverage=1.0,
+        max_total_exposure_pct=10.0,
+    )
+    assert margin_result["summary"]["exposure_rejections"] == 1
+    assert margin_result["summary"]["closed_trades_across_isolated_tests"] == 0
