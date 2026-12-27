@@ -51,3 +51,6 @@ The results are independent strategy research, **not a combined portfolio backte
 
 
 The strategy-backtest endpoint accepts an optional spread_points query parameter. When omitted, it uses the current broker quote spread if fresh; during market closure or stale-quote conditions it falls back to the configured maximum spread as a conservative static assumption. The response identifies the source of the spread assumption.
+
+
+The replay also rejects entries above the configured global spread ceiling, applies the autonomous 10% margin-exposure ceiling using the broker leverage snapshot, and enforces the broker minimum/maximum lot and lot-step constraints. Each strategy is isolated, so exposure is checked against that strategy's own simulated position rather than a shared multi-strategy portfolio.

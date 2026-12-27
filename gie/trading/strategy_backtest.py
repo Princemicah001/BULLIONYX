@@ -66,6 +66,8 @@ def _blank_stats(definition: dict[str, Any], initial_equity: float) -> dict[str,
         "breakeven_trades": 0,
         "minimum_lot_rejections": 0,
         "daily_risk_rejections": 0,
+        "spread_rejections": 0,
+        "exposure_rejections": 0,
         "net_pnl_usd": 0.0,
         "gross_profit_usd": 0.0,
         "gross_loss_usd": 0.0,
@@ -100,12 +102,16 @@ def run_strategy_brain_backtest(
     max_lot: float = 100.0,
     lot_step: float = 0.01,
     commission_per_lot: float = 7.0,
+    max_spread_points: float = 50.0,
+    leverage: float = 100.0,
+    max_total_exposure_pct: float = 10.0,
 ) -> dict[str, Any]:
     """Replay Strategy Brain signals against M1 OHLC using conservative fills."""
     numeric_inputs = (
         initial_equity, risk_per_trade_pct, max_daily_loss_pct, max_drawdown_pct,
         spread_points, point, slippage_points, contract_size, min_lot,
-        max_lot, lot_step, commission_per_lot,
+        max_lot, lot_step, commission_per_lot, max_spread_points,
+        leverage, max_total_exposure_pct,
     )
     try:
         finite_inputs = all(math.isfinite(float(value)) for value in numeric_inputs)
@@ -125,6 +131,8 @@ def run_strategy_brain_backtest(
         raise ValueError("Invalid broker instrument specification")
     if spread_points < 0 or slippage_points < 0 or commission_per_lot < 0:
         raise ValueError("Spread, slippage and commission cannot be negative")
+    if max_spread_points <= 0 or leverage <= 0 or not 0 < max_total_exposure_pct <= 100:
+        raise ValueError("Invalid spread, leverage or exposure limit")
 
     source = {
         tf: sorted(
@@ -155,6 +163,8 @@ def run_strategy_brain_backtest(
     scan_calls = 0
     rejected_unexecutable = 0
     rejected_risk = 0
+    rejected_spread = 0
+    rejected_exposure = 0
 
     def close_trade(strategy_id: str, position: dict[str, Any], exit_price: float,
                     exit_at: datetime, reason: str) -> None:
@@ -235,6 +245,11 @@ def run_strategy_brain_backtest(
             if strategy_id in open_positions or row["_halted"]:
                 pending.pop(strategy_id, None)
                 continue
+            if spread_points > max_spread_points:
+                row["spread_rejections"] += 1
+                rejected_spread += 1
+                pending.pop(strategy_id, None)
+                continue
             equity = float(row["_equity"])
             if equity <= 0:
                 row["_halted"] = True
@@ -273,6 +288,13 @@ def run_strategy_brain_backtest(
                 pending.pop(strategy_id, None)
                 continue
             risk_usd = stop_distance * lots * contract_size
+            margin_required = lots * entry * contract_size / leverage
+            margin_limit = equity * max_total_exposure_pct / 100.0
+            if margin_required > margin_limit:
+                row["exposure_rejections"] += 1
+                rejected_exposure += 1
+                pending.pop(strategy_id, None)
+                continue
             if risk_usd > risk_budget + 1e-8 or daily_loss_used + risk_usd > daily_limit:
                 row["daily_risk_rejections"] += 1
                 rejected_risk += 1
@@ -466,6 +488,9 @@ def run_strategy_brain_backtest(
                 "risk_per_trade_pct": risk_per_trade_pct,
                 "max_daily_loss_pct": max_daily_loss_pct,
                 "max_drawdown_pct": max_drawdown_pct,
+                "max_spread_points": max_spread_points,
+                "max_total_exposure_pct": max_total_exposure_pct,
+                "leverage": leverage,
                 "minimum_lot": min_lot,
                 "lot_step": lot_step,
             },
@@ -492,6 +517,8 @@ def run_strategy_brain_backtest(
             "unfilled_end_of_sample_signals": pending_unfilled,
             "minimum_lot_rejections": rejected_unexecutable,
             "daily_risk_rejections": rejected_risk,
+            "spread_rejections": rejected_spread,
+            "exposure_rejections": rejected_exposure,
         },
         "open_positions_at_end": list(open_positions.values()),
         "strategies": list(stats.values()),

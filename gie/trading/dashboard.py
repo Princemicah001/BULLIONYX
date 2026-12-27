@@ -1090,6 +1090,7 @@ async def get_strategy_backtest(
 
     try:
         account_equity = float(equity)
+        account = await broker.get_account()
         quote = await broker.get_price("XAUUSD")
         quote_fresh = not quote.is_stale(settings.max_tick_age_seconds)
         if spread_points is not None:
@@ -1121,6 +1122,9 @@ async def get_strategy_backtest(
             max_lot=float(spec.max_lot),
             lot_step=float(spec.lot_step),
             commission_per_lot=float(settings.backtest_commission_per_lot),
+            max_spread_points=float(settings.max_spread_points),
+            leverage=float(account.leverage or 100.0),
+            max_total_exposure_pct=10.0,
         )
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
