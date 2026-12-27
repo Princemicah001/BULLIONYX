@@ -12,7 +12,7 @@ The main control principle remains unchanged: BULLIONYX trades XAUUSD only, and 
 
 | Area | Correction |
 |---|---|
-| Product boundary | Added XAUUSD-only rejection to the independent RiskEngine and ExecutionEngine boundaries, not only to the decision layer. Broker suffixes such as XAUUSDm remain supported. |
+| Product boundary | Added canonical XAUUSD-only rejection to the independent RiskEngine and ExecutionEngine boundaries, not only to the decision layer. The decision layer sends canonical XAUUSD; the broker adapter resolves the terminal's configured suffix internally. |
 | Local/mock performance | Performance periods now select completed trades by close time and count only closed trades. The old implementation filtered by proposal creation time and counted pending/open/rejected records in total_trades. |
 | Sharpe metric | Local/mock Sharpe is now based on daily realized portfolio returns, annualized over 252 sessions, matching the MT5 reporting method. It remains undefined with fewer than two trading days. |
 | Market data | Twelve Data numeric parsing rejects NaN/infinity; OHLC records require all four finite, positive prices and valid high/low structure. The request and returned metadata must identify XAU/USD. |
@@ -20,6 +20,42 @@ The main control principle remains unchanged: BULLIONYX trades XAUUSD only, and 
 | Configuration sample | Removed the obsolete no-auth MCP/tunnel wording and stale example tunnel hostname; the sample now reflects OAuth-protected MCP and human approval by default. |
 
 Regression tests were added for the affected boundaries. They have **not yet been run** in a local environment. No test suite or CI workflow was run as part of this audit.
+
+## Additional MCP findings and remediations in the second audit tranche
+
+### P1 — MCP position tools could manage manual/unrelated account positions
+
+**Original finding:** `close_demo_position` and `modify_demo_position` accepted any broker position ticket returned by MT5 after a generic confirmation boolean. They did not prove that the position had a corresponding active BULLIONYX journal record. `cancel_demo_pending_order` similarly selected from all account pending orders and cancelled without checking BULLIONYX ownership markers. This contradicted the MCP server's own instruction not to manage unrelated/manual positions.
+
+**Remediation committed:** close/modify now require an active XAUUSD trade record linked to the exact MT5 position ticket (or verified position identifier). Pending-order cancellation is restricted to XAUUSD orders carrying both the BULLIONYX magic number and `BYX-` comment marker. Position, order and deal-history read tools now default to XAUUSD rather than returning all account symbols.
+
+### P1 — MCP autonomous runner bypassed the shared process lock
+
+**Original finding:** the dashboard start route acquired the filesystem XAUUSD session lock, but the MCP start tool called `runner.start_background()` directly. The dashboard and MCP are separate services/processes, so both could start autonomous loops against the same MT5 account despite the dashboard's lock.
+
+**Remediation committed:** the MCP start route now acquires the same machine-wide session lock before mutating/starting the runner and releases it if startup fails. Runner shutdown releases the lock through its existing cleanup path.
+
+### P1/P2 — MCP symbol boundary depended on the environment allowlist
+
+**Original finding:** `_allowed_symbol` trusted `MT5_SYMBOLS`. A mistakenly expanded environment value could expose non-XAU market reads and allow an autonomous preflight to query another instrument even though downstream decision/execution code blocked non-XAU orders.
+
+**Remediation committed:** MCP now requires the configured primary symbol to be exactly XAUUSD, canonicalizes XAU/USD to XAUUSD, rejects all other symbols regardless of `MT5_SYMBOLS`, and scopes unfiltered position/order/history reads to XAUUSD. Autonomous symbol selection is consequently XAUUSD-only.
+
+### P2 — Emergency stop activation depended on ordinary demo write permission
+
+**Original finding:** MCP's kill-switch tool called the same helper used for ordinary order writes. When demo order writes were disabled, the operator could not enable the emergency shutdown through MCP.
+
+**Remediation committed:** enabling the kill switch is now treated as a protective action and remains available with ordinary order writes disabled. Disabling the kill switch still requires the full demo write gate and explicit confirmation.
+
+### P2 — OAuth browser login has no persistent failed-attempt throttling
+
+The MCP OAuth provider uses authorization-code + PKCE, opaque authorization codes, token-family rotation/revocation and constant-time credential comparison. However, the login callback has no account/IP-based rate limit, progressive delay or persistent lockout for repeated invalid credentials. Add a bounded, persistent rate limiter and operational alerting before exposing the MCP login page broadly. Do not rely solely on reverse-proxy defaults.
+
+### P2 — MCP tunnel identity default had become stale
+
+**Original finding:** `gie/mcp_server.py` embedded an old ngrok hostname both as the fallback issuer/resource origin and in the default host allowlist. This could silently bind a fresh installation's OAuth metadata to an obsolete tunnel identity even when `.env.example` no longer specified it.
+
+**Remediation committed:** the code now defaults to loopback MCP origin and localhost-only hosts; a public HTTPS origin must be explicitly configured.
 
 ## Findings — priority order
 

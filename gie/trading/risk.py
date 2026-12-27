@@ -99,7 +99,7 @@ class RiskEngine:
 
         # --- Product scope is an invariant at the final risk boundary ---
         trade_symbol = str(proposal.symbol or "").strip().upper().replace("/", "")
-        if not trade_symbol.startswith("XAUUSD"):
+        if trade_symbol != "XAUUSD":
             violations.append(
                 f"BULLIONYX is XAUUSD-only; {proposal.symbol!r} is not an executable symbol."
             )

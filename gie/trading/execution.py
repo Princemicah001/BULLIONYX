@@ -240,7 +240,7 @@ class ExecutionEngine:
         news_blackout_active: bool = False,
     ) -> TradeRecord:
         trade_symbol = str(proposal.symbol or "").strip().upper().replace("/", "")
-        if not trade_symbol.startswith("XAUUSD"):
+        if trade_symbol != "XAUUSD":
             return await self._reject_execution(
                 proposal,
                 f"BULLIONYX is XAUUSD-only; refusing to execute {proposal.symbol!r}.",

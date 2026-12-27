@@ -46,31 +46,34 @@ An independent autonomous mode is permitted only when the user has explicitly
 requested it, BULLIONYX_ENABLE_AUTONOMOUS_DEMO=true, connector_status reports
 autonomous_trading_ready=true, and start_autonomous_demo_trading succeeds.
 During that explicitly started autonomous DEMO session, the runner may analyze
-and execute eligible scalp/setup trades on the configured MT5_SYMBOLS universe
-without per-order prompts. It must obey the deterministic risk engine, mandatory
+and execute eligible scalp/setup trades on XAUUSD only without per-order prompts.
+It must obey the deterministic risk engine, mandatory
 stop-loss, account/server checks, fresh quote/candle checks, exposure limits,
 daily-loss/drawdown limits, spread/slippage limits, news filters and emergency
-kill switch. Do not expand beyond configured symbols or manage unrelated/manual
-positions. Stop autonomous operation when asked.
+kill switch. Do not expand beyond XAUUSD or manage unrelated/manual positions. Stop autonomous operation when asked.
 Demo-only. Never enable or route live-account trading.
 """
 
 # Public HTTPS origin used to validate the hostname forwarded by the tunnel.
 # OAuth issuer/resource metadata and the transport host allowlist use this origin.
-_mcp_public_url = os.getenv(
-    "BULLIONYX_MCP_PUBLIC_URL",
-    "https://gunpowdery-yousef-intensely.ngrok-free.dev",
-).strip().rstrip("/")
+_mcp_public_url = (
+    os.getenv("BULLIONYX_MCP_PUBLIC_URL", "").strip().rstrip("/")
+    or "http://127.0.0.1:8765"
+)
 
 _oauth_db_path = os.getenv(
     "BULLIONYX_OAUTH_DB_PATH",
     str(get_settings().data_dir / "bullionyx_oauth.sqlite3"),
 )
 _oauth_provider = BULLIONYXOauthProvider(_oauth_db_path)
-_mcp_issuer_url = os.getenv("BULLIONYX_MCP_ISSUER_URL", _mcp_public_url).strip().rstrip("/")
-_mcp_resource_url = os.getenv(
-    "BULLIONYX_MCP_RESOURCE_URL", f"{_mcp_public_url}/mcp"
-).strip().rstrip("/")
+_mcp_issuer_url = (
+    os.getenv("BULLIONYX_MCP_ISSUER_URL", "").strip().rstrip("/")
+    or _mcp_public_url
+)
+_mcp_resource_url = (
+    os.getenv("BULLIONYX_MCP_RESOURCE_URL", "").strip().rstrip("/")
+    or f"{_mcp_public_url}/mcp"
+)
 
 mcp = MCPServer(
     "BULLIONYX",
@@ -110,13 +113,17 @@ def _iso(value: Any) -> str | None:
 
 
 def _allowed_symbol(symbol: str | None) -> str:
+    """Canonicalize the only permitted instrument, independent of env allowlists."""
     settings = get_settings()
-    requested = (symbol or settings.mt5_symbol).strip()
-    allowed = {str(x).strip().upper() for x in (settings.mt5_symbols or [])}
-    allowed.add(str(settings.mt5_symbol).strip().upper())
-    if requested.upper() not in allowed:
-        raise ValueError(f"Symbol {requested!r} is not configured in BULLIONYX mt5_symbols.")
-    return requested
+    configured = str(settings.mt5_symbol or "").strip().upper().replace("/", "")
+    if configured != "XAUUSD":
+        raise RuntimeError(
+            "BULLIONYX MCP requires MT5_SYMBOL=XAUUSD; configured symbols cannot expand product scope."
+        )
+    requested = str(symbol or "XAUUSD").strip().upper().replace("/", "")
+    if requested != "XAUUSD":
+        raise ValueError("BULLIONYX MCP is restricted to XAUUSD; other symbols are blocked.")
+    return "XAUUSD"
 
 
 async def _demo_broker() -> MT5Broker:
@@ -557,7 +564,7 @@ async def get_account() -> dict[str, Any]:
 
 @mcp.tool()
 async def get_market_snapshot(symbol: str = "XAUUSD") -> dict[str, Any]:
-    """Read a fresh bid/ask quote and MT5 contract specification for a configured symbol."""
+    """Read a fresh bid/ask quote and MT5 contract specification for a XAUUSD."""
     broker = await _demo_broker()
     requested = _allowed_symbol(symbol)
     settings = get_settings()
@@ -599,7 +606,7 @@ async def get_candles(symbol: str = "XAUUSD", timeframe: str = "M15", count: int
 async def get_positions(symbol: str = "") -> list[dict[str, Any]]:
     """Read currently open MT5 demo positions, including floating P/L and protective levels."""
     broker = await _demo_broker()
-    requested = _allowed_symbol(symbol) if symbol.strip() else None
+    requested = _allowed_symbol(symbol) if symbol.strip() else "XAUUSD"
     return [_position_dict(p) for p in await broker.get_positions(requested)]
 
 
@@ -607,7 +614,7 @@ async def get_positions(symbol: str = "") -> list[dict[str, Any]]:
 async def get_pending_orders(symbol: str = "") -> list[dict[str, Any]]:
     """Read pending MT5 demo orders without changing them."""
     broker = await _demo_broker()
-    requested = _allowed_symbol(symbol) if symbol.strip() else None
+    requested = _allowed_symbol(symbol) if symbol.strip() else "XAUUSD"
     return [_order_dict(o) for o in await broker.get_orders(requested)]
 
 
@@ -615,7 +622,7 @@ async def get_pending_orders(symbol: str = "") -> list[dict[str, Any]]:
 async def get_trade_history(days: int = 7, symbol: str = "") -> list[dict[str, Any]]:
     """Read broker deal history for the last 1-90 days, with realised P/L and commissions."""
     broker = await _demo_broker()
-    requested = _allowed_symbol(symbol) if symbol.strip() else None
+    requested = _allowed_symbol(symbol) if symbol.strip() else "XAUUSD"
     bounded_days = max(1, min(int(days), 90))
     start = datetime.now(timezone.utc) - timedelta(days=bounded_days)
     deals = await broker.get_history_deals(start_time=start, symbol=requested)
@@ -689,7 +696,7 @@ async def start_autonomous_demo_trading(
     symbols: list[str] | None = None,
     poll_seconds: float = 10.0,
 ) -> dict[str, Any]:
-    """Start autonomous scalp/setup analysis and execution on the explicitly configured MT5 demo symbol universe."""
+    """Start autonomous scalp/setup analysis and execution on the explicitly XAUUSD only."""
     if user_confirmed is not True:
         raise RuntimeError("Autonomous trading was not started: explicit user authorization is required.")
     _require_demo_writes_enabled()
@@ -753,16 +760,25 @@ async def start_autonomous_demo_trading(
     runner = await trading_dashboard.get_runner()
     if runner.status.running:
         raise RuntimeError("Autonomous runner is already running. Stop it before changing its configuration.")
-    runner.mode = selected_mode
-    runner.symbols = selected_symbols
-    runner.symbol = selected_symbols[0]
-    runner.poll_seconds = max(1.0, min(float(poll_seconds), 120.0))
-    runner.auto_execute = True
-    runner.status.mode = selected_mode
-    runner.status.symbol = runner.symbol
-    runner.status.symbols = list(selected_symbols)
-    runner.status.auto_execute = True
-    runner.start_background()
+    if not runner.acquire_session_lock():
+        raise RuntimeError(
+            "Autonomous XAUUSD session lock is held by another BULLIONYX process. "
+            "Stop or reconcile that runner before starting MCP autonomy."
+        )
+    try:
+        runner.mode = selected_mode
+        runner.symbols = ["XAUUSD"]
+        runner.symbol = "XAUUSD"
+        runner.poll_seconds = max(1.0, min(float(poll_seconds), 120.0))
+        runner.auto_execute = True
+        runner.status.mode = selected_mode
+        runner.status.symbol = "XAUUSD"
+        runner.status.symbols = ["XAUUSD"]
+        runner.status.auto_execute = True
+        runner.start_background()
+    except Exception:
+        runner.release_session_lock()
+        raise
     return {
         "status": "starting",
         "mode": selected_mode,
@@ -853,6 +869,46 @@ async def execute_approved_trade(proposal_id: str, user_confirmed: bool) -> dict
         return outcome
 
 
+async def _owned_xauusd_position(broker: MT5Broker, position_ticket: str):
+    """Return an open XAUUSD position only when its ticket is journal-owned by BULLIONYX."""
+    positions = await broker.get_positions("XAUUSD")
+    position = next(
+        (item for item in positions if str(item.ticket) == str(position_ticket)),
+        None,
+    )
+    if position is None:
+        raise ValueError(f"Open XAUUSD position {position_ticket!r} was not found.")
+
+    journal = trading_dashboard.get_journal()
+    record = await journal.find_by_position(str(position.ticket))
+    if record is None and getattr(position, "position_id", None) is not None:
+        record = await journal.find_by_position(str(position.position_id))
+    if record is None:
+        raise RuntimeError(
+            "Refusing to manage this position: no BULLIONYX journal ownership record was found."
+        )
+
+    owned_symbol = str(record.symbol or "").strip().upper().replace("/", "")
+    if owned_symbol != "XAUUSD" or record.status not in {
+        TradeStatus.OPEN, TradeStatus.FILLED, TradeStatus.SUBMITTED,
+    }:
+        raise RuntimeError(
+            "Refusing to manage this position: journal ownership or active XAUUSD status is not verified."
+        )
+    return position, record
+
+
+def _is_owned_xauusd_pending_order(order: Any) -> bool:
+    symbol = str(getattr(order, "symbol", "") or "").strip().upper().replace("/", "")
+    comment = str(getattr(order, "comment", "") or "").strip().upper()
+    magic = getattr(order, "magic", None)
+    return (
+        symbol == "XAUUSD"
+        and magic in {202601, 202602}
+        and comment.startswith("BYX-")
+    )
+
+
 @mcp.tool()
 async def close_demo_position(position_ticket: str, user_confirmed: bool) -> dict[str, Any]:
     """Close the entire specified MT5 demo position after explicit user confirmation."""
@@ -860,10 +916,7 @@ async def close_demo_position(position_ticket: str, user_confirmed: bool) -> dic
         raise RuntimeError("Close cancelled: explicit user confirmation is required.")
     _require_demo_writes_enabled()
     broker = await _demo_broker()
-    positions = await broker.get_positions()
-    position = next((p for p in positions if str(p.ticket) == str(position_ticket)), None)
-    if position is None:
-        raise ValueError(f"Open position {position_ticket!r} was not found.")
+    position, record = await _owned_xauusd_position(broker, position_ticket)
     order = await broker.close_position(position_ticket, comment="BULLIONYX ChatGPT confirmed close")
     return {
         "status": order.state,
@@ -890,10 +943,7 @@ async def modify_demo_position(
     if stop_loss is None and take_profit is None:
         raise ValueError("Provide a new stop_loss and/or take_profit.")
     broker = await _demo_broker()
-    positions = await broker.get_positions()
-    position = next((p for p in positions if str(p.ticket) == str(position_ticket)), None)
-    if position is None:
-        raise ValueError(f"Open position {position_ticket!r} was not found.")
+    position, record = await _owned_xauusd_position(broker, position_ticket)
     symbol = position.symbol
     quote = await broker.get_price(symbol)
     if position.sl is None and stop_loss is None:
@@ -929,9 +979,16 @@ async def cancel_demo_pending_order(order_ticket: str, user_confirmed: bool) -> 
         raise RuntimeError("Cancellation requires explicit user confirmation.")
     _require_demo_writes_enabled()
     broker = await _demo_broker()
-    found = next((o for o in await broker.get_orders() if str(o.ticket) == str(order_ticket)), None)
+    found = next(
+        (o for o in await broker.get_orders("XAUUSD") if str(o.ticket) == str(order_ticket)),
+        None,
+    )
     if found is None:
-        raise ValueError(f"Pending order {order_ticket!r} was not found.")
+        raise ValueError(f"Pending XAUUSD order {order_ticket!r} was not found.")
+    if not _is_owned_xauusd_pending_order(found):
+        raise RuntimeError(
+            "Refusing to cancel this order: both the BULLIONYX magic number and BYX comment must verify ownership."
+        )
     cancelled = await broker.cancel_order(order_ticket)
     return {"status": "cancelled" if cancelled else "not_cancelled", "order_ticket": str(order_ticket)}
 
@@ -941,7 +998,10 @@ async def set_trading_kill_switch(enabled: bool, user_confirmed: bool) -> dict[s
     """Enable or disable the BULLIONYX emergency trading kill switch after explicit confirmation."""
     if user_confirmed is not True:
         raise RuntimeError("Kill-switch changes require explicit user confirmation.")
-    _require_demo_writes_enabled()
+    if not enabled:
+        _require_demo_writes_enabled()
+    # Enabling the emergency stop is a protective action and must remain
+    # available even when ordinary demo order writes are disabled.
     journal = trading_dashboard.get_journal()
     journal.set_state("emergency_shutdown", bool(enabled))
     return {"emergency_shutdown": bool(enabled), "updated_at": _now()}
@@ -975,7 +1035,7 @@ async def get_recent_trade_records(limit: int = 25) -> list[dict[str, Any]]:
 def _allowed_hosts() -> list[str]:
     raw = os.getenv(
         "BULLIONYX_MCP_ALLOWED_HOSTS",
-        "127.0.0.1:*,localhost:*,gunpowdery-yousef-intensely.ngrok-free.dev,gunpowdery-yousef-intensely.ngrok-free.dev:*",
+        "127.0.0.1:*,localhost:*",
     )
     hosts = [value.strip() for value in raw.split(",") if value.strip()]
     # Also trust the hostname from the configured public tunnel URL.

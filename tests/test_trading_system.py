@@ -805,3 +805,34 @@ def test_local_performance_metrics_count_only_closed_trades_by_close_time():
     assert metrics.losing_trades == 0
     assert metrics.total_pnl_usd == 12.0
     assert metrics.sharpe_ratio is None
+
+
+
+def test_final_risk_and_execution_gates_reject_xauusd_lookalikes(tmp_path):
+    settings = _make_settings()
+    proposal = _make_proposal()
+    proposal.symbol = "XAUUSDFAKE"
+    account = _make_account()
+
+    risk_result = RiskEngine(settings).check_proposal(proposal, account)
+    assert not risk_result.passed
+    assert any("XAUUSD-only" in item for item in risk_result.violations)
+
+
+@pytest.mark.asyncio
+async def test_execution_rejects_xauusd_lookalike_before_broker_connect(tmp_path):
+    settings = _make_settings()
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "fake-gold.db")
+    broker = MockBroker()
+    proposal = _make_proposal()
+    proposal.symbol = "XAUUSDFAKE"
+    proposal.status = TradeStatus.APPROVED
+    proposal.approved_by = "tester"
+
+    record = await ExecutionEngine(
+        broker=broker, journal=journal, settings=settings
+    ).execute_proposal(proposal)
+
+    assert record.status == TradeStatus.REJECTED_RISK
+    assert "XAUUSD-only" in (record.rejection_reason or "")
+    assert await broker.is_connected() is False
