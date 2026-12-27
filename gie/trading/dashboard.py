@@ -1073,11 +1073,19 @@ async def get_strategy_backtest(
     }
     for timeframe, candle_count in counts.items():
         try:
-            histories[timeframe] = await broker.get_candles(
-                "XAUUSD",
-                timeframe=timeframe,
-                count=candle_count,
-            )
+            if isinstance(broker, MT5Broker):
+                histories[timeframe] = await broker.get_candles(
+                    "XAUUSD",
+                    timeframe=timeframe,
+                    count=candle_count,
+                    allow_stale=True,
+                )
+            else:
+                histories[timeframe] = await broker.get_candles(
+                    "XAUUSD",
+                    timeframe=timeframe,
+                    count=candle_count,
+                )
         except Exception as exc:
             histories[timeframe] = []
             errors[timeframe] = f"{type(exc).__name__}: {exc}"

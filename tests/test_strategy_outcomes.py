@@ -112,3 +112,37 @@ def test_shadow_performance_exposes_profit_factor_for_candidate_ranking():
         min_sample_size=2,
     )
     assert ranked[0]["performance_evidence"]["state"] == "positive_observed_not_validated"
+
+
+
+def test_shadow_outcome_reanchors_levels_to_actual_entry_quote():
+    now = datetime(2026, 12, 27, 10, 5, tzinfo=timezone.utc)
+    state, summary = advance_strategy_outcomes(
+        {},
+        [_candidate(now)],
+        bid=100.9,
+        ask=101.0,
+        now=now,
+    )
+    item = state["open"][0]
+    # Reference entry=100, SL=95, TP=110. Actual BUY entry=101.
+    assert item["entry_price"] == 101.0
+    assert item["stop_loss"] == 96.0
+    assert item["take_profit"] == 111.0
+    assert item["risk_distance"] == 5.0
+    assert summary["registered_this_update"] == 1
+
+
+def test_shadow_outcome_skips_signal_already_at_expiry():
+    now = datetime(2026, 12, 27, 10, 10, tzinfo=timezone.utc)
+    candidate = _candidate(now)
+    candidate["source_bar_at"] = (now - timedelta(minutes=10)).isoformat()
+    state, summary = advance_strategy_outcomes(
+        {},
+        [candidate],
+        bid=100.9,
+        ask=101.0,
+        now=now,
+    )
+    assert state["open"] == []
+    assert summary["expired_signals_skipped"] == 1

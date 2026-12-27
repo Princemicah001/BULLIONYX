@@ -201,21 +201,33 @@ def advance_strategy_outcomes(
                 continue
 
             entry = ask_value if direction == "buy" else bid_value
-            if direction == "buy" and not stop < entry < target:
+            reference_risk = abs(reference_entry - stop)
+            reference_reward = abs(target - reference_entry)
+            if reference_risk <= 0 or reference_reward <= 0:
                 expired_signals += 1
                 seen.append(event_key)
                 seen_set.add(event_key)
                 continue
-            if direction == "sell" and not target < entry < stop:
+            # Re-anchor the structural stop/target distances to the actual
+            # executable-side shadow entry, just as execution re-anchors a fill.
+            risk = reference_risk
+            if direction == "buy":
+                live_stop = entry - reference_risk
+                live_target = entry + reference_reward
+            else:
+                live_stop = entry + reference_risk
+                live_target = entry - reference_reward
+            if not (live_stop < entry < live_target) if direction == "buy" else not (live_target < entry < live_stop):
                 expired_signals += 1
                 seen.append(event_key)
                 seen_set.add(event_key)
-                continue
-
-            risk = abs(entry - stop)
-            if risk <= 0:
                 continue
             expiry_at = source_at + timedelta(seconds=2 * bar_seconds)
+            if current >= expiry_at:
+                expired_signals += 1
+                seen.append(event_key)
+                seen_set.add(event_key)
+                continue
             item = {
                 "event_key": event_key,
                 "strategy_id": strategy_id,
@@ -227,8 +239,10 @@ def advance_strategy_outcomes(
                 "entry_price": round(entry, 5),
                 "reference_entry": reference_entry,
                 "reference_entry_deviation": round(entry - reference_entry, 5),
-                "stop_loss": stop,
-                "take_profit": target,
+                "stop_loss": round(live_stop, 5),
+                "take_profit": round(live_target, 5),
+                "reference_stop": stop,
+                "reference_target": target,
                 "risk_distance": round(risk, 5),
                 "reference_risk_reward": candidate.get("reference_risk_reward"),
                 "expires_at": expiry_at.isoformat(),
