@@ -230,8 +230,8 @@ def rank_strategy_candidates(
             "minimum_sample_size": floor,
             "ranking_score": round(score, 2),
             "is_win_probability": False,
-            "source_model": "quote_side_shadow_simulation",
-            "attribution_model": ATTRIBUTION_MODEL,
+            "source_model": str(perf.get("model", "executed_trade_context_co_occurrence")) if isinstance(perf, dict) else "unproven",
+            "attribution_model": str(perf.get("model", ATTRIBUTION_MODEL)) if isinstance(perf, dict) else ATTRIBUTION_MODEL,
         }
         ranked.append(item)
     ranked.sort(

@@ -212,6 +212,11 @@ def run_strategy_brain_backtest(
             continue
         bar_end = bar_at + timedelta(minutes=1)
         day_key = bar_at.date().isoformat()
+        for strategy_row in stats.values():
+            strategy_row["_daily"].setdefault(day_key, {
+                "start_equity": float(strategy_row["_equity"]),
+                "net_pnl": 0.0,
+            })
 
         # Fill signals generated at the preceding completed-bar timestamp.
         for strategy_id, candidate in list(pending.items()):
@@ -264,6 +269,7 @@ def run_strategy_brain_backtest(
                 continue
 
             open_positions[strategy_id] = {
+                "strategy_id": strategy_id,
                 "event_key": candidate["event_key"],
                 "direction": direction,
                 "timeframe": candidate["timeframe"],
@@ -287,17 +293,18 @@ def run_strategy_brain_backtest(
             direction = position["direction"]
             risk = position["risk_distance"]
             if direction == "buy":
-                bar_favourable = max(0.0, (high - spread - position["entry_price"]) / risk)
-                bar_adverse = max(0.0, (position["entry_price"] - (low - spread)) / risk)
-                stop_hit = low - spread <= position["stop_loss"]
-                target_hit = high - spread >= position["take_profit"]
-                open_gap_stop = opened - spread <= position["stop_loss"]
-                open_gap_target = opened - spread >= position["take_profit"]
+                # MT5 OHLC is bid-side: buy entry pays ask, but exits are already bid.
+                bar_favourable = max(0.0, (high - position["entry_price"]) / risk)
+                bar_adverse = max(0.0, (position["entry_price"] - low) / risk)
+                stop_hit = low <= position["stop_loss"]
+                target_hit = high >= position["take_profit"]
+                open_gap_stop = opened <= position["stop_loss"]
+                open_gap_target = opened >= position["take_profit"]
                 if open_gap_stop:
-                    exit_price = opened - spread - slippage
+                    exit_price = opened - slippage
                     reason = "stop_gap"
                 elif open_gap_target:
-                    exit_price = opened - spread - slippage
+                    exit_price = opened - slippage
                     reason = "target_gap"
                 elif stop_hit:
                     exit_price = position["stop_loss"] - slippage
@@ -338,7 +345,7 @@ def run_strategy_brain_backtest(
             position["max_adverse_r"] = max(position["max_adverse_r"], bar_adverse)
             expires_at = datetime.fromisoformat(position["expires_at"])
             if exit_price is None and bar_end >= expires_at:
-                exit_price = close - spread - slippage if direction == "buy" else close + spread + slippage
+                exit_price = close - slippage if direction == "buy" else close + spread + slippage
                 reason = "time_expiry"
             if exit_price is not None:
                 close_trade(strategy_id, position, exit_price, bar_end, reason)
@@ -348,7 +355,7 @@ def run_strategy_brain_backtest(
                 })
                 day_state["net_pnl"] += stats[strategy_id]["trades"][-1]["net_pnl_usd"]
                 if day_state["net_pnl"] <= -day_state["start_equity"] * max_daily_loss_pct / 100.0:
-                    stats[strategy_id]["_daily_halted_day"] = day_key
+                    pass  # The daily gate reads realised loss plus proposed risk on the next fill.
                 if stats[strategy_id]["max_drawdown_pct"] >= max_drawdown_pct:
                     stats[strategy_id]["_halted"] = True
                 del open_positions[strategy_id]
@@ -464,6 +471,7 @@ def run_strategy_brain_backtest(
         },
         "history": {
             "m1_candles": len(m1),
+            "timeframe_candles": {tf: len(rows) for tf, rows in source.items()},
             "start": first_at.isoformat() if first_at else None,
             "end": last_at.isoformat() if last_at else None,
             "scan_cycles": scan_calls,
@@ -476,5 +484,6 @@ def run_strategy_brain_backtest(
             "minimum_lot_rejections": rejected_unexecutable,
             "daily_risk_rejections": rejected_risk,
         },
+        "open_positions_at_end": list(open_positions.values()),
         "strategies": list(stats.values()),
     }

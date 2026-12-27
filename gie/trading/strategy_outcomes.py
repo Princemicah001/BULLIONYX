@@ -37,6 +37,19 @@ def _utc(value: datetime | str | None, fallback: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _required_utc(value: datetime | str | None) -> datetime | None:
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _finite(value: Any) -> float | None:
     try:
         result = float(value)
@@ -167,7 +180,12 @@ def advance_strategy_outcomes(
             bar_seconds = SECONDS.get(timeframe)
             if not bar_seconds:
                 continue
-            source_at = _utc(candidate.get("source_bar_at"), current)
+            source_at = _required_utc(candidate.get("source_bar_at"))
+            if source_at is None:
+                expired_signals += 1
+                seen.append(event_key)
+                seen_set.add(event_key)
+                continue
             age = (current - source_at).total_seconds()
             if age < -5 or age > 2 * bar_seconds:
                 expired_signals += 1
@@ -300,6 +318,7 @@ def summarize_shadow_strategy_outcomes(
             "catalogue_status": definition.get("status", "unknown"),
             "timeframe": definition.get("tf", ""),
             "shadow_closed_candidates": count,
+            "closed_trades": count,
             "winning_candidates": len(wins),
             "losing_candidates": len(losses),
             "win_rate": round(len(wins) / count, 4) if count else None,
