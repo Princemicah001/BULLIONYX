@@ -1043,6 +1043,94 @@ async def mt5_sync_status():
     }
 
 
+@dashboard_app.get("/api/v1/strategy-backtest")
+async def get_strategy_backtest(
+    m1_bars: int = 3000,
+    equity: float = 1000.0,
+    risk_per_trade_pct: float = 0.25,
+    slippage_points: float = 1.0,
+):
+    """Read-only isolated historical replay of each deterministic Strategy Brain rule."""
+    from .strategy_backtest import run_strategy_brain_backtest
+
+    settings = get_settings()
+    broker = await get_broker()
+    if not await broker.is_connected():
+        raise HTTPException(status_code=503, detail="Broker not connected")
+    await _require_expected_demo_server(broker)
+
+    count = max(300, min(int(m1_bars), 5000))
+    histories: dict[str, list[Any]] = {}
+    errors: dict[str, str] = {}
+    counts = {
+        "M1": count,
+        "M5": 1200,
+        "M15": 600,
+        "H1": 400,
+        "H4": 300,
+        "D1": 260,
+    }
+    for timeframe, candle_count in counts.items():
+        try:
+            histories[timeframe] = await broker.get_candles(
+                "XAUUSD",
+                timeframe=timeframe,
+                count=candle_count,
+            )
+        except Exception as exc:
+            histories[timeframe] = []
+            errors[timeframe] = f"{type(exc).__name__}: {exc}"
+
+    if len(histories.get("M1", [])) < 3:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Insufficient M1 broker history for replay. Errors: {errors}",
+        )
+
+    try:
+        account_equity = float(equity)
+        quote = await broker.get_price("XAUUSD")
+        spec = await broker.get_instrument_spec("XAUUSD")
+        usd_per_unit = (
+            float(spec.tick_value / spec.tick_size)
+            if spec.tick_value > 0 and spec.tick_size > 0
+            else float(spec.contract_size)
+        )
+        result = run_strategy_brain_backtest(
+            histories,
+            initial_equity=account_equity,
+            risk_per_trade_pct=min(0.25, max(0.01, float(risk_per_trade_pct))),
+            max_daily_loss_pct=1.0,
+            max_drawdown_pct=2.0,
+            spread_points=float(quote.spread_points),
+            point=float(spec.point or 0.01),
+            slippage_points=max(0.0, float(slippage_points)),
+            contract_size=usd_per_unit,
+            min_lot=float(spec.min_lot),
+            max_lot=float(spec.max_lot),
+            lot_step=float(spec.lot_step),
+            commission_per_lot=float(settings.backtest_commission_per_lot),
+        )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    result["broker_snapshot"] = {
+        "broker_type": settings.broker_type,
+        "server": settings.mt5_server if settings.broker_type == "mt5_demo" else None,
+        "spread_points_used_as_static_assumption": float(quote.spread_points),
+        "instrument": {
+            "contract_size": float(spec.contract_size),
+            "usd_value_per_price_unit_per_lot": usd_per_unit,
+            "point": float(spec.point),
+            "min_lot": float(spec.min_lot),
+            "lot_step": float(spec.lot_step),
+            "max_lot": float(spec.max_lot),
+        },
+    }
+    result["data_warnings"] = errors
+    return result
+
+
 @dashboard_app.get("/api/v1/strategy-performance")
 async def get_strategy_performance():
     """Read-only strategy catalogue and context-attributed closed-trade outcomes."""

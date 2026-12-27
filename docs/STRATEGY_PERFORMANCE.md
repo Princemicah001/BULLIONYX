@@ -39,3 +39,12 @@ The shadow ledger is persisted in journal state and bounded to a maximum of 500 
 The selector now uses these independent shadow outcomes for performance-based candidate ordering after the minimum sample threshold. The executed-trade context co-occurrence metrics remain separately visible and are supplied to the analyst as secondary context.
 
 Shadow outcomes are **not actual fills or realised account P/L**. Bid/ask reflects spread, but the simulation does not include commissions, swaps, broker slippage, network outages, order rejection, or exact tick-by-tick paths between runner observations. They are preliminary evidence only; historical out-of-sample and demo forward validation are still required.
+
+
+## Independent historical strategy replay
+
+A read-only endpoint at GET /api/v1/strategy-backtest replays the deterministic Strategy Brain rules against broker M1/M5/M15/H1/H4/D1 history. Each strategy is simulated in isolation with its own starting equity, 0.25% maximum risk per trade by default, 1% daily-loss cap and 2% maximum drawdown stop.
+
+Signals are detected only after completed bars and are filled no earlier than the next M1 bar. The replay assumes MT5 OHLC is bid data, applies a static spread and adverse slippage, deducts round-turn commission, respects broker minimum lot and lot-step constraints, and assumes stop-first execution when M1 OHLC touches both barriers.
+
+The results are independent strategy research, **not a combined portfolio backtest and not the Groq analyst's final trade decisions**. Static spread cannot represent historical spread changes; M1 OHLC cannot reconstruct exact intrabar price order; swaps, financing, broker outages, requotes and variable latency are not simulated. Results must be followed by out-of-sample validation, walk-forward tests and demo forward testing.
