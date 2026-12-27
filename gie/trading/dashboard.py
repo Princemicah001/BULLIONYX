@@ -1090,6 +1090,11 @@ async def get_strategy_backtest(
     try:
         account_equity = float(equity)
         quote = await broker.get_price("XAUUSD")
+        if quote.is_stale(settings.max_tick_age_seconds):
+            raise HTTPException(
+                status_code=503,
+                detail="A fresh XAUUSD quote is required to establish the replay's static spread assumption.",
+            )
         spec = await broker.get_instrument_spec("XAUUSD")
         usd_per_unit = (
             float(spec.tick_value / spec.tick_size)

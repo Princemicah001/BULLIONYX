@@ -91,3 +91,24 @@ def test_shadow_summary_is_separate_from_execution_pnl():
     s06 = next(row for row in summary if row["strategy_id"] == "S06")
     assert s06["shadow_closed_candidates"] == 1
     assert s06["measurement"] == "shadow_candidate_R_not_realised_account_PnL"
+
+
+
+def test_shadow_performance_exposes_profit_factor_for_candidate_ranking():
+    from gie.trading.strategy_outcomes import summarize_shadow_strategy_outcomes
+    from gie.trading.strategy_performance import rank_strategy_candidates
+
+    rows = summarize_shadow_strategy_outcomes([
+        {"strategy_id": "S06", "status": "closed", "pnl_r": 2.0, "max_adverse_r": 0.2, "max_favourable_r": 2.1},
+        {"strategy_id": "S06", "status": "closed", "pnl_r": -1.0, "max_adverse_r": 1.0, "max_favourable_r": 0.4},
+    ], min_sample_size=2)
+    s06 = next(row for row in rows if row["strategy_id"] == "S06")
+    assert s06["closed_trades"] == 2
+    assert s06["profit_factor"] == 2.0
+
+    ranked = rank_strategy_candidates(
+        [{"strategy_id": "S06", "event_key": "candidate"}],
+        {"S06": s06},
+        min_sample_size=2,
+    )
+    assert ranked[0]["performance_evidence"]["state"] == "positive_observed_not_validated"

@@ -325,6 +325,7 @@ def summarize_shadow_strategy_outcomes(
             "net_r": round(sum(r_values), 5),
             "expectancy_r": round(expectancy, 5) if expectancy is not None else None,
             "profit_factor_r": round(pf, 5) if pf is not None else None,
+            "profit_factor": round(pf, 5) if pf is not None else None,
             "average_mae_r": round(
                 sum(float(row.get("max_adverse_r", 0.0)) for row in rows) / count, 5
             ) if count else None,
