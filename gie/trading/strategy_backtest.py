@@ -102,6 +102,17 @@ def run_strategy_brain_backtest(
     commission_per_lot: float = 7.0,
 ) -> dict[str, Any]:
     """Replay Strategy Brain signals against M1 OHLC using conservative fills."""
+    numeric_inputs = (
+        initial_equity, risk_per_trade_pct, max_daily_loss_pct, max_drawdown_pct,
+        spread_points, point, slippage_points, contract_size, min_lot,
+        max_lot, lot_step, commission_per_lot,
+    )
+    try:
+        finite_inputs = all(math.isfinite(float(value)) for value in numeric_inputs)
+    except (TypeError, ValueError):
+        finite_inputs = False
+    if not finite_inputs:
+        raise ValueError("All replay inputs must be finite numbers")
     if initial_equity <= 0:
         raise ValueError("initial_equity must be positive")
     if not 0 < risk_per_trade_pct <= 5:
@@ -110,7 +121,7 @@ def run_strategy_brain_backtest(
         raise ValueError("max_daily_loss_pct must be greater than 0 and no more than 20")
     if not 0 < max_drawdown_pct <= 50:
         raise ValueError("max_drawdown_pct must be greater than 0 and no more than 50")
-    if point <= 0 or contract_size <= 0 or lot_step <= 0 or min_lot <= 0:
+    if point <= 0 or contract_size <= 0 or lot_step <= 0 or min_lot <= 0 or max_lot < min_lot:
         raise ValueError("Invalid broker instrument specification")
     if spread_points < 0 or slippage_points < 0 or commission_per_lot < 0:
         raise ValueError("Spread, slippage and commission cannot be negative")
@@ -354,8 +365,6 @@ def run_strategy_brain_backtest(
                     "net_pnl": 0.0,
                 })
                 day_state["net_pnl"] += stats[strategy_id]["trades"][-1]["net_pnl_usd"]
-                if day_state["net_pnl"] <= -day_state["start_equity"] * max_daily_loss_pct / 100.0:
-                    pass  # The daily gate reads realised loss plus proposed risk on the next fill.
                 if stats[strategy_id]["max_drawdown_pct"] >= max_drawdown_pct:
                     stats[strategy_id]["_halted"] = True
                 del open_positions[strategy_id]
@@ -376,7 +385,7 @@ def run_strategy_brain_backtest(
                 previous_state=brain_state,
                 now=bar_end,
                 spread_price=spread,
-                max_scalp_spread_price=max(spread, 0.20),
+                max_scalp_spread_price=min(0.20, max(0.01, spread)),
             )
             brain_state = brain_result
             scan_calls += 1
