@@ -16,6 +16,7 @@ from ..config import get_settings
 from .broker import Broker, BrokerError, MT5Broker
 from .journal import TradeJournal
 from .risk import RiskEngine
+from .strategy_performance import extract_strategy_ids
 from .types import (
     BrokerAccount,
     SetupType,
@@ -490,6 +491,10 @@ class ExecutionEngine:
             "confidence": proposal.confidence,
             "atr": proposal.technical_signal.atr if proposal.technical_signal else 0.0,
             "market_condition": proposal.market_conditions.condition.value if proposal.market_conditions else "unknown",
+            # These are candidate IDs present in the analyst's evidence, not a claim
+            # that every listed strategy independently caused the resulting trade.
+            "strategy_context_ids": extract_strategy_ids(proposal.evidence or []),
+            "strategy_attribution_model": "strategy_context_co_occurrence",
         }
         if extra_meta:
             meta.update(extra_meta)

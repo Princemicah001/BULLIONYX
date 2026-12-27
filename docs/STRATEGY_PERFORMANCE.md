@@ -1,0 +1,30 @@
+# BULLIONYX Strategy Performance and Attribution
+
+## Purpose
+
+This subsystem makes Strategy Brain evidence measurable using closed XAUUSD trades already stored in the trade journal. It enriches analyst context and exposes a read-only dashboard API.
+
+## Attribution semantics
+
+A trade may contain one or more recent Strategy Brain candidate IDs in the evidence sent to the analyst. On execution, these IDs are stored as strategy_context_ids in the trade record.
+
+When the trade closes, its net P/L is split equally across the context IDs. This prevents multiple candidate IDs from multiplying aggregate P/L.
+
+This is **context co-occurrence attribution, not causal attribution**. The AI may have selected a trade for reasons beyond a particular candidate, and the candidate may not have been the decisive cause. The dashboard and analyst must label these outcomes accordingly.
+
+Only closed XAUUSD records with finite P/L and at least one recognised S01-S25 identifier are included. Open trades, unrelated symbols and records without strategy evidence are excluded.
+
+## Metrics
+
+For each catalogue entry, the subsystem reports closed context-linked trade count, wins/losses, win rate, allocated net P/L, profit factor, average realised R multiple, sample sufficiency and an evidence state.
+
+The default minimum sample is 30 closed context-linked trades. Before that threshold, the ranking score stays neutral. Once the threshold is met, observed expectancy and profit factor may influence candidate ordering. The score is a ranking aid, not a win probability, and it does not authorise or veto orders.
+
+No strategy is automatically promoted to execution based on this first attribution layer. Proper promotion still requires independent candidate-outcome tracking, historical out-of-sample testing, walk-forward validation and demo forward testing.
+
+## Integration
+
+- Execution records preserve strategy-context IDs extracted from proposal evidence.
+- Decision analysis appends performance context for fresh Strategy Brain candidates.
+- GET /api/v1/strategy-performance returns all catalogue entries and their current attribution summary.
+- The deterministic risk and execution engines remain authoritative.

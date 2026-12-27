@@ -25,6 +25,7 @@ from .strategy import (
     make_scalp_config,
     make_setup_config,
 )
+from .strategy_performance import build_strategy_performance, rank_strategy_candidates
 from .types import (
     BrokerAccount,
     BrokerPrice,
@@ -285,6 +286,32 @@ class DecisionEngine:
                     if age <= ttl:
                         fresh.append((age, candidate))
                 fresh.sort(key=lambda item: item[0])
+                # Feed context-linked outcomes back to the analyst. Small samples
+                # remain neutral and can never override the deterministic risk engine.
+                try:
+                    prior_records = await self.journal.get_all(limit=5000)
+                    performance_rows = build_strategy_performance(prior_records, min_sample_size=30)
+                    performance_by_id = {
+                        row["strategy_id"]: row for row in performance_rows
+                    }
+                    ranked_candidates = rank_strategy_candidates(
+                        [candidate for _, candidate in fresh],
+                        performance_by_id,
+                        min_sample_size=30,
+                    )
+                    ranked_by_event = {
+                        row.get("event_key"): row for row in ranked_candidates
+                    }
+                    fresh = [
+                        (age, ranked_by_event.get(candidate.get("event_key"), candidate))
+                        for age, candidate in fresh
+                    ]
+                    fresh.sort(key=lambda item: (
+                        -float(item[1].get("performance_evidence", {}).get("ranking_score", 50.0)),
+                        item[0],
+                    ))
+                except Exception as performance_exc:
+                    log.warning("Strategy outcome context unavailable; candidates remain unranked: %s", performance_exc)
                 for age, candidate in fresh[:8]:
                     factor = (
                         f"Deterministic strategy-radar candidate {candidate.get('strategy_id')} "
@@ -293,7 +320,13 @@ class DecisionEngine:
                         f"age={age:.0f}s; reference entry/SL/TP="
                         f"{candidate.get('reference_entry')}/{candidate.get('reference_stop')}/"
                         f"{candidate.get('reference_target')}; R:R={candidate.get('reference_risk_reward')}. "
-                        f"Rationale: {candidate.get('rationale')}. It is an unvalidated candidate, not an instruction."
+                        f"Rationale: {candidate.get('rationale')}. It is an unvalidated candidate, not an instruction. "
+                        f"Observed historical context: {candidate.get('performance_evidence', {}).get('closed_trades', 0)} "
+                        f"closed context-linked trades; win rate={candidate.get('performance_evidence', {}).get('win_rate')}; "
+                        f"expectancy_R={candidate.get('performance_evidence', {}).get('expectancy_r')}; "
+                        f"profit_factor={candidate.get('performance_evidence', {}).get('profit_factor')}; "
+                        f"evidence_state={candidate.get('performance_evidence', {}).get('state', 'unproven')}. "
+                        "This is co-occurrence evidence, not causal attribution or a win probability."
                     )
                     if factor not in fundamental.supporting_factors:
                         fundamental.supporting_factors.append(factor)

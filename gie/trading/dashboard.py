@@ -1043,6 +1043,46 @@ async def mt5_sync_status():
     }
 
 
+@dashboard_app.get("/api/v1/strategy-performance")
+async def get_strategy_performance():
+    """Read-only strategy catalogue and context-attributed closed-trade outcomes."""
+    from .strategy_performance import (
+        ATTRIBUTION_MODEL,
+        DEFAULT_MIN_SAMPLE_SIZE,
+        build_strategy_performance,
+    )
+
+    journal = get_journal()
+    records = await journal.get_all(limit=5000)
+    strategy_rows = build_strategy_performance(
+        records,
+        min_sample_size=DEFAULT_MIN_SAMPLE_SIZE,
+    )
+    radar = journal.get_state("xau_strategy_brain_state", {})
+    radar = radar if isinstance(radar, dict) else {}
+    return {
+        "symbol": "XAUUSD",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "attribution_model": ATTRIBUTION_MODEL,
+        "attribution_warning": (
+            "Context co-occurrence is not causal attribution. A candidate may be present "
+            "in analyst evidence without being the sole reason for an executed trade."
+        ),
+        "minimum_sample_size": DEFAULT_MIN_SAMPLE_SIZE,
+        "strategies": strategy_rows,
+        "radar": {
+            "updated_at": radar.get("updated_at"),
+            "mode": radar.get("mode"),
+            "catalogue_size": radar.get("catalogue_size", 25),
+            "active_rule_count": radar.get("active_rule_count", 0),
+            "candidates": radar.get("candidates", []),
+            "realized_volatility_regime": radar.get("realized_volatility_regime", {}),
+            "data_coverage": radar.get("data_coverage", {}),
+            "scanner_health": radar.get("scanner_health", {}),
+        },
+    }
+
+
 @dashboard_app.get("/api/v1/performance")
 async def get_performance(start: str | None = None, end: str | None = None):
     journal = get_journal()
