@@ -99,3 +99,47 @@ def test_strategy_replay_requires_m1_execution_history():
         assert "M1 candles" in str(exc)
     else:
         raise AssertionError("Expected M1 history validation to fail")
+
+
+
+def test_buy_exit_uses_bid_ohlc_without_subtracting_spread_twice(monkeypatch):
+    start = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+    m1 = [_bar(start + timedelta(minutes=i)) for i in range(7)]
+    # BUY entry pays ask (100.10 + slippage). The bid high of 101.15
+    # reaches the re-anchored 101.11 TP. A second spread deduction would miss it.
+    m1[5] = _bar(
+        start + timedelta(minutes=5),
+        open_price=100.0,
+        high=101.15,
+        low=100.2,
+        close=101.0,
+    )
+    candidate = {
+        "strategy_id": "S06",
+        "event_key": "S06|BUY|M5|bid-side",
+        "transition": "IDLE->TRIGGERED",
+        "direction": "buy",
+        "timeframe": "M5",
+        "source_bar_at": start.isoformat(),
+        "reference_entry": 100.0,
+        "reference_stop": 99.0,
+        "reference_target": 101.0,
+    }
+    calls = {"count": 0}
+
+    def fake_scan(*args, **kwargs):
+        calls["count"] += 1
+        return {"transitions": [candidate] if calls["count"] == 1 else []}
+
+    monkeypatch.setattr(replay, "scan_strategy_brain", fake_scan)
+    result = replay.run_strategy_brain_backtest(
+        {"M1": m1},
+        initial_equity=1000.0,
+        spread_points=10.0,
+        point=0.01,
+        slippage_points=0.0,
+        commission_per_lot=0.0,
+    )
+    s06 = next(row for row in result["strategies"] if row["strategy_id"] == "S06")
+    assert s06["closed_trades"] == 1
+    assert s06["trades"][0]["exit_reason"] == "take_profit"

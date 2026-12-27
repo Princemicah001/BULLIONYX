@@ -48,3 +48,6 @@ A read-only endpoint at GET /api/v1/strategy-backtest replays the deterministic 
 Signals are detected only after completed bars and are filled no earlier than the next M1 bar. The replay assumes MT5 OHLC is bid data, applies a static spread and adverse slippage, deducts round-turn commission, respects broker minimum lot and lot-step constraints, and assumes stop-first execution when M1 OHLC touches both barriers.
 
 The results are independent strategy research, **not a combined portfolio backtest and not the Groq analyst's final trade decisions**. Static spread cannot represent historical spread changes; M1 OHLC cannot reconstruct exact intrabar price order; swaps, financing, broker outages, requotes and variable latency are not simulated. Results must be followed by out-of-sample validation, walk-forward tests and demo forward testing.
+
+
+The strategy-backtest endpoint accepts an optional spread_points query parameter. When omitted, it uses the current broker quote spread if fresh; during market closure or stale-quote conditions it falls back to the configured maximum spread as a conservative static assumption. The response identifies the source of the spread assumption.

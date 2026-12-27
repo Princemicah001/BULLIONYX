@@ -1049,6 +1049,7 @@ async def get_strategy_backtest(
     equity: float = 1000.0,
     risk_per_trade_pct: float = 0.25,
     slippage_points: float = 1.0,
+    spread_points: float | None = None,
 ):
     """Read-only isolated historical replay of each deterministic Strategy Brain rule."""
     from .strategy_backtest import run_strategy_brain_backtest
@@ -1090,11 +1091,16 @@ async def get_strategy_backtest(
     try:
         account_equity = float(equity)
         quote = await broker.get_price("XAUUSD")
-        if quote.is_stale(settings.max_tick_age_seconds):
-            raise HTTPException(
-                status_code=503,
-                detail="A fresh XAUUSD quote is required to establish the replay's static spread assumption.",
-            )
+        quote_fresh = not quote.is_stale(settings.max_tick_age_seconds)
+        if spread_points is not None:
+            effective_spread_points = max(0.0, float(spread_points))
+            spread_source = "caller_supplied_static_assumption"
+        elif quote_fresh:
+            effective_spread_points = float(quote.spread_points)
+            spread_source = "current_broker_quote_snapshot"
+        else:
+            effective_spread_points = float(settings.max_spread_points)
+            spread_source = "configured_max_spread_fallback_stale_quote"
         spec = await broker.get_instrument_spec("XAUUSD")
         usd_per_unit = (
             float(spec.tick_value / spec.tick_size)
@@ -1107,7 +1113,7 @@ async def get_strategy_backtest(
             risk_per_trade_pct=min(0.25, max(0.01, float(risk_per_trade_pct))),
             max_daily_loss_pct=1.0,
             max_drawdown_pct=2.0,
-            spread_points=float(quote.spread_points),
+            spread_points=effective_spread_points,
             point=float(spec.point or 0.01),
             slippage_points=max(0.0, float(slippage_points)),
             contract_size=usd_per_unit,
@@ -1122,7 +1128,9 @@ async def get_strategy_backtest(
     result["broker_snapshot"] = {
         "broker_type": settings.broker_type,
         "server": settings.mt5_server if settings.broker_type == "mt5_demo" else None,
-        "spread_points_used_as_static_assumption": float(quote.spread_points),
+        "spread_points_used_as_static_assumption": effective_spread_points,
+        "spread_source": spread_source,
+        "latest_quote_fresh": quote_fresh,
         "instrument": {
             "contract_size": float(spec.contract_size),
             "usd_value_per_price_unit_per_lot": usd_per_unit,
