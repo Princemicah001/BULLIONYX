@@ -927,8 +927,17 @@ function renderCodeBlock(b){
   const id = 'code-' + Math.random().toString(36).slice(2, 8);
   return `<div class="blk code-block"><div class="code-head"><span>${esc(b.language || 'text')}</span><button data-copy="${id}">Copy</button></div><div class="code-body" id="${id}">${hi}</div></div>`;
 }
+function safeHttpUrl(value){
+  try {
+    const parsed = new URL(String(value || ''), window.location.origin);
+    return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : '';
+  } catch (e) { return ''; }
+}
 function renderLinkBlock(b){
-  return `<div class="blk"><a class="link-preview" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer"><div class="link-favicon"><i class="ph ph-${esc(b.icon || 'globe')}"></i></div><div class="link-info"><div class="link-title">${esc(b.title)}</div><div class="link-desc">${esc(b.description || '')}</div><div class="link-domain">${esc(b.domain || '')}</div></div><i class="ph ph-arrow-up-right"></i></a></div>`;
+  const href = safeHttpUrl(b.url);
+  const details = `<div class="link-favicon"><i class="ph ph-${esc(b.icon || 'globe')}"></i></div><div class="link-info"><div class="link-title">${esc(b.title)}</div><div class="link-desc">${esc(b.description || '')}</div><div class="link-domain">${esc(b.domain || '')}</div></div>`;
+  if (!href) return `<div class="blk"><div class="link-preview link-disabled">${details}</div></div>`;
+  return `<div class="blk"><a class="link-preview" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${details}<i class="ph ph-arrow-up-right"></i></a></div>`;
 }
 function renderAlertBlock(b){
   const icons = { info:'info', warn:'warning', error:'warning-octagon', success:'check-circle' };

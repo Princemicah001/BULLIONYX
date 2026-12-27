@@ -70,17 +70,26 @@ def compute_metrics_from_records(
     initial_equity: float = 10000.0,
 ) -> PerformanceMetrics:
     """Compute aggregate performance metrics from TradeRecord items."""
+    # Performance windows describe when a trade completed, not when its
+    # proposal was created. Pending, rejected, failed and open rows must not
+    # be counted as completed trades.
+    closed = [
+        r for r in records
+        if r.status == TradeStatus.CLOSED and r.pnl_usd is not None
+    ]
     if period_start:
         ps = _ensure_aware(period_start)
-        records = [r for r in records if _ensure_aware(r.created_at) >= ps]
+        closed = [
+            r for r in closed
+            if _ensure_aware(r.closed_at or r.created_at) >= ps
+        ]
     if period_end:
         pe = _ensure_aware(period_end)
-        records = [r for r in records if _ensure_aware(r.created_at) <= pe]
-
-    closed = sorted(
-        [r for r in records if r.status == TradeStatus.CLOSED and r.pnl_usd is not None],
-        key=lambda r: _ensure_aware(r.closed_at or r.created_at),
-    )
+        closed = [
+            r for r in closed
+            if _ensure_aware(r.closed_at or r.created_at) <= pe
+        ]
+    closed.sort(key=lambda r: _ensure_aware(r.closed_at or r.created_at))
     winning = [r for r in closed if (r.pnl_usd or 0.0) > 0]
     losing = [r for r in closed if (r.pnl_usd or 0.0) < 0]
     breakeven = [r for r in closed if (r.pnl_usd or 0.0) == 0]
@@ -146,18 +155,33 @@ def compute_metrics_from_records(
 
     avg_rr = sum(rr_values) / len(rr_values) if rr_values else 0.0
 
-    returns = [r.pnl_usd or 0.0 for r in closed]
-    if len(returns) > 1:
-        mean_ret = sum(returns) / len(returns)
-        std_ret = math.sqrt(sum((x - mean_ret) ** 2 for x in returns) / len(returns))
-        sharpe = (mean_ret / std_ret * math.sqrt(len(returns))) if std_ret > 0 else None
+    # Sharpe uses daily realized portfolio returns, not raw per-trade USD P/L.
+    daily_pnl: dict[str, float] = {}
+    for record in closed:
+        closed_at = _ensure_aware(record.closed_at or record.created_at)
+        day_key = closed_at.date().isoformat()
+        daily_pnl[day_key] = daily_pnl.get(day_key, 0.0) + float(record.pnl_usd or 0.0)
+
+    daily_returns: list[float] = []
+    daily_equity = base_eq
+    for day_key in sorted(daily_pnl):
+        if daily_equity <= 0:
+            daily_returns = []
+            break
+        daily_returns.append(daily_pnl[day_key] / daily_equity)
+        daily_equity += daily_pnl[day_key]
+    if len(daily_returns) >= 2:
+        mean_return = sum(daily_returns) / len(daily_returns)
+        variance = sum((value - mean_return) ** 2 for value in daily_returns) / len(daily_returns)
+        std_return = math.sqrt(variance)
+        sharpe = mean_return / std_return * math.sqrt(252.0) if std_return > 0 else None
     else:
         sharpe = None
 
     return PerformanceMetrics(
         period_start=period_start,
         period_end=period_end,
-        total_trades=len(records),
+        total_trades=len(closed),
         winning_trades=len(winning),
         losing_trades=len(losing),
         breakeven_trades=len(breakeven),
@@ -182,6 +206,7 @@ def compute_metrics_from_records(
             "closed_trades": len(closed),
             "initial_equity": base_eq,
             "final_equity": round(equity, 2),
+            "sharpe_method": "annualized daily realized portfolio returns; undefined with fewer than two trading days",
             "computed_at": datetime.now(timezone.utc).isoformat(),
         },
     )

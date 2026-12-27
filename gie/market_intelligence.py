@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -73,9 +74,10 @@ def _number(value: Any) -> float | None:
     if not text or text in {".", "NA", "N/A", "null"}:
         return None
     try:
-        return float(text.replace(",", ""))
+        number = float(text.replace(",", ""))
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def parse_fred_observations(series_id: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -105,25 +107,39 @@ def parse_fred_observations(series_id: str, payload: dict[str, Any]) -> list[dic
 
 
 def parse_twelve_data_candles(payload: dict[str, Any], symbol: str = "XAU/USD") -> list[dict[str, Any]]:
+    if str(symbol or "").strip().upper().replace("/", "") != "XAUUSD":
+        raise ValueError("BULLIONYX market-price ingestion is restricted to XAU/USD.")
     if payload.get("status") == "error":
         raise ValueError(str(payload.get("message") or "Twelve Data returned an error"))
     meta = payload.get("meta") or {}
+    returned_symbol = str(meta.get("symbol") or symbol).strip().upper().replace("/", "")
+    if returned_symbol != "XAUUSD":
+        raise ValueError("Twelve Data response metadata is not for XAU/USD.")
     tz_name = str(meta.get("timezone") or "UTC")
     interval = str(meta.get("interval") or "1min")
     records: list[dict[str, Any]] = []
     for candle in payload.get("values") or []:
         stamp = candle.get("datetime")
+        open_price = _number(candle.get("open"))
+        high_price = _number(candle.get("high"))
+        low_price = _number(candle.get("low"))
         close = _number(candle.get("close"))
-        if not stamp or close is None:
+        if not stamp or None in (open_price, high_price, low_price, close):
+            continue
+        if (
+            min(open_price, high_price, low_price, close) <= 0
+            or high_price < max(open_price, close, low_price)
+            or low_price > min(open_price, close, high_price)
+        ):
             continue
         records.append({
             "provider": "twelve_data",
             "series_id": f"{symbol}:{interval}",
             "observed_at": _as_utc(str(stamp), tz_name),
             "value": close,
-            "open": _number(candle.get("open")),
-            "high": _number(candle.get("high")),
-            "low": _number(candle.get("low")),
+            "open": open_price,
+            "high": high_price,
+            "low": low_price,
             "close": close,
             "volume": _number(candle.get("volume")),
             "unit": "USD per troy ounce",
@@ -418,6 +434,8 @@ async def sync_bls_macro() -> dict[str, Any]:
 
 
 async def sync_twelve_data(symbol: str = "XAU/USD", interval: str = "1min", outputsize: int = 500) -> dict[str, Any]:
+    if str(symbol or "").strip().upper().replace("/", "") != "XAUUSD":
+        raise ValueError("BULLIONYX market-price sync is restricted to XAU/USD.")
     settings = get_settings()
     if not settings.twelve_data_api_key:
         return {"status": "skipped", "reason": "TWELVE_DATA_API_KEY is not configured", "candles": 0}

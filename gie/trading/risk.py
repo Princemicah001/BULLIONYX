@@ -97,6 +97,23 @@ class RiskEngine:
         if equity <= 0:
             violations.append("Insufficient account equity (<= 0)")
 
+        # --- Product scope is an invariant at the final risk boundary ---
+        trade_symbol = str(proposal.symbol or "").strip().upper().replace("/", "")
+        if not trade_symbol.startswith("XAUUSD"):
+            violations.append(
+                f"BULLIONYX is XAUUSD-only; {proposal.symbol!r} is not an executable symbol."
+            )
+            return self._result(
+                passed=False,
+                violations=violations,
+                daily_loss_usd=daily_loss_mag,
+                daily_loss_limit_usd=daily_loss_limit_usd,
+                open_positions_count=len(positions),
+                max_positions=settings.max_simultaneous_positions,
+                current_drawdown_pct=current_dd_pct,
+                max_drawdown_pct=max_dd_pct,
+            )
+
         # --- Trade direction must be tradable ---
         if proposal.direction not in (TradeDirection.BUY, TradeDirection.SELL):
             violations.append(f"Direction '{proposal.direction.value}' is not a tradable direction")

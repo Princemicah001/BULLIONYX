@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from gie.market_intelligence import (
     parse_cftc_gold_rows,
     parse_fred_observations,
@@ -102,3 +104,43 @@ def test_gdelt_parser_stores_article_metadata_not_full_text():
     assert item["tone"] == -1.25
     assert item["published_at"].tzinfo == timezone.utc
     assert item["metadata"]["content_policy"] == "metadata_only; article text is not copied"
+
+
+
+def test_numeric_parser_rejects_nan_and_infinities():
+    from gie.market_intelligence import _number
+
+    assert _number("NaN") is None
+    assert _number("Infinity") is None
+    assert _number("-Infinity") is None
+    assert _number("2.75") == 2.75
+
+
+@pytest.mark.parametrize("bad_bar", [
+    {"open": "4300", "high": "4299", "low": "4298", "close": "4299.5"},
+    {"open": "4300", "high": "4302", "low": "4301", "close": "4301.5"},
+    {"open": "NaN", "high": "4302", "low": "4298", "close": "4301"},
+    {"open": "4300", "high": "Infinity", "low": "4298", "close": "4301"},
+])
+def test_twelve_data_parser_skips_nonfinite_or_structurally_invalid_ohlc(bad_bar):
+    payload = {
+        "meta": {"symbol": "XAU/USD", "interval": "1min", "timezone": "UTC"},
+        "values": [{"datetime": "2026-12-21 05:30:00", **bad_bar}],
+    }
+    assert parse_twelve_data_candles(payload) == []
+
+
+def test_market_price_parser_and_sync_reject_non_xauusd_symbols():
+    import pytest
+
+    with pytest.raises(ValueError, match="XAU/USD"):
+        parse_twelve_data_candles({"values": []}, symbol="EUR/USD")
+
+
+def test_twelve_data_parser_rejects_response_metadata_for_another_symbol():
+    payload = {
+        "meta": {"symbol": "EUR/USD", "interval": "1min", "timezone": "UTC"},
+        "values": [],
+    }
+    with pytest.raises(ValueError, match="metadata is not for XAU/USD"):
+        parse_twelve_data_candles(payload)

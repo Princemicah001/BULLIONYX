@@ -23,7 +23,7 @@ from gie.trading.broker import (
 from gie.trading.dashboard import dashboard_app, reset_dashboard_state
 from gie.trading.decision import DecisionEngine
 from gie.trading.execution import ExecutionEngine
-from gie.trading.journal import TradeJournal
+from gie.trading.journal import TradeJournal, compute_metrics_from_records
 from gie.trading.risk import RiskEngine
 from gie.trading.runner import AutonomousTrader
 from gie.trading.strategy import (
@@ -728,3 +728,80 @@ async def test_dashboard_runner_stop_leaves_open_positions_at_broker(tmp_path):
     assert journal.get_state("ai_session_trade_ids") == [record.trade_id]
     await broker.disconnect()
 
+
+
+
+def test_risk_and_execution_boundaries_reject_non_xauusd_proposals(tmp_path):
+    settings = _make_settings()
+    proposal = _make_proposal()
+    proposal.symbol = "EURUSD"
+    account = _make_account()
+
+    risk_result = RiskEngine(settings).check_proposal(proposal, account)
+    assert not risk_result.passed
+    assert any("XAUUSD-only" in item for item in risk_result.violations)
+
+
+@pytest.mark.asyncio
+async def test_execution_rejects_non_xauusd_before_connecting_or_requesting_spec(tmp_path):
+    settings = _make_settings()
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "non-gold.db")
+    broker = MockBroker()
+    proposal = _make_proposal()
+    proposal.symbol = "EURUSD"
+    proposal.status = TradeStatus.APPROVED
+    proposal.approved_by = "tester"
+
+    record = await ExecutionEngine(
+        broker=broker, journal=journal, settings=settings
+    ).execute_proposal(proposal)
+
+    assert record.status == TradeStatus.REJECTED_RISK
+    assert "XAUUSD-only" in (record.rejection_reason or "")
+    assert await broker.is_connected() is False
+
+
+def test_local_performance_metrics_count_only_closed_trades_by_close_time():
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    closed_inside = TradeRecord(
+        trade_id="closed-inside-period",
+        symbol="XAUUSD",
+        direction=TradeDirection.BUY,
+        position_size_lots=0.01,
+        pnl_usd=12.0,
+        status=TradeStatus.CLOSED,
+        created_at=now - timedelta(days=2),
+        closed_at=now - timedelta(minutes=10),
+    )
+    closed_outside = TradeRecord(
+        trade_id="closed-outside-period",
+        symbol="XAUUSD",
+        direction=TradeDirection.SELL,
+        position_size_lots=0.01,
+        pnl_usd=-5.0,
+        status=TradeStatus.CLOSED,
+        created_at=now - timedelta(minutes=10),
+        closed_at=now - timedelta(hours=2),
+    )
+    pending = TradeRecord(
+        trade_id="pending-proposal",
+        symbol="XAUUSD",
+        direction=TradeDirection.BUY,
+        position_size_lots=0.01,
+        pnl_usd=None,
+        status=TradeStatus.PENDING_APPROVAL,
+        created_at=now - timedelta(minutes=5),
+    )
+
+    metrics = compute_metrics_from_records(
+        [closed_inside, closed_outside, pending],
+        period_start=now - timedelta(hours=1),
+        period_end=now,
+        initial_equity=1000.0,
+    )
+
+    assert metrics.total_trades == 1
+    assert metrics.winning_trades == 1
+    assert metrics.losing_trades == 0
+    assert metrics.total_pnl_usd == 12.0
+    assert metrics.sharpe_ratio is None

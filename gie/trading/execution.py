@@ -239,6 +239,13 @@ class ExecutionEngine:
         daily_loss_usd: float | None = None,
         news_blackout_active: bool = False,
     ) -> TradeRecord:
+        trade_symbol = str(proposal.symbol or "").strip().upper().replace("/", "")
+        if not trade_symbol.startswith("XAUUSD"):
+            return await self._reject_execution(
+                proposal,
+                f"BULLIONYX is XAUUSD-only; refusing to execute {proposal.symbol!r}.",
+            )
+
         if self._is_kill_switch_active():
             proposal.status = TradeStatus.REJECTED_RISK
             proposal.rejection_reason = "Emergency shutdown is active -- all trading blocked"

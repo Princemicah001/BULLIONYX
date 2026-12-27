@@ -70,3 +70,11 @@ def test_chart_can_show_stale_history_without_relaxing_strategy_freshness():
     assert "perf?.metadata?.equity_curve" in html
     assert "brokerReconciliation" in html
     assert "MT5 balance $" in html
+
+
+
+def test_structured_chat_links_reject_non_http_protocols():
+    html = (Path(__file__).resolve().parents[1] / "gie" / "trading" / "ai_chat.html").read_text(encoding="utf-8")
+    assert "function safeHttpUrl(value)" in html
+    assert "['http:', 'https:'].includes(parsed.protocol)" in html
+    assert "const href = safeHttpUrl(b.url);" in html
