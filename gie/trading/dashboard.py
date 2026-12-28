@@ -1717,7 +1717,9 @@ async def get_strategy_performance():
         "radar": {
             "updated_at": radar.get("updated_at"),
             "mode": radar.get("mode"),
-            "catalogue_size": radar.get("catalogue_size", 25),
+            "base_catalogue_size": radar.get("catalogue_size", 25),
+            "candle_catalogue_size": len(CANDLE_STRATEGY_CATALOG),
+            "catalogue_size": int(radar.get("catalogue_size", 25)) + len(CANDLE_STRATEGY_CATALOG),
             "active_rule_count": radar.get("active_rule_count", 0),
             "candidates": radar.get("candidates", []),
             "realized_volatility_regime": radar.get("realized_volatility_regime", {}),
