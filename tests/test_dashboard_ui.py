@@ -196,7 +196,7 @@ def test_mt5_connection_endpoint_requires_login_terminal_and_fresh_gold_data():
     assert 'result["human_approval_required"]' in route
     assert "REQUIRE_HUMAN_APPROVAL must be false for unattended execution" in route
     assert 'execution_blockers' in route
-    assert 'and not settings.allow_live_trading' not in route
+    assert 'if settings.allow_live_trading:' in route
 
 def test_unattended_runner_rejects_required_human_approval():
     source = (
