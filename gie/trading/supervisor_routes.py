@@ -28,7 +28,7 @@ def managed_supervisor_pid() -> int | None:
     try:
         os.kill(pid, 0)
         process_cwd = Path(os.readlink(f"/proc/{pid}/cwd")).resolve()
-        command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\\0", b" ").decode(errors="replace")
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(bytes([0]), b" ").decode(errors="replace")
     except (OSError, ProcessLookupError):
         return None
     if process_cwd != PROJECT_ROOT or "launch.sh" not in command:
