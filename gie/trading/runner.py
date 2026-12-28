@@ -332,12 +332,13 @@ class AutonomousTrader:
             except Exception as exc:
                 reason = f"Fresh XAUUSD M1 data unavailable: {type(exc).__name__}: {exc}"
 
+        previous_wait_reason = self.status.market_data_wait_reason
         self.status.market_data_ready = reason is None
         self.status.waiting_for_market_data = reason is not None
         self.status.market_data_wait_reason = reason
         if reason:
             self.status.last_error = reason
-        elif self.status.last_error == self.status.market_data_wait_reason:
+        elif previous_wait_reason and self.status.last_error == previous_wait_reason:
             self.status.last_error = None
         return reason
 
