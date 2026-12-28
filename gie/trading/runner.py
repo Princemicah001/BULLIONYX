@@ -1540,8 +1540,15 @@ class AutonomousTrader:
 
             daily_loss = await self.journal.get_daily_loss_usd()
             if self.auto_execute:
-                # Autonomous execution maintains the persistent account high-water mark.
-                peak_eq = self.journal.update_peak_equity(account.equity, account=account)
+                if (
+                    self.settings.broker_type == "mt5_demo"
+                    and getattr(self.settings, "autonomous_strategy_radar_execution", False)
+                ):
+                    # Autonomous demo drawdown is disabled; never let a stale
+                    # historical peak become a new-entry blocker or be refreshed.
+                    peak_eq = None
+                else:
+                    peak_eq = self.journal.update_peak_equity(account.equity, account=account)
             else:
                 # Read-only dry-runs must not initialise or advance persistent risk state.
                 # Use the account-scoped high-water mark when one already exists, otherwise
@@ -1576,7 +1583,7 @@ class AutonomousTrader:
                     if prior_reason != halt_reason:
                         record_activity(self.journal, {
                             "category": "RISK_CONTROL",
-                            "title": "New entries paused by account drawdown protection",
+                            "title": "New entries paused by configured account risk control",
                             "message": (
                                 f"{halt_reason} Existing XAUUSD positions continue to be monitored; "
                                 "broker-side SL/TP and deterministic trailing logic remain active."
