@@ -43,3 +43,43 @@ def test_postgres_jsonb_string_is_returned_without_second_json_parse(monkeypatch
     monkeypatch.setattr(journal, "_pg_connect", lambda: connection)
 
     assert journal.get_state("ai_risk_pause_reason") == "plain text pause reason"
+
+
+
+def test_peak_equity_isolated_by_broker_account_and_legacy_value_is_preserved(tmp_path):
+    from types import SimpleNamespace
+
+    journal = TradeJournal(
+        backend="sqlite",
+        sqlite_path=tmp_path / "account-scoped-peak.db",
+    )
+    journal.set_state("peak_equity", 101471.97)
+
+    account_1k = SimpleNamespace(
+        login="8139",
+        server="MetaQuotes-Demo",
+        currency="USD",
+    )
+    first_peak = journal.update_peak_equity(1008.86, account=account_1k)
+
+    assert first_peak == 1008.86
+    first_key = journal.account_state_key("peak_equity", account_1k)
+    assert journal.get_state(first_key) == 1008.86
+    assert journal.get_state("peak_equity_legacy_unscoped") == 101471.97
+    assert journal.get_state("peak_equity") == 1008.86
+
+    account_other = SimpleNamespace(
+        login="9999",
+        server="MetaQuotes-Demo",
+        currency="USD",
+    )
+    other_peak = journal.update_peak_equity(5000.0, account=account_other)
+    other_key = journal.account_state_key("peak_equity", account_other)
+
+    assert other_key != first_key
+    assert other_peak == 5000.0
+    assert journal.get_state(first_key) == 1008.86
+    assert journal.get_state(other_key) == 5000.0
+
+    # The high-water mark remains monotonic within the same account.
+    assert journal.update_peak_equity(990.0, account=account_1k) == 1008.86
