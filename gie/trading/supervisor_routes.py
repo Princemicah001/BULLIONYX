@@ -50,8 +50,19 @@ def schedule_supervisor_shutdown(pid: int) -> None:
             for child_text in children:
                 try:
                     child = int(child_text)
-                    if os.getpgid(child) == supervisor_group:
-                        os.kill(child, signal.SIGTERM)
+                    if os.getpgid(child) != supervisor_group:
+                        continue
+                    child_command = (
+                        Path(f"/proc/{child}/cmdline")
+                        .read_bytes()
+                        .replace(bytes([0]), b" ")
+                        .decode(errors="replace")
+                    )
+                    # Let the MT5 manager finish writing its ownership PID
+                    # files before the shell trap calls manager stop().
+                    if "mt5_bridge.py" in child_command:
+                        continue
+                    os.kill(child, signal.SIGTERM)
                 except (OSError, ProcessLookupError, ValueError):
                     continue
             os.kill(pid, signal.SIGTERM)
