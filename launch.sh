@@ -501,6 +501,7 @@ start_mt5_stack() {
 
 start_stack() {
   local start_rag="$1" start_mcp="$2"
+  local mt5_readiness_degraded=false
   mkdir -p "$PID_DIR" "$LOG_DIR"
   exec 9>"$RUNTIME/launcher.lock"
   if ! flock -n 9; then
@@ -555,6 +556,7 @@ start_stack() {
   fi
   echo "BULLIONYX: verifying terminal login, demo server identity and live XAUUSD feed..."
   if ! wait_mt5_session "http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/api/v1/connection" "$expected_server" 45; then
+    mt5_readiness_degraded=true
     echo
     echo "BULLIONYX WARNING: MT5 market-data readiness is DEGRADED."
     echo "  The dashboard, MT5 terminal and bridge will remain running."
@@ -565,7 +567,11 @@ start_stack() {
   fi
 
   echo
-  echo "BULLIONYX platform is ready."
+  if [[ "$mt5_readiness_degraded" == true ]]; then
+    echo "BULLIONYX platform services are running in DEGRADED mode."
+  else
+    echo "BULLIONYX platform and MT5 market-data session are ready."
+  fi
   echo "  Trading dashboard: http://$DASHBOARD_HOST:$DASHBOARD_PORT/"
   echo "  AI Trader chat:    http://$DASHBOARD_HOST:$DASHBOARD_PORT/ai"
   if truthy "$start_rag"; then echo "  Research API:      http://$RAG_HOST:$RAG_PORT/docs"; fi
@@ -573,8 +579,12 @@ start_stack() {
     echo "  MCP endpoint:      http://$MCP_HOST:$MCP_PORT/mcp"
   fi
   echo
-  echo "  NEXT: Open the dashboard and press Start Autonomous."
-  echo "  The engine runs continuously until you stop it from the dashboard."
+  if [[ "$mt5_readiness_degraded" == true ]]; then
+    echo "  NEXT: Open the dashboard and inspect MT5 account/feed status."
+    echo "  Start Autonomous remains disabled until fresh XAUUSD data is verified."
+  else
+    echo "  NEXT: Open the dashboard and press Start Autonomous when desired."
+  fi
   echo "  Logs:  $LOG_DIR/"
   echo "  Stop:  ./launch.sh stop"
   echo
