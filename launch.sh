@@ -237,7 +237,11 @@ while time.monotonic() < deadline:
             )
             print("MT5 terminal, demo account and live XAUUSD data are linked to the dashboard.", flush=True)
             if not last_body.get("trading_ready"):
-                print("MT5 session is synchronized, but dashboard Start AutoTrading will remain blocked until all Algo Trading/demo execution permissions pass.", flush=True)
+                print(
+                    "MT5 is synchronized, but unattended execution remains blocked: "
+                    + str(last_body.get("last_error") or "one or more execution safety checks failed"),
+                    flush=True,
+                )
             raise SystemExit(0)
     except urllib.error.HTTPError as exc:
         detail = exc.read(500).decode("utf-8", errors="replace")
