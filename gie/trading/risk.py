@@ -312,7 +312,10 @@ class RiskEngine:
                 free_margin * utilization_pct / 100.0
                 if math.isfinite(free_margin) and free_margin > 0 else 0.0
             )
-            used_margin = max(float(account.margin or 0.0), existing_exposure)
+            broker_used_margin = float(account.margin or 0.0)
+            if not math.isfinite(broker_used_margin) or broker_used_margin < 0:
+                broker_used_margin = 0.0
+            used_margin = max(broker_used_margin, existing_exposure)
             exposure_limit_usd = used_margin + margin_budget
             total_exposure_usd = used_margin + new_exposure
             if margin_budget <= 0 or new_exposure > margin_budget + 0.01:
