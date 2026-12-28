@@ -132,8 +132,24 @@ _ai_chat_lock = asyncio.Lock()
 
 
 async def get_broker() -> Broker:
+    """Return the shared broker without serializing healthy heartbeat checks.
+
+    The lifecycle lock protects only lazy construction/reconnection. Dashboard
+    polling, MT5 history sync and runner startup all request this dependency;
+    holding the lock while checking an already-connected terminal caused
+    unrelated requests to queue behind a slow RPyC heartbeat.
+    """
     global _broker, _broker_last_error
     settings = get_settings()
+
+    existing = _broker
+    if existing is not None:
+        try:
+            if await existing.is_connected():
+                return existing
+        except Exception as exc:
+            _broker_last_error = f"{type(exc).__name__}: {exc}"
+
     lock_timeout = float(settings.mt5_connect_timeout_seconds + settings.mt5_heartbeat_timeout_seconds + 2.0)
     try:
         await asyncio.wait_for(_state_lock.acquire(), timeout=lock_timeout)
@@ -144,7 +160,11 @@ async def get_broker() -> Broker:
     try:
         if _broker is None:
             _broker = create_broker(settings.broker_type, symbol=settings.mt5_symbol)
-        if not await _broker.is_connected():
+        try:
+            connected = await _broker.is_connected()
+        except Exception:
+            connected = False
+        if not connected:
             try:
                 await _broker.connect()
                 if await _broker.is_connected():
@@ -1033,8 +1053,42 @@ async def runner_start(req: RunnerStartRequest):
                     tracked.append(record.trade_id)
             journal.set_state("ai_session_trade_ids", tracked[-200:])
 
+            ai_preflight: dict[str, Any] = {"status": "not_enabled"}
             if settings.ai_trader_enabled:
-                await runner.decision.ai_analyst.preflight()
+                # Do not make startup depend on a second, network-heavy Groq
+                # schema/browser-search probe. During provider cooldowns this
+                # previously delayed Start for ~65s and then rejected an
+                # otherwise safe, verified MT5 demo session. The first real
+                # market-analysis request validates provider availability;
+                # a Groq error/rate limit produces NO_TRADE and cannot trigger
+                # a deterministic/fixed-rule fallback order.
+                ai_analyst = runner.decision.ai_analyst
+                if not ai_analyst.configured:
+                    raise RuntimeError(
+                        ai_analyst.pool_configuration_error
+                        or "Groq AI is not configured. Set exactly one GROQ_API_KEY and a valid LLM_MODEL."
+                    )
+                ai_pool = ai_analyst.pool_status()
+                ai_preflight = {
+                    "status": "provider_check_deferred_to_live_analysis",
+                    "provider": "groq",
+                    "model": ai_analyst.model,
+                    "pool_status": ai_pool,
+                }
+                record_activity(journal, {
+                    "category": "AI_PROVIDER",
+                    "title": "Groq network preflight deferred",
+                    "message": (
+                        "The configured Groq credential/model is present. A separate schema/browser-search "
+                        "probe was skipped so provider rate limits cannot prevent the MT5 demo engine from "
+                        "starting. The first live analysis validates service availability; provider errors "
+                        "or cooldowns must remain NO_TRADE and must never activate a fixed-rule order fallback."
+                    ),
+                    "status": "deferred",
+                    "provider": "groq",
+                    "model": ai_analyst.model,
+                    "pool_status": ai_pool,
+                })
 
             journal.set_state("ai_pause_entries", False)
             journal.set_state("ai_risk_pause_reason", None)
@@ -1044,7 +1098,8 @@ async def runner_start(req: RunnerStartRequest):
                 "title": "Persistent autonomous XAUUSD preflight passed",
                 "message": (
                     f"Verified demo account {account.server}; XAUUSD quote and instrument permissions; "
-                    f"broker history={candle_counts}; Groq analysis preflight passed. "
+                    f"broker history={candle_counts}; AI provider check={ai_preflight.get('status')}. "
+                    "Live Groq availability is checked by actual analysis requests; rate limits/errors remain NO_TRADE. "
                     "The dashboard-owned engine will continue until the account owner stops it."
                 ),
                 "status": "passed",
@@ -1058,6 +1113,7 @@ async def runner_start(req: RunnerStartRequest):
             raise
         except Exception as exc:
             runner.release_session_lock()
+            log.exception("Autonomous XAUUSD preflight failed; engine was not started")
             raise HTTPException(
                 status_code=503,
                 detail=f"Autonomous XAUUSD preflight failed; engine was not started: {type(exc).__name__}: {exc}",
