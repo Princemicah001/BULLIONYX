@@ -275,3 +275,37 @@ def test_launcher_stop_service_avoids_unbound_local_and_rejects_stale_connection
     assert '"login_verified"' in launcher
     assert '"terminal_connected"' in launcher
     assert "Dashboard connection endpoint is outdated/incomplete" in launcher
+
+
+def test_dashboard_runner_start_does_not_wait_for_live_groq_preflight():
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "gie"
+        / "trading"
+        / "dashboard.py"
+    ).read_text(encoding="utf-8")
+    start = source.index('@dashboard_app.post("/api/v1/runner/start")')
+    end = source.index('@dashboard_app.post("/api/v1/runner/stop")', start)
+    route = source[start:end]
+
+    assert "await runner.decision.ai_analyst.preflight()" not in route
+    assert "provider_check_deferred_to_live_analysis" in route
+    assert "if not ai_analyst.configured:" in route
+    assert "Groq network preflight deferred" in route
+    assert "fixed-rule order fallback" in route
+
+
+def test_get_broker_does_not_hold_lifecycle_lock_for_healthy_terminal():
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "gie"
+        / "trading"
+        / "dashboard.py"
+    ).read_text(encoding="utf-8")
+    start = source.index("async def get_broker()")
+    end = source.index("\n\nasync def _require_expected_demo_server", start)
+    function = source[start:end]
+
+    assert "existing = _broker" in function
+    assert "if await existing.is_connected():" in function
+    assert function.index("return existing") < function.index("_state_lock.acquire()")
