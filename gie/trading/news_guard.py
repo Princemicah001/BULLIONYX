@@ -459,10 +459,14 @@ def news_blackout_reason(*, proposal, journal, settings, explicitly_active: bool
                     f"{event.get('title') or 'scheduled USD event'} ({event_at.isoformat()})."
                 )
 
-    # This is a separate assessment from the scheduled calendar. It remains
-    # timestamp-checked so a missing/stale AI risk assessment cannot silently
-    # be treated as a low-risk reading.
+    # Deterministic Strategy Brain entries do not call an LLM. They may proceed
+    # without an AI-generated news assessment, but manual blackouts and any
+    # recent verified official-calendar window above remain mandatory.
+    signal = getattr(proposal, "technical_signal", None)
+    is_strategy_brain_entry = getattr(signal, "source", "") == "strategy_brain"
     assessment = getattr(proposal, "fundamental_assessment", None)
+    if assessment is None and is_strategy_brain_entry:
+        return None
     if assessment is None:
         return "News assessment is missing; fail-closed execution veto is active."
     risk = str(getattr(assessment, "news_risk", "") or "").casefold()
