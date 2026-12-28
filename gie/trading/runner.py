@@ -959,10 +959,10 @@ class AutonomousTrader:
                 if prior_reason != halt_reason:
                     record_activity(self.journal, {
                         "category": "RISK_CONTROL",
-                        "title": "New entries paused by daily-loss/drawdown protection",
+                        "title": "New entries paused by account drawdown protection",
                         "message": (
                             f"{halt_reason} Existing XAUUSD positions continue to be monitored; "
-                            "broker-side SL/TP, deterministic trailing logic and eligible AI exit reviews remain active."
+                            "broker-side SL/TP and deterministic trailing logic remain active."
                         ),
                         "status": "paused",
                     })
