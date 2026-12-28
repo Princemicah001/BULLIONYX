@@ -9,7 +9,7 @@ The local platform and the trading engine have separate lifecycles:
 - `./launch.sh` starts PostgreSQL, MT5/Wine and its RPyC bridge, the research API, the dashboard and optional MCP.
 - Trading remains OFF after platform startup.
 - The account owner opens the dashboard and explicitly selects **Start AutoTrading**.
-- The dashboard performs its broker, account, market-data and Groq checks, then starts one persistent background runner inside the dashboard service.
+- The dashboard verifies the broker, demo account, market data and deterministic risk gates, then starts one persistent background runner inside the dashboard service. Groq is not required for entries in the deterministic Strategy Brain profile; it remains a separate dependency for AI chat and other LLM-assisted features.
 - The runner continues across browser refreshes, closed browser tabs and visits to the AI Trader chat. It does not depend on the browser remaining open.
 - The engine stops when the account owner selects **Stop Automation**, activates the emergency stop, or stops the dashboard service.
 
