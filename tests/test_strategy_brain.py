@@ -586,3 +586,48 @@ def test_stable_strategy_event_identity_deduplicates_across_source_bars(monkeypa
         and item["transition"].endswith("->TRIGGERED")
         for item in second["transitions"]
     )
+
+
+    
+def test_s10_uses_mt5_server_weekday_not_utc_weekday():
+    # UTC+2 broker daily bars open at 00:00 server time (22:00 UTC).
+    # The latest candle is Monday 22:00 UTC, i.e. Tuesday 00:00 server time.
+    start = datetime(2026, 12, 13, 22, 0, tzinfo=timezone.utc)
+    d1 = [
+        _bar(
+            start + timedelta(days=index),
+            open_price=3000.0, high=3001.0, low=2999.0, close=3000.0,
+        )
+        for index in range(9)
+    ]
+    # Monday server candle: local Monday 21 December.
+    d1[7] = _bar(
+        start + timedelta(days=7),
+        open_price=3000.0, high=3005.0, low=2995.0, close=3001.0,
+    )
+    # Tuesday server candle remains inside Monday's range.
+    d1[8] = _bar(
+        start + timedelta(days=8),
+        open_price=3001.0, high=3004.0, low=2999.0, close=3000.0,
+    )
+    # Move the current completed candle to Wednesday server time while its
+    # UTC timestamp is still Tuesday evening.
+    d1.append(_bar(
+        start + timedelta(days=9),
+        open_price=3000.0, high=3008.0, low=2999.0, close=3007.0,
+    ))
+
+    utc_result, _ = brain._detect(
+        {"D1": d1}, start + timedelta(days=10), 0.0, 0.20,
+        server_utc_offset_hours=0.0,
+    )
+    broker_result, _ = brain._detect(
+        {"D1": d1}, start + timedelta(days=10), 0.0, 0.20,
+        server_utc_offset_hours=2.0,
+    )
+
+    assert not any(item["strategy_id"] == "S10" for item in utc_result)
+    assert any(
+        item["strategy_id"] == "S10" and item["direction"] == "buy"
+        for item in broker_result
+    )
