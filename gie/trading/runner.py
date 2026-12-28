@@ -343,11 +343,16 @@ class AutonomousTrader:
         return reason
 
     async def _scan_strategy_brain(self) -> dict[str, Any] | None:
-        if self.auto_execute and self.settings.broker_type == "mt5_demo":
-            wait_reason = await self._market_data_wait_reason()
-            if wait_reason:
-                return {"status": "waiting_for_market_data", "reason": wait_reason}
         """Poll each XAUUSD timeframe at its bar boundary and persist radar states."""
+        if (
+            self.auto_execute
+            and self.settings.broker_type == "mt5_demo"
+            and self.status.waiting_for_market_data
+        ):
+            return {
+                "status": "waiting_for_market_data",
+                "reason": self.status.market_data_wait_reason,
+            }
         from .strategy_brain import SECONDS, scan_strategy_brain, timeframe_bucket
         from .strategy_outcomes import advance_strategy_outcomes
         from .candle_intelligence import analyze_candle_market, CANDLE_STRATEGY_CATALOG
