@@ -1141,6 +1141,48 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 
 <div class="toast" id="toast"></div>
 
+<div class="start-confirm-backdrop" id="startConfirmDialog" hidden aria-hidden="true"
+     onclick="if (event.target === this) closeStartConfirm(false)">
+  <section class="start-confirm-panel" role="dialog" aria-modal="true"
+           aria-labelledby="startConfirmTitle" aria-describedby="startConfirmDescription"
+           tabindex="-1">
+    <button class="start-confirm-close" type="button" aria-label="Cancel start"
+            onclick="closeStartConfirm(false)">
+      <i class="ph ph-x" aria-hidden="true"></i>
+    </button>
+    <div class="start-confirm-kicker">Autonomous execution · Demo environment</div>
+    <h2 class="start-confirm-title" id="startConfirmTitle">Start AutoTrading?</h2>
+    <p class="start-confirm-copy" id="startConfirmDescription">
+      BULLIONYX will continuously analyse Gold and may open and manage eligible positions
+      automatically. It will keep running until you stop automation or a safety control halts it.
+    </p>
+    <div class="start-confirm-scope" aria-label="Trading scope">
+      <span>MT5 DEMO ONLY</span>
+      <span>XAUUSD</span>
+      <span>CONTINUOUS</span>
+    </div>
+    <div class="start-confirm-note">
+      <strong>Before you proceed:</strong> trades are subject to broker connectivity,
+      news protection, AI validation and deterministic risk limits. Confirming does not
+      bypass preflight checks or guarantee an entry.
+    </div>
+    <div class="start-slide-wrap">
+      <div class="start-slide-label">
+        <label for="startConfirmSlider">Slide to confirm</label>
+        <span>Cancel by closing this window</span>
+      </div>
+      <div class="start-slide-track" id="startConfirmTrack" style="--slide-progress:0%">
+        <span class="start-slide-hint" id="startConfirmHint">Slide all the way to start</span>
+        <input class="start-slide-range" id="startConfirmSlider" type="range"
+               min="0" max="100" value="0" step="1"
+               aria-label="Slide fully to the right to confirm starting autonomous XAUUSD trading"
+               aria-valuetext="Not confirmed">
+      </div>
+      <div class="start-confirm-foot">This starts autonomous demo execution. Live trading remains disabled.</div>
+    </div>
+  </section>
+</div>
+
 <!-- TradingView Lightweight Charts with fallback -->
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js"
         onerror="this.onerror=null;this.src='https://unpkg.com/lightweight-charts@5.4.0/dist/lightweight-charts.standalone.production.js';"></script>
