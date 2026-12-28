@@ -1072,7 +1072,7 @@ async function api(path, opts={}) {
   if (token) headers.set('Authorization', 'Bearer ' + token);
   let res = await fetch(API + path, { cache:'no-store', credentials:'same-origin', ...opts, headers });
   if ((res.status === 401 || res.status === 403) && !token) {
-    const entered = window.prompt('Remote BULLIONYX API access requires your API_AUTH_TOKEN:');
+    const entered = window.prompt('Remote BULLIONYX API access requires API_AUTH_TOKEN (admin) or API_READ_TOKEN (read-only):');
     if (entered) {
       token = entered.trim();
       sessionStorage.setItem('bullionyx_api_token', token);

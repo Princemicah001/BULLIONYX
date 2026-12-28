@@ -678,7 +678,7 @@ async function aiAuthorizedFetch(url, options={}){
   if (token) headers.set('Authorization', 'Bearer ' + token);
   let response = await fetch(url,{...options,headers});
   if ((response.status === 401 || response.status === 403) && !token) {
-    const entered = window.prompt('Remote BULLIONYX API access requires your API_AUTH_TOKEN:');
+    const entered = window.prompt('Remote BULLIONYX API access requires API_AUTH_TOKEN (admin) or API_READ_TOKEN (read-only):');
     if (entered) {
       token = entered.trim();
       sessionStorage.setItem('bullionyx_api_token',token);
