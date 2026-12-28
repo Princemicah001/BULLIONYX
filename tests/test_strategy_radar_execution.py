@@ -610,3 +610,119 @@ def test_runner_status_exposes_observed_scan_and_cycle_timing():
     assert payload["radar_scan_count"] == 24
     assert payload["actual_cycle_interval_seconds"] == 3.1
     assert payload["last_cycle_duration_seconds"] == 2.9
+
+
+    
+def test_capacity_waiting_trigger_retries_when_a_position_slot_frees(monkeypatch):
+    now = datetime.now(timezone.utc)
+    candidate = _candidate()
+    candidate["source_bar_at"] = now.isoformat()
+    candidate["event_key"] = "S04|sell|H1|capacity-retry|TRIGGERED"
+    brain = {
+        "candidates": [candidate],
+        "data_coverage": {"H1": {"ready": True}},
+        "scanner_health": {
+            "status": "healthy",
+            "last_scan_at": now.isoformat(),
+            "last_fetch_at": {"H1": now.isoformat()},
+        },
+    }
+
+    class MemoryJournal:
+        def __init__(self):
+            self.state = {"xau_strategy_brain_state": brain}
+
+        def get_state(self, key, default=None):
+            return self.state.get(key, default)
+
+        def set_state(self, key, value):
+            self.state[key] = value
+
+        def account_state_key(self, prefix, account):
+            return f"{prefix}:account:{account.login}"
+
+        def save_proposal(self, proposal):
+            self.state[f"proposal:{proposal.proposal_id}"] = proposal
+
+    class FakeBroker:
+        def __init__(self):
+            self.positions = [
+                SimpleNamespace(symbol="XAUUSD", ticket="existing-1"),
+                SimpleNamespace(symbol="XAUUSD", ticket="existing-2"),
+            ]
+            self.current_time = now
+
+        async def get_positions(self, symbol=None):
+            return list(self.positions)
+
+        async def get_orders(self, symbol=None):
+            return []
+
+        async def get_account(self):
+            return _demo_account()
+
+        async def get_price(self, symbol):
+            return BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, self.current_time)
+
+        async def get_instrument_spec(self, symbol):
+            return _spec()
+
+    class FakeExecution:
+        def __init__(self, broker):
+            self.broker = broker
+            self.calls = []
+
+        async def execute_proposal(self, proposal, account, daily_loss_usd):
+            self.calls.append(proposal)
+            self.broker.positions.append(
+                SimpleNamespace(symbol="XAUUSD", ticket="new-entry")
+            )
+            return SimpleNamespace(
+                trade_id="capacity-retry-trade",
+                symbol="XAUUSD",
+                direction=proposal.direction,
+                status=TradeStatus.OPEN,
+                entry_price=proposal.entry_price,
+                stop_loss=proposal.stop_loss,
+                take_profit=proposal.take_profit,
+                position_size_lots=proposal.position_size_lots,
+                risk_amount_usd=proposal.risk_amount_usd,
+                broker_order_id="capacity-retry-order",
+                rejection_reason=None,
+            )
+
+    monkeypatch.setattr("gie.trading.runner.record_activity", lambda *args, **kwargs: None)
+    trader = object.__new__(AutonomousTrader)
+    trader.settings = _settings()
+    trader.journal = MemoryJournal()
+    trader.broker = FakeBroker()
+    trader.execution = FakeExecution(trader.broker)
+    trader.status = RunnerStatus()
+    trader.poll_seconds = 1.0
+
+    async def attempt(at):
+        trader.broker.current_time = at
+        return await trader._execute_strategy_radar_candidates(
+            account=_demo_account(),
+            daily_loss_usd=0.0,
+            now=at,
+            cycle_summary={"proposals": [], "executions": []},
+        )
+
+    waiting = asyncio.run(attempt(now))
+    events = trader.journal.get_state("xau_strategy_brain_execution_events:account:8139")
+    assert waiting["status"] == "position_capacity_reached"
+    assert waiting["capacity_waiting_count"] == 1
+    assert events[candidate["event_key"]]["status"] == "waiting_for_position_capacity"
+    assert trader.execution.calls == []
+
+    # One of the two open positions closes while the original H1 trigger is fresh.
+    trader.broker.positions.pop()
+    opened = asyncio.run(attempt(now + timedelta(seconds=2)))
+
+    assert opened["status"] == "opened"
+    assert opened["opened_count"] == 1
+    assert len(trader.execution.calls) == 1
+    assert trader.journal.get_state(
+        "xau_strategy_brain_execution_events:account:8139"
+    )[candidate["event_key"]]["status"] == "opened"
