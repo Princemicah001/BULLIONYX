@@ -41,8 +41,11 @@ def build_strategy_radar_proposal(
         return None, "Candidate does not identify MT5 broker candles as its data source."
     if str(getattr(account, "currency", "")).upper() != "USD":
         return None, "Deterministic XAUUSD execution currently requires a USD-denominated account."
+    risk_balance = float(account.balance)
     if not account.trade_allowed or float(account.equity) <= 0:
         return None, "MT5 account trading permission or positive equity is unavailable."
+    if not math.isfinite(risk_balance) or risk_balance <= 0:
+        return None, "Current MT5 account balance is unavailable for position-risk sizing."
     if str(getattr(spec, "symbol", "")).upper() != "XAUUSD" or not spec.trade_allowed:
         return None, "Broker instrument is not the permitted XAUUSD contract."
     if price.symbol.upper() != "XAUUSD" or price.is_stale(float(settings.max_tick_age_seconds), now=now):
@@ -107,7 +110,7 @@ def build_strategy_radar_proposal(
         return None, "Broker XAUUSD tick value/size is invalid; position risk cannot be priced."
 
     risk_cap_pct = float(settings.max_risk_per_trade_pct)
-    risk_budget = float(account.equity) * risk_cap_pct / 100.0
+    risk_budget = risk_balance * risk_cap_pct / 100.0
     risk_per_lot = stop_distance * unit_value
     if risk_cap_pct <= 0 or risk_budget <= 0 or risk_per_lot <= 0:
         return None, "Configured per-trade risk budget is zero or invalid."
@@ -118,7 +121,7 @@ def build_strategy_radar_proposal(
         return None, (
             f"Broker minimum volume {float(spec.min_lot):.2f} lots would risk "
             f"{minimum_lot_risk:.2f} USD, above the configured {risk_cap_pct:.2f}% "
-            f"per-trade budget ({risk_budget:.2f} USD)."
+            f"per-trade budget based on balance ({risk_budget:.2f} USD)."
         )
     risk_amount = round(lots * risk_per_lot, 2)
     if risk_amount > risk_budget + 0.01:
