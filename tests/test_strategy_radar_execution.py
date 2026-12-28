@@ -498,6 +498,9 @@ def test_runner_retries_same_fresh_radar_event_after_history_sync_recovers(monke
         async def get_orders(self, symbol=None):
             return []
 
+        async def get_account(self):
+            return _demo_account()
+
         async def get_price(self, symbol):
             return BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, self.current_time)
 
