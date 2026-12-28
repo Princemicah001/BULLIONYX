@@ -57,9 +57,15 @@ From the project directory:
 cd ~/bullionyx
 git pull --ff-only origin main
 source .venv/bin/activate
+python -m compileall -q gie scripts tests
+pytest -q
 chmod +x launch.sh
 ./launch.sh
 ```
+
+**Keep this terminal open.** The launcher runs as the foreground supervisor and streams the dashboard, research API, MCP, MT5 bridge and MT5 terminal logs into this terminal. It does not exit into a detached one-second loop. Use a second terminal for independent commands.
+
+Startup does not declare the platform ready merely because the RPyC port is open. It waits for the dashboard connection check to confirm the logged-in account, exact `MT5_SERVER` identity, MT5 terminal connection and fresh XAUUSD market data. It prints an explicit **MT5 LOGIN CONFIRMED** line before announcing readiness. If the terminal needs a manual login, complete it in the MT5 window while the supervisor is waiting. If synchronization times out, the launcher fails closed and cleans up its manager-owned processes.
 
 Open:
 
@@ -67,7 +73,7 @@ Open:
 - AI Trader chat and live activity: http://127.0.0.1:8001/ai
 - Research API documentation: http://127.0.0.1:8000/docs
 
-The launcher intentionally does not start the trader. Confirm that the dashboard reports the intended MT5 demo account and a healthy connection before pressing Start AutoTrading.
+The launcher does not start trading automatically. After startup, confirm the dashboard shows the intended MT5 demo login and XAUUSD feed. Then explicitly select **Start AutoTrading**.
 
 ## 4. Start autonomous trading from the dashboard
 
@@ -128,13 +134,17 @@ A stop-loss is not a guarantee against gaps, execution slippage, broker outages 
 
 Use **Stop Automation** in the dashboard to stop only the engine while leaving the platform open.
 
-To stop the complete local platform:
+To stop the complete local platform, use any one of these controls:
 
-```bash
-./launch.sh stop
-```
+- Press **Ctrl+C** in the foreground launcher terminal.
+- Select **Terminate entire engine** in the dashboard and confirm.
+- From a second terminal, run `./launch.sh stop`.
 
-The launcher asks the dashboard-owned runner to stop, waits for its current cycle to finish, then stops local services and the MT5 bridge manager. The MetaTrader desktop terminal is left open. Open positions are not force-closed; existing broker-side SL/TP remain at the broker.
+All three request shutdown from the same foreground supervisor. It first asks the autonomous runner to stop and waits for the current cycle to finish (bounded wait), then stops the dashboard, research API, optional MCP, MT5 bridge and the MT5 terminal/Wine process started and recorded by this project manager. The terminal shutdown uses the configured `WINEPREFIX`; keep that prefix dedicated to the BULLIONYX-managed MT5 terminal. An MT5 instance or bridge that was already running externally is deliberately left untouched because BULLIONYX does not own its process.
+
+The dashboard's **Terminate entire engine** control signals the supervisor rather than trying to terminate the dashboard from inside its own request handler. The supervisor then completes the same orderly shutdown as Ctrl+C.
+
+Open positions are not force-closed. They remain at the broker with their existing broker-side SL/TP; terminating the local platform also stops BULLIONYX AI review and trailing management. Check MT5 positions and protection before leaving the machine unattended.
 
 ## 9. Status and logs
 
@@ -143,9 +153,12 @@ The launcher asks the dashboard-owned runner to stop, waits for its current cycl
 ./launch.sh logs dashboard
 ./launch.sh logs rag-api
 ./launch.sh logs mt5-bridge
+./launch.sh logs mt5-terminal
 ```
 
-The dashboard exposes the runner state at `/api/v1/runner/status` and activity at `/api/v1/ai/activity`. The AI Trader chat can explain the current market thesis, analysis decisions, active positions, risk state, entry pauses and execution outcomes.
+During a foreground run, all service logs are already streamed into the launcher terminal. Dashboard state is pushed over WebSocket for live market updates; REST controls acknowledge their actual server result and show local command feedback. Server logs record control-route response time in milliseconds as `DASHBOARD CONTROL ... in N.ms`. This is API handling latency, not a promise that broker execution, MT5 terminal IPC or AI inference always completes in milliseconds. Those operations remain bounded by the broker, network, provider and configured timeouts.
+
+The dashboard exposes the runner state at `/api/v1/runner/status`, MT5 synchronization at `/api/v1/connection`, and AI activity at `/api/v1/ai/activity`. The AI Trader chat can explain the current market thesis, analysis decisions, active positions, risk state, entry pauses and execution outcomes.
 
 ## 10. Interpreting results
 
