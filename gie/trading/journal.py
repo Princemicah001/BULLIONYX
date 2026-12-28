@@ -1108,19 +1108,20 @@ class TradeJournal:
         if not row:
             return default
         raw = row["value"]
-        if not isinstance(raw, str):
+        # PostgreSQL's JSONB adapter already decodes values into native Python
+        # objects, including plain strings. Parsing those strings again breaks
+        # ordinary text state such as ai_risk_pause_reason.
+        if self.backend == "postgres" or not isinstance(raw, str):
             return raw
-        # Runtime state predates the JSON-only key/value contract in a few
-        # deployed databases. A malformed legacy scalar must not take down the
-        # autonomous cycle or dashboard status endpoint. Preserve non-empty
-        # legacy text as a string; treat an empty payload as the caller default.
+        # SQLite stores the JSON representation as TEXT. Retain compatibility
+        # with older rows that contain a plain, non-JSON scalar.
         if not raw.strip():
             return default
         try:
             return json.loads(raw)
         except json.JSONDecodeError:
             log.warning(
-                "Runtime state key %s contains a legacy non-JSON value; returning text",
+                "SQLite runtime state key %s contains a legacy non-JSON value; returning text",
                 key,
             )
             return raw
