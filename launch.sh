@@ -674,7 +674,11 @@ supervisor_pid_is_valid() {
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
   cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)"
-  command="$(tr '\\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+  command="$("$PYTHON" - "/proc/$pid/cmdline" <<'PY'
+import pathlib, sys
+print(pathlib.Path(sys.argv[1]).read_bytes().replace(bytes([0]), b" ").decode(errors="replace"))
+PY
+  )"
   [[ "$cwd" == "$ROOT" && "$command" == *launch.sh* ]]
 }
 
