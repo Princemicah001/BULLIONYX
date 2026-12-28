@@ -58,3 +58,30 @@ def test_dashboard_write_preflight_starts_missing_supervised_mt5_worker(monkeypa
     assert result is broker
     assert state["connect_calls"] == 1
     assert state["connected"] is True
+
+
+
+def test_strategy_radar_history_api_returns_recent_persisted_events(monkeypatch):
+    events = [
+        {"strategy_id": "S04", "state": "NO_SETUP", "evaluated_at": "2026-12-28T10:00:00+00:00"},
+        {"strategy_id": "S06", "state": "TRIGGERED", "evaluated_at": "2026-12-28T10:05:00+00:00"},
+    ]
+
+    class MemoryJournal:
+        def get_state(self, key, default=None):
+            return {
+                "xau_strategy_brain_evaluation_history": events,
+                "xau_strategy_brain_evaluation_history_summary": {
+                    "retained_events": 2,
+                    "retention_limit": 1500,
+                },
+            }.get(key, default)
+
+    monkeypatch.setattr(dashboard, "get_journal", lambda: MemoryJournal())
+
+    result = asyncio.run(dashboard.strategy_radar_history(limit=1))
+
+    assert result["symbol"] == "XAUUSD"
+    assert result["retained_events"] == 2
+    assert result["returned_events"] == 1
+    assert result["events"] == [events[-1]]
