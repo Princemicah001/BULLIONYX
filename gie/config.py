@@ -246,8 +246,8 @@ def apply_autonomous_demo_profile(settings: Settings) -> Settings:
     settings.max_drawdown_pct = 0.0
     settings.max_simultaneous_positions = 2
     settings.max_positions_per_symbol = 2
-    # Autonomous volume is calculated from the maximum of the live-balance
-    # risk budget and broker free margin, with a 0.50-lot per-order ceiling.
+    # Autonomous volume uses the tighter of the live-balance risk budget
+    # and broker free-margin budget, with a 0.50-lot per-order ceiling.
     settings.autonomous_demo_max_lot_per_trade = min(
         max(0.01, float(settings.autonomous_demo_max_lot_per_trade)),
         0.50,
