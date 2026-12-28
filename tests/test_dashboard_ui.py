@@ -211,3 +211,31 @@ def test_unattended_runner_rejects_required_human_approval():
 
     assert "if settings.require_human_approval:" in route
     assert "REQUIRE_HUMAN_APPROVAL=false" in route
+
+def test_all_destructive_dashboard_actions_use_slide_confirmation_not_browser_dialogs():
+    html = (
+        Path(__file__).resolve().parents[1]
+        / "gie"
+        / "trading"
+        / "dashboard.html"
+    ).read_text(encoding="utf-8")
+
+    assert "window.confirm(" not in html
+    assert "window.alert(" not in html
+    assert "function requestSlideConfirmation(config)" in html
+    assert "function requestStartConfirmation()" in html
+    assert "function requestStopConfirmation()" in html
+    assert "function requestTerminateConfirmation()" in html
+    assert "is-destructive" in html
+
+    stop_action = html.split("async function stopRunner()", 1)[1].split(
+        "async function terminateEngine()", 1
+    )[0]
+    terminate_action = html.split("async function terminateEngine()", 1)[1].split(
+        "async function toggleKillSwitch()", 1
+    )[0]
+
+    assert "requestStopConfirmation()" in stop_action
+    assert "requestTerminateConfirmation()" in terminate_action
+    assert "window.confirm(" not in stop_action
+    assert "window.confirm(" not in terminate_action
