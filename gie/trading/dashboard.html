@@ -619,6 +619,23 @@ input[type=number] { font-variant-numeric: tabular-nums; }
   color: var(--positive); font-size: 10px; font-weight: 750;
   letter-spacing: .11em; text-transform: uppercase;
 }
+.start-confirm-panel.is-destructive .start-confirm-kicker { color: var(--negative); }
+.start-confirm-panel.is-destructive .start-confirm-kicker::before {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--negative) 13%, transparent);
+}
+.start-confirm-panel.is-destructive .start-slide-track {
+  background: linear-gradient(90deg,
+    color-mix(in srgb, var(--negative) 19%, var(--fill-secondary)) var(--slide-progress, 0%),
+    var(--fill-secondary) var(--slide-progress, 0%));
+}
+.start-confirm-panel.is-destructive .start-slide-range::-webkit-slider-thumb {
+  background: var(--negative);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--negative) 30%, transparent);
+}
+.start-confirm-panel.is-destructive .start-slide-range::-moz-range-thumb {
+  background: var(--negative);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--negative) 30%, transparent);
+}
 .start-confirm-kicker::before {
   content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--positive) 13%, transparent);
@@ -1164,39 +1181,39 @@ input[type=number] { font-variant-numeric: tabular-nums; }
   <section class="start-confirm-panel" role="dialog" aria-modal="true"
            aria-labelledby="startConfirmTitle" aria-describedby="startConfirmDescription"
            tabindex="-1">
-    <button class="start-confirm-close" type="button" aria-label="Cancel start"
+    <button class="start-confirm-close" type="button" id="slideConfirmClose" aria-label="Cancel confirmation"
             onclick="closeStartConfirm(false)">
       <i class="ph ph-x" aria-hidden="true"></i>
     </button>
-    <div class="start-confirm-kicker">Autonomous execution · Demo environment</div>
+    <div class="start-confirm-kicker" id="slideConfirmKicker">Autonomous execution · Demo environment</div>
     <h2 class="start-confirm-title" id="startConfirmTitle">Start AutoTrading?</h2>
     <p class="start-confirm-copy" id="startConfirmDescription">
       BULLIONYX will continuously analyse Gold and may open and manage eligible positions
       automatically. It will keep running until you stop automation or a safety control halts it.
     </p>
-    <div class="start-confirm-scope" aria-label="Trading scope">
+    <div class="start-confirm-scope" id="slideConfirmScope" aria-label="Confirmation scope">
       <span>MT5 DEMO ONLY</span>
       <span>XAUUSD</span>
       <span>CONTINUOUS</span>
     </div>
-    <div class="start-confirm-note">
+    <div class="start-confirm-note" id="slideConfirmNote">
       <strong>Before you proceed:</strong> trades are subject to broker connectivity,
       news protection, AI validation and deterministic risk limits. Confirming does not
       bypass preflight checks or guarantee an entry.
     </div>
     <div class="start-slide-wrap">
       <div class="start-slide-label">
-        <label for="startConfirmSlider">Slide to confirm</label>
-        <span>Cancel by closing this window</span>
+        <label for="startConfirmSlider" id="slideConfirmLabel">Slide to confirm</label>
+        <span id="slideConfirmAside">Cancel by closing this window</span>
       </div>
       <div class="start-slide-track" id="startConfirmTrack" style="--slide-progress:0%">
         <span class="start-slide-hint" id="startConfirmHint">Slide all the way to start</span>
         <input class="start-slide-range" id="startConfirmSlider" type="range"
                min="0" max="100" value="0" step="1"
-               aria-label="Slide fully to the right to confirm starting autonomous XAUUSD trading"
+               aria-label="Slide fully to the right to confirm"
                aria-valuetext="Not confirmed">
       </div>
-      <div class="start-confirm-foot">This starts autonomous demo execution. Live trading remains disabled.</div>
+      <div class="start-confirm-foot" id="slideConfirmFoot">This starts autonomous demo execution. Live trading remains disabled.</div>
     </div>
   </section>
 </div>
@@ -1910,6 +1927,7 @@ async function executeProp(id) {
   catch (e) { toast(e.message, 'error'); }
 }
 let startConfirmResolver = null;
+let slideConfirmTriggerId = "startAutoBtn";
 
 function closeStartConfirm(confirmed = false) {
   const modal = document.getElementById('startConfirmDialog');
@@ -1923,30 +1941,103 @@ function closeStartConfirm(confirmed = false) {
 
   const resolve = startConfirmResolver;
   startConfirmResolver = null;
-  const trigger = document.getElementById('startAutoBtn');
+  const trigger = document.getElementById(slideConfirmTriggerId);
   if (trigger) trigger.focus({preventScroll:true});
   if (resolve) resolve(Boolean(confirmed));
 }
 
-function requestStartConfirmation() {
+function requestSlideConfirmation(config) {
   if (startConfirmResolver) return Promise.resolve(false);
 
   const modal = document.getElementById('startConfirmDialog');
+  const panel = modal.querySelector('.start-confirm-panel');
   const slider = document.getElementById('startConfirmSlider');
   const track = document.getElementById('startConfirmTrack');
+
+  slideConfirmTriggerId = config.triggerId || "startAutoBtn";
+  panel.classList.toggle('is-destructive', !!config.destructive);
+  document.getElementById('slideConfirmKicker').textContent = config.kicker || "Confirm action";
+  document.getElementById('startConfirmTitle').textContent = config.title || "Confirm action";
+  document.getElementById('startConfirmDescription').textContent = config.description || "";
+  document.getElementById('slideConfirmNote').textContent = config.note || "";
+  document.getElementById('slideConfirmLabel').textContent = config.sliderLabel || "Slide to confirm";
+  document.getElementById('slideConfirmAside').textContent = config.aside || "Cancel by closing this window";
+  document.getElementById('startConfirmHint').textContent = config.hint || "Slide all the way to confirm";
+  document.getElementById('slideConfirmFoot').textContent = config.foot || "";
+  document.getElementById('slideConfirmClose').setAttribute('aria-label', config.cancelLabel || "Cancel confirmation");
+  slider.setAttribute('aria-label', config.ariaLabel || "Slide fully to the right to confirm");
   slider.value = '0';
   slider.setAttribute('aria-valuetext', 'Not confirmed');
   track.style.setProperty('--slide-progress', '0%');
   track.classList.remove('is-moving');
+
+  const scope = document.getElementById('slideConfirmScope');
+  scope.replaceChildren();
+  for (const label of (config.scope || [])) {
+    const pill = document.createElement('span');
+    pill.textContent = label;
+    scope.appendChild(pill);
+  }
+  scope.hidden = !(config.scope && config.scope.length);
+
   modal.hidden = false;
   modal.setAttribute('aria-hidden', 'false');
-
   const confirmation = new Promise(resolve => { startConfirmResolver = resolve; });
   requestAnimationFrame(() => {
     modal.classList.add('is-open');
     slider.focus({preventScroll:true});
   });
   return confirmation;
+}
+
+function requestStartConfirmation() {
+  return requestSlideConfirmation({
+    triggerId: "startAutoBtn",
+    kicker: "Autonomous execution · Demo environment",
+    title: "Start AutoTrading?",
+    description: "BULLIONYX will continuously analyse Gold and may open and manage eligible positions automatically. It will keep running until you stop automation or a safety control halts it.",
+    scope: ["MT5 DEMO ONLY", "XAUUSD", "CONTINUOUS"],
+    note: "Before you proceed: trades are subject to broker connectivity, news protection, AI validation and deterministic risk limits. Confirming does not bypass preflight checks or guarantee an entry.",
+    sliderLabel: "Slide to confirm",
+    aside: "Cancel by closing this window",
+    hint: "Slide all the way to start",
+    foot: "This starts autonomous demo execution. Live trading remains disabled.",
+    ariaLabel: "Slide fully to the right to confirm starting autonomous XAUUSD trading"
+  });
+}
+
+function requestStopConfirmation() {
+  return requestSlideConfirmation({
+    triggerId: "stopAutoBtn",
+    destructive: true,
+    kicker: "Autonomous execution · Stop request",
+    title: "Stop AutoTrading?",
+    description: "BULLIONYX will stop the autonomous runner after its current cycle. It will not submit new entries once the stop is applied.",
+    scope: ["STOP RUNNER", "XAUUSD", "CURRENT CYCLE DRAINS"],
+    note: "Open positions are not closed by this action. Their existing broker-side stop-loss and take-profit remain at MT5. AI review and trailing management will pause when the runner stops.",
+    sliderLabel: "Slide to stop automation",
+    aside: "No positions will be force-closed",
+    hint: "Slide fully right to stop",
+    foot: "This stops the runner only. The dashboard and MT5 terminal remain open.",
+    ariaLabel: "Slide fully right to confirm stopping autonomous XAUUSD trading"
+  });
+}
+
+function requestTerminateConfirmation() {
+  return requestSlideConfirmation({
+    triggerId: "terminateEngineBtn",
+    destructive: true,
+    kicker: "Platform control · Full shutdown",
+    title: "Terminate entire engine?",
+    description: "This shuts down the BULLIONYX supervisor and every local service it owns, including the autonomous runner, dashboard, research API, optional MCP, MT5 bridge and manager-owned MT5 terminal.",
+    scope: ["ALL LOCAL SERVICES", "MT5 TERMINAL", "FULL SHUTDOWN"],
+    note: "Open broker positions will NOT be force-closed. Their existing broker-side SL/TP remain at MT5, but BULLIONYX will no longer monitor or manage them after shutdown.",
+    sliderLabel: "Slide to terminate engine",
+    aside: "This action closes the dashboard",
+    hint: "Slide fully right to terminate",
+    foot: "Only processes started and owned by this BULLIONYX supervisor are terminated.",
+    ariaLabel: "Slide fully right to confirm terminating the entire BULLIONYX engine"
+  });
 }
 
 function updateStartConfirmSlider() {
@@ -1957,7 +2048,7 @@ function updateStartConfirmSlider() {
   track.classList.toggle('is-moving', progress > 2);
   slider.setAttribute(
     'aria-valuetext',
-    progress >= 96 ? 'Ready to start' : progress + ' percent; slide fully right to confirm'
+    progress >= 96 ? 'Ready to confirm' : progress + ' percent; slide fully right to confirm'
   );
   if (progress >= 96) {
     slider.value = '100';
@@ -2039,7 +2130,7 @@ async function resumeRunner() {
   }
 }
 async function stopRunner() {
-  if (!window.confirm('Stop autonomous trading? Existing positions remain open at MT5 with their current broker-side SL/TP.')) return;
+  if (!(await requestStopConfirmation())) return;
   const button = document.getElementById('stopAutoBtn');
   button.disabled = true;
   logEngineEvent('Stop automation requested · waiting for current runner cycle');
@@ -2051,7 +2142,7 @@ async function stopRunner() {
   } catch (e) { logEngineEvent('Stop failed: ' + e.message, 'error'); toast(e.message, 'error'); }
 }
 async function terminateEngine() {
-  if (!window.confirm('TERMINATE THE ENTIRE BULLIONYX PLATFORM? This stops autonomous trading, dashboard, APIs, MT5 bridge and the MT5 terminal started by this launcher. Existing broker positions are NOT force-closed.')) return;
+  if (!(await requestTerminateConfirmation())) return;
   const button = document.getElementById('terminateEngineBtn');
   button.disabled = true;
   button.textContent = 'Terminating platform…';
