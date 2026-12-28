@@ -89,6 +89,14 @@ STRATEGY_NO_SETUP_REASONS = {
 # Intraday bars remain strictly fresh; D1 history gets a five-calendar-day
 # grace period so a valid Friday close is not erased on Monday/holiday sessions.
 D1_HISTORY_MAX_AGE_SECONDS = 5 * SECONDS["D1"] + 90
+# Candidate eligibility must use the same holiday-aware D1 window as candle
+# validation. Otherwise a Friday setup would be discarded on Monday even
+# though its D1 source candle was correctly retained.
+SIGNAL_MAX_AGE_SECONDS = {
+    timeframe: 2 * seconds for timeframe, seconds in SECONDS.items()
+}
+SIGNAL_MAX_AGE_SECONDS["D1"] = D1_HISTORY_MAX_AGE_SECONDS
+SPREAD_GATED_STRATEGY_IDS = {"S06", "S08", "S11", "S19"}
 
 
 def _utc(value: datetime | None) -> datetime:
@@ -461,12 +469,13 @@ def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]
         try:stamp=datetime.fromisoformat(str(prior.get("source_bar_at","")).replace("Z","+00:00"))
         except (TypeError,ValueError):pass
         tf=str(prior.get("timeframe") or definition.get("tf") or "M15")
-        expired=bool(stamp and (now-stamp).total_seconds()>2*SECONDS.get(tf,900))
+        max_age=SIGNAL_MAX_AGE_SECONDS.get(tf,2*SECONDS.get(tf,900))
+        expired=bool(stamp and (now-stamp).total_seconds()>max_age)
         if pstate in {"ARMED","TRIGGERED"} and expired:
             current={**prior,"state":"INVALIDATED","last_transition_at":now.isoformat(),"rationale":"Signal source bar expired without a new confirming trigger."}
             if pstate=="ARMED":transitions.append({**current,"transition":"ARMED->INVALIDATED"})
             states[sid]=current
-        elif pstate=="TRIGGERED" and stamp and (now-stamp).total_seconds()<=SECONDS.get(tf,900)*2:
+        elif pstate=="TRIGGERED" and stamp and (now-stamp).total_seconds()<=max_age:
             states[sid]=prior;visible.append(prior)
         else:
             states[sid]={"strategy_id":sid,"strategy":definition["name"],"state":"IDLE","timeframe":definition["tf"]}
@@ -501,12 +510,29 @@ def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]
         elif candidate:
             state=str(candidate.get("state","IDLE"))
             reason=str(candidate.get("rationale") or "Candidate state reported by the strategy rule.")
+        elif sid in SPREAD_GATED_STRATEGY_IDS and spread > max_scalp_spread:
+            state="BLOCKED_SPREAD"
+            reason=(
+                f"Current XAUUSD spread {spread:.3f} exceeds this strategy's "
+                f"configured radar ceiling {max_scalp_spread:.3f}; the entry pattern "
+                "was not evaluated for a new executable trigger on this scan."
+            )
         else:
             state="NO_SETUP"
             reason=STRATEGY_NO_SETUP_REASONS.get(
                 sid,
                 "Required candle history is available, but no complete trigger or armed condition matched the latest completed bars.",
             )
+        source_bars={
+            tf: bars[tf][-1]["time"].isoformat()
+            for tf in requirements
+            if bars.get(tf)
+        }
+        evaluation_sources=";".join(
+            f"{tf}:{source_bars.get(tf, 'unavailable')}"
+            for tf in sorted(requirements)
+        )
+        evaluation_key="|".join((sid,state,evaluation_sources))
         evaluations[sid]={
             "strategy_id":sid,
             "strategy":definition["name"],
@@ -515,6 +541,8 @@ def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]
             "timeframe":definition["tf"],
             "data_ready":rule_status=="active" and not missing,
             "missing_data":missing,
+            "source_bars":source_bars,
+            "evaluation_key":evaluation_key,
             "direction":candidate.get("direction") if candidate else None,
             "source_bar_at":candidate.get("source_bar_at") if candidate else None,
             "event_key":candidate.get("event_key") if candidate else None,
