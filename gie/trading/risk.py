@@ -32,9 +32,9 @@ class RiskEngine:
       * Emergency shutdown (kill switch)
       * Broker trade_allowed & positive equity
       * Mandatory stop-loss & valid SL/TP orientation
-      * Maximum risk per trade (% of equity), recomputed from entry/SL/volume
-      * Maximum daily loss (% of equity)
-      * Maximum peak-to-trough drawdown (% of peak equity)
+      * Maximum risk per trade (% of account risk capital), recomputed from entry/SL/volume
+      * Maximum daily loss (% of the configured reference capital)
+      * Configured drawdown gate (disabled in the autonomous demo balance profile)
       * Maximum simultaneous positions (global & per-symbol)
       * Maximum total exposure (margin-based or notional-based)
       * Minimum risk/reward ratio (recomputed from entry/SL/TP)
@@ -73,13 +73,30 @@ class RiskEngine:
         # Normalize daily loss to positive magnitude representing loss incurred
         daily_loss_mag = max(0.0, abs(daily_loss_usd)) if daily_loss_usd < 0 else max(0.0, daily_loss_usd)
         equity = float(account.equity)
-        ref_peak = max(float(peak_equity or equity), equity, 0.0)
-        current_dd_pct = ((ref_peak - equity) / ref_peak * 100.0) if ref_peak > 0 else 0.0
-        max_dd_pct = float(getattr(settings, "max_drawdown_pct", 10.0))
+        balance = float(account.balance)
+        balance_capital = balance if math.isfinite(balance) and balance > 0 else equity
+        autonomous_balance_profile = (
+            str(getattr(settings, "broker_type", "")).lower() == "mt5_demo"
+            and bool(getattr(settings, "autonomous_strategy_radar_execution", False))
+        )
+        if autonomous_balance_profile:
+            # Report current floating loss relative to today's live broker balance.
+            # Never consult a persisted historical peak for the autonomous demo profile.
+            current_dd_pct = (
+                max(0.0, balance_capital - equity) / balance_capital * 100.0
+                if balance_capital > 0 else 0.0
+            )
+            max_dd_pct = 0.0
+            risk_capital = balance_capital
+        else:
+            ref_peak = max(float(peak_equity or equity), equity, 0.0)
+            current_dd_pct = ((ref_peak - equity) / ref_peak * 100.0) if ref_peak > 0 else 0.0
+            max_dd_pct = float(getattr(settings, "max_drawdown_pct", 10.0))
+            risk_capital = equity
         loss_reference_equity = (
             float(daily_loss_reference_equity)
             if daily_loss_reference_equity is not None and float(daily_loss_reference_equity) > 0
-            else equity
+            else risk_capital
         )
         daily_loss_limit_usd = (
             loss_reference_equity * (settings.max_daily_loss_pct / 100.0)
@@ -205,7 +222,7 @@ class RiskEngine:
 
         # --- Position size limits ---
         max_lot = self._max_lot_from_risk(
-            equity=equity,
+            equity=risk_capital,
             stop_distance=stop_distance,
             contract_size=usd_per_unit,
             lot_step=lot_step,
@@ -253,7 +270,10 @@ class RiskEngine:
 
         # --- Maximum total exposure (margin-based by default for leveraged CFDs) ---
         exposure_mode = str(getattr(settings, "exposure_mode", "margin")).lower()
-        exposure_limit_usd = equity * (settings.max_total_exposure_pct / 100.0) if equity > 0 else 0.0
+        exposure_limit_usd = (
+            risk_capital * (settings.max_total_exposure_pct / 100.0)
+            if risk_capital > 0 else 0.0
+        )
         if exposure_mode == "notional":
             existing_exposure = sum(
                 float(p.volume) * float(p.price_current or p.price_open) * usd_per_unit
@@ -270,11 +290,11 @@ class RiskEngine:
         if exposure_limit_usd > 0 and (existing_exposure + new_exposure) > exposure_limit_usd:
             violations.append(
                 f"Total {exposure_mode} exposure ({existing_exposure + new_exposure:.2f} USD) "
-                f"would exceed {settings.max_total_exposure_pct}% of equity ({exposure_limit_usd:.2f} USD)"
+                f"would exceed {settings.max_total_exposure_pct}% of risk balance ({exposure_limit_usd:.2f} USD)"
             )
 
         # --- Maximum risk per trade ---
-        risk_pct = (actual_risk_usd / equity * 100.0) if equity > 0 else 0.0
+        risk_pct = (actual_risk_usd / risk_capital * 100.0) if risk_capital > 0 else 0.0
         if risk_pct > settings.max_risk_per_trade_pct + 1e-6:
             violations.append(
                 f"Risk per trade {risk_pct:.2f}% exceeds maximum {settings.max_risk_per_trade_pct:.2f}%"
@@ -425,17 +445,33 @@ class RiskEngine:
         if account.equity <= 0:
             return False, "Account equity is zero or negative"
         loss_mag = max(0.0, abs(daily_loss_usd)) if daily_loss_usd < 0 else max(0.0, daily_loss_usd)
+        balance = float(account.balance)
+        balance_capital = balance if math.isfinite(balance) and balance > 0 else float(account.equity)
+        autonomous_balance_profile = (
+            str(getattr(settings, "broker_type", "")).lower() == "mt5_demo"
+            and bool(getattr(settings, "autonomous_strategy_radar_execution", False))
+        )
         loss_reference_equity = (
             float(daily_loss_reference_equity)
             if daily_loss_reference_equity is not None and float(daily_loss_reference_equity) > 0
-            else float(account.equity)
+            else (balance_capital if autonomous_balance_profile else float(account.equity))
         )
         daily_loss_limit = loss_reference_equity * (settings.max_daily_loss_pct / 100.0)
         if daily_loss_limit > 0 and loss_mag >= daily_loss_limit:
             return False, f"Daily loss limit reached ({loss_mag:.2f} >= {daily_loss_limit:.2f} USD)"
-        ref_peak = max(float(peak_equity or account.equity), account.equity)
-        dd_pct = ((ref_peak - account.equity) / ref_peak * 100.0) if ref_peak > 0 else 0.0
-        max_dd = float(getattr(settings, "max_drawdown_pct", 10.0))
+
+        if autonomous_balance_profile:
+            # This profile deliberately has no historical peak-equity order pause.
+            # Current floating loss is measured from current balance for telemetry only.
+            dd_pct = (
+                max(0.0, balance_capital - float(account.equity)) / balance_capital * 100.0
+                if balance_capital > 0 else 0.0
+            )
+            max_dd = 0.0
+        else:
+            ref_peak = max(float(peak_equity or account.equity), account.equity)
+            dd_pct = ((ref_peak - account.equity) / ref_peak * 100.0) if ref_peak > 0 else 0.0
+            max_dd = float(getattr(settings, "max_drawdown_pct", 10.0))
         if max_dd > 0 and dd_pct >= max_dd:
             return False, f"Max drawdown limit reached ({dd_pct:.2f}% >= {max_dd:.2f}%)"
         return True, None
