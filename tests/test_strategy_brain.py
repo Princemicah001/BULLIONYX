@@ -589,7 +589,8 @@ def test_stable_strategy_event_identity_deduplicates_across_source_bars(monkeypa
 
 
     
-def test_s10_uses_mt5_server_weekday_not_utc_weekday():
+def test_s10_uses_mt5_server_weekday_not_utc_weekday(monkeypatch):
+    monkeypatch.setattr(brain, "_atr", lambda bars: 1.0)
     # UTC+2 broker daily bars open at 00:00 server time (22:00 UTC).
     # The latest completed candle is Wednesday server time, but its UTC
     # timestamp still falls on Tuesday evening.
