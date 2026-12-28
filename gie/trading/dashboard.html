@@ -1064,10 +1064,22 @@ function toast(msg, type='') {
   el.style.display = 'block';
   setTimeout(() => el.style.display = 'none', 4000);
 }
+function dashboardApiToken() { return sessionStorage.getItem('bullionyx_api_token') || ''; }
 async function api(path, opts={}) {
   const headers = new Headers(opts.headers || {});
   if (opts.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  const res = await fetch(API + path, { cache:'no-store', credentials:'same-origin', ...opts, headers });
+  let token = dashboardApiToken();
+  if (token) headers.set('Authorization', 'Bearer ' + token);
+  let res = await fetch(API + path, { cache:'no-store', credentials:'same-origin', ...opts, headers });
+  if ((res.status === 401 || res.status === 403) && !token) {
+    const entered = window.prompt('Remote BULLIONYX API access requires your API_AUTH_TOKEN:');
+    if (entered) {
+      token = entered.trim();
+      sessionStorage.setItem('bullionyx_api_token', token);
+      headers.set('Authorization', 'Bearer ' + token);
+      res = await fetch(API + path, { cache:'no-store', credentials:'same-origin', ...opts, headers });
+    }
+  }
   const raw = await res.text();
   let payload = {};
   if (raw) { try { payload = JSON.parse(raw); } catch { payload = {detail: raw.slice(0, 600)}; } }
@@ -1694,7 +1706,11 @@ function connectWS() {
   if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   let ws;
-  try { ws = new WebSocket(`${proto}//${location.host}${API}/stream`); }
+  try {
+    const token = dashboardApiToken();
+    const protocols = token ? ['bullionyx-auth.' + token] : [];
+    ws = new WebSocket(`${proto}//${location.host}${API}/stream`, protocols);
+  }
   catch (e) { scheduleWSReconnect(); return; }
   ws.onopen = () => {
     wsReconnectDelay = 1500;

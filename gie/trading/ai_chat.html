@@ -671,18 +671,35 @@ async function readApiResponse(response){
   }
   return payload;
 }
+function aiApiToken(){ return sessionStorage.getItem('bullionyx_api_token') || ''; }
+async function aiAuthorizedFetch(url, options={}){
+  const headers = new Headers(options.headers || {});
+  let token = aiApiToken();
+  if (token) headers.set('Authorization', 'Bearer ' + token);
+  let response = await fetch(url,{...options,headers});
+  if ((response.status === 401 || response.status === 403) && !token) {
+    const entered = window.prompt('Remote BULLIONYX API access requires your API_AUTH_TOKEN:');
+    if (entered) {
+      token = entered.trim();
+      sessionStorage.setItem('bullionyx_api_token',token);
+      headers.set('Authorization','Bearer ' + token);
+      response = await fetch(url,{...options,headers});
+    }
+  }
+  return response;
+}
 async function apiGet(url){
-  return readApiResponse(await fetch(url,{headers:{'Accept':'application/json'}}));
+  return readApiResponse(await aiAuthorizedFetch(url,{headers:{'Accept':'application/json'}}));
 }
 async function apiPost(url,body){
-  return readApiResponse(await fetch(url,{
+  return readApiResponse(await aiAuthorizedFetch(url,{
     method:'POST',
     headers:{'Content-Type':'application/json','Accept':'application/json'},
     body:JSON.stringify(body ?? {}),
   }));
 }
 async function apiDelete(url){
-  return readApiResponse(await fetch(url,{method:'DELETE',headers:{'Accept':'application/json'}}));
+  return readApiResponse(await aiAuthorizedFetch(url,{method:'DELETE',headers:{'Accept':'application/json'}}));
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -1449,7 +1466,9 @@ function connectActivityStream(){
   const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = `${scheme}//${window.location.host}${BASE}/api/v1/ai/stream`;
   try {
-    const socket = new WebSocket(url);
+    const token = aiApiToken();
+    const protocols = token ? ['bullionyx-auth.' + token] : [];
+    const socket = new WebSocket(url,protocols);
     state.activitySocket = socket;
     socket.onopen = () => {
       state.activityRetry = 1000;
