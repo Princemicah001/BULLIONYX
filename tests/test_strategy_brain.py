@@ -184,6 +184,10 @@ def test_s04_only_triggers_when_ema_alignment_is_newly_established():
     )
 
     assert second_s04["event_key"] == first_s04["event_key"]
+    assert (
+        second["strategy_evaluations"]["S04"]["evaluation_key"]
+        == first["strategy_evaluations"]["S04"]["evaluation_key"]
+    )
     assert not any(
         item["strategy_id"] == "S04"
         and item["transition"].endswith("->TRIGGERED")
@@ -252,3 +256,33 @@ def test_daily_trigger_remains_eligible_after_normal_weekend_gap(monkeypatch):
     assert s01["state"] == "TRIGGERED"
     assert s01["source_bar_at"] == source_at.isoformat()
     assert result["strategy_evaluations"]["S01"]["data_ready"] is True
+
+
+
+def test_no_setup_evaluation_key_advances_with_new_completed_bar():
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    m5 = [
+        _bar(now - timedelta(minutes=5 * index))
+        for index in range(70, 0, -1)
+    ]
+
+    first = brain.scan_strategy_brain({"M5": m5}, now=now)
+    next_bar = _bar(
+        now,
+        open_price=3001.0,
+        high=3003.0,
+        low=2999.0,
+        close=3002.0,
+    )
+    second = brain.scan_strategy_brain(
+        {"M5": m5 + [next_bar]},
+        previous_state=first,
+        now=now + timedelta(minutes=5),
+    )
+
+    assert first["strategy_evaluations"]["S19"]["state"] == "NO_SETUP"
+    assert second["strategy_evaluations"]["S19"]["state"] == "NO_SETUP"
+    assert (
+        first["strategy_evaluations"]["S19"]["evaluation_key"]
+        != second["strategy_evaluations"]["S19"]["evaluation_key"]
+    )
