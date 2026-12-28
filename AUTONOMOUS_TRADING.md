@@ -140,7 +140,7 @@ To stop the complete local platform, use any one of these controls:
 - Select **Terminate entire engine** in the dashboard and confirm.
 - From a second terminal, run `./launch.sh stop`.
 
-All three request shutdown from the same foreground supervisor. It first asks the autonomous runner to stop and waits for the current cycle to finish (bounded wait), then stops the dashboard, research API, optional MCP, MT5 bridge and the MT5 terminal/Wine process started and recorded by this project manager. The terminal shutdown uses the configured `WINEPREFIX`; keep that prefix dedicated to the BULLIONYX-managed MT5 terminal. An MT5 instance or bridge that was already running externally is deliberately left untouched because BULLIONYX does not own its process.
+All three request shutdown from the same foreground supervisor. It first asks the autonomous runner (including a legacy standalone trader, if one is still recorded) to stop and waits for the current cycle to finish (bounded wait), then stops the dashboard, research API, optional MCP, any PostgreSQL Compose service started by this launcher, the MT5 bridge and the MT5 terminal/Wine process started and recorded by this project manager. A PostgreSQL instance that was already running is marked external and left alone. The terminal shutdown uses the configured `WINEPREFIX`; keep that prefix dedicated to the BULLIONYX-managed MT5 terminal. An MT5 instance or bridge that was already running externally is deliberately left untouched because BULLIONYX does not own its process.
 
 The dashboard's **Terminate entire engine** control signals the supervisor rather than trying to terminate the dashboard from inside its own request handler. The supervisor then completes the same orderly shutdown as Ctrl+C.
 
