@@ -2085,6 +2085,8 @@ Return only the strict JSON schema."""
             "selected_context": context.get("selected_context", {}),
             "session": context.get("session", {}),
             "autonomous_runner_running": context.get("autonomous_runner_running"),
+            "runner_status": context.get("runner_status", {}),
+            "execution_profile": context.get("execution_profile", {}),
             "entry_scanning_paused": context.get("entry_scanning_paused"),
             "emergency_shutdown": context.get("emergency_shutdown"),
             "statistics": context.get("statistics", {}),
