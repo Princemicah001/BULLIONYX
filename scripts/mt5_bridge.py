@@ -154,7 +154,7 @@ def _process_group_exists(pgid: int) -> bool:
         return True
 
 
-def _stop_process_group(pid_file: Path, label: str, expected_fragment: str) -> bool:
+def _stop_process_group(pid_file: Path, label: str, expected_fragment: str | tuple[str, ...]) -> bool:
     if not pid_file.is_file():
         print(f"No manager-owned {label} PID file; leaving externally started process untouched.", flush=True)
         return False
