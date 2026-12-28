@@ -1,5 +1,3 @@
-from datetime import datetime, timezone
-
 from gie.trading.news_guard import _high_impact_bls_schedule_events
 
 
