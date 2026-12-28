@@ -623,14 +623,17 @@ class AutonomousTrader:
                     continue
                 previous_status = str(previous_attempt.get("status", ""))
                 previous_reason = str(previous_attempt.get("rejection_reason") or "")
-                prior_sync_block = (
-                    previous_status == "waiting_for_mt5_history_sync"
+                prior_transient_block = (
+                    previous_status in {
+                        "waiting_for_mt5_history_sync",
+                        "waiting_for_position_capacity",
+                    }
                     or (
                         previous_status == "rejected_risk"
                         and self._is_retryable_mt5_sync_rejection(previous_reason)
                     )
                 )
-                if not prior_sync_block:
+                if not prior_transient_block:
                     continue
                 retry_after = previous_attempt.get("retry_after_at")
                 if retry_after:
@@ -792,16 +795,26 @@ class AutonomousTrader:
                 record.status != TradeStatus.OPEN
                 and self._is_retryable_mt5_sync_rejection(record.rejection_reason)
             )
+            capacity_retryable = (
+                record.status == TradeStatus.CANCELLED
+                and "execution capacity is already reserved"
+                in str(record.rejection_reason or "").casefold()
+            )
             event_history[event_key] = {
                 "status": (
                     "waiting_for_mt5_history_sync"
                     if sync_retryable
-                    else ("opened" if record.status == TradeStatus.OPEN else record.status.value)
+                    else (
+                        "waiting_for_position_capacity"
+                        if capacity_retryable
+                        else ("opened" if record.status == TradeStatus.OPEN else record.status.value)
+                    )
                 ),
                 "attempted_at": now.isoformat(),
                 "retry_after_at": (
                     (now + timedelta(seconds=60)).isoformat()
-                    if sync_retryable else None
+                    if sync_retryable
+                    else ((now + timedelta(seconds=1)).isoformat() if capacity_retryable else None)
                 ),
                 "strategy_id": candidate.get("strategy_id"),
                 "proposal_id": proposal.proposal_id,
