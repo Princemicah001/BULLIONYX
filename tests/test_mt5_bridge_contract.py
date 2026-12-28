@@ -1,4 +1,5 @@
 from __future__ import annotations
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -68,6 +69,36 @@ async def test_mt5_heartbeat_uses_terminal_and_account_rpc():
         fake.terminal_info.assert_called()
         fake.account_info.assert_called()
     finally:
+        broker._executor.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+async def test_process_isolated_mt5_agent_startup_is_serialized():
+    broker = MT5Broker(demo_only=True, process_isolated=True)
+    starts = 0
+
+    async def fake_start_agent_locked():
+        nonlocal starts
+        if (
+            broker._agent_process is not None
+            and broker._agent_process.is_alive()
+            and broker._connected
+        ):
+            return
+        starts += 1
+        broker._agent_process = SimpleNamespace(is_alive=lambda: True)
+        await asyncio.sleep(0.05)
+        broker._connected = True
+
+    broker._start_agent_locked = fake_start_agent_locked
+    try:
+        await asyncio.gather(broker.connect(), broker.connect())
+        assert starts == 1
+        assert broker._connected is True
+    finally:
+        broker._agent_process = None
+        broker._agent_connection = None
+        broker._connected = False
         broker._executor.shutdown(wait=True)
 
 
