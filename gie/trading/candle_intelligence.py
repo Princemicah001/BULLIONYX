@@ -589,11 +589,27 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
                 stop = mother_high + buffer
                 risk = stop - close
         elif direction == "bullish":
-            structural = float(support["price"]) if at_level and support else close - lower
-            stop, risk = min(structural, close - lower) - buffer, close - (min(structural, close - lower) - buffer)
+            structural_levels = [close - lower]
+            if at_level and support:
+                structural_levels.append(float(support["price"]))
+            if trendline_rejection:
+                structural_levels.append(float(trendline["price"]))
+            if fibonacci_retracement and fibonacci.get("nearest"):
+                structural_levels.append(float(fibonacci["nearest"]["price"]))
+            structural = min(structural_levels)
+            stop = structural - buffer
+            risk = close - stop
         else:
-            structural = float(resistance["price"]) if at_level and resistance else close + upper
-            stop, risk = max(structural, close + upper) + buffer, (max(structural, close + upper) + buffer) - close
+            structural_levels = [close + upper]
+            if at_level and resistance:
+                structural_levels.append(float(resistance["price"]))
+            if trendline_rejection:
+                structural_levels.append(float(trendline["price"]))
+            if fibonacci_retracement and fibonacci.get("nearest"):
+                structural_levels.append(float(fibonacci["nearest"]["price"]))
+            structural = max(structural_levels)
+            stop = structural + buffer
+            risk = stop - close
         if not (math.isfinite(risk) and 0 < risk <= 3.5 * atr):
             continue
 
