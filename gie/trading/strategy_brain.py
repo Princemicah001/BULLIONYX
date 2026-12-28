@@ -104,6 +104,22 @@ def _utc(value: datetime | None) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
+def timeframe_bucket(
+    now: datetime,
+    timeframe: str,
+    server_utc_offset_hours: float = 0.0,
+) -> int:
+    """Return the current MT5 bar bucket using the broker's configured clock."""
+    tf = str(timeframe).upper()
+    if tf not in SECONDS:
+        raise ValueError(f"Unsupported XAUUSD radar timeframe: {timeframe}")
+    offset = float(server_utc_offset_hours)
+    if not math.isfinite(offset) or not -14.0 <= offset <= 14.0:
+        raise ValueError("MT5 server UTC offset must be finite and between -14 and +14 hours")
+    server_epoch = _utc(now).timestamp() + offset * 3600.0
+    return int(server_epoch // SECONDS[tf])
+
+
 def _bars(rows: list[Any] | None, tf: str, now: datetime) -> list[dict[str, Any]]:
     """Drop the forming candle (MT5 bar index 0) and reject malformed OHLC."""
     result=[]
