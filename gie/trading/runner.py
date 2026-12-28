@@ -20,6 +20,7 @@ from .broker import Broker, BrokerError, create_broker
 from .decision import DecisionEngine
 from .execution import ExecutionEngine
 from .news_guard import sync_official_economic_calendar
+from .radar_execution import build_strategy_radar_proposal
 from .journal import TradeJournal
 from .ai_analyst import record_activity
 from .types import SetupType, TradeDirection, TradeStatus
@@ -452,6 +453,304 @@ class AutonomousTrader:
                     "status": "warning",
                 })
 
+    async def _execute_strategy_radar_candidates(
+        self,
+        account,
+        daily_loss_usd: float,
+        now: datetime,
+        cycle_summary: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Execute one fresh Strategy Brain TRIGGERED event without a Groq call."""
+        from .strategy_brain import CATALOG_BY_ID, SECONDS
+
+        result: dict[str, Any] = {
+            "mode": "deterministic_strategy_radar",
+            "status": "waiting_for_triggered_candidate",
+            "orders_submitted": False,
+            "groq_required": False,
+        }
+        brain = self.journal.get_state("xau_strategy_brain_state", {})
+        if not isinstance(brain, dict):
+            result["status"] = "strategy_brain_state_unavailable"
+            return result
+
+        health = brain.get("scanner_health", {})
+        if not isinstance(health, dict) or health.get("status") not in {"healthy", "degraded"}:
+            result["status"] = "scanner_unavailable"
+            result["reason"] = "MT5 strategy scanner is not healthy."
+            return result
+        try:
+            scan_at = datetime.fromisoformat(
+                str(health.get("last_scan_at", "")).replace("Z", "+00:00")
+            )
+            if scan_at.tzinfo is None:
+                scan_at = scan_at.replace(tzinfo=timezone.utc)
+            scan_age = (now - scan_at.astimezone(timezone.utc)).total_seconds()
+        except (TypeError, ValueError):
+            result["status"] = "scanner_timestamp_invalid"
+            return result
+        if scan_age < -10 or scan_age > max(45.0, self.poll_seconds * 4.0):
+            result["status"] = "scanner_snapshot_stale"
+            result["reason"] = f"Last Strategy Brain scan is {scan_age:.1f}s old."
+            return result
+
+        coverage = brain.get("data_coverage", {})
+        last_fetch = health.get("last_fetch_at", {})
+        candidates = brain.get("candidates", [])
+        if not isinstance(candidates, list):
+            candidates = []
+
+        state_key = self.journal.account_state_key(
+            "xau_strategy_brain_execution_events", account
+        )
+        event_history = self.journal.get_state(state_key, {})
+        if not isinstance(event_history, dict):
+            event_history = {}
+
+        eligible: list[tuple[float, dict[str, Any], str]] = []
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            if str(candidate.get("state", "")).upper() != "TRIGGERED":
+                continue
+            strategy_id = str(candidate.get("strategy_id", "")).upper()
+            definition = CATALOG_BY_ID.get(strategy_id)
+            if not definition or definition.get("status") != "active":
+                continue
+            timeframe = str(candidate.get("timeframe", "")).upper()
+            if timeframe not in SECONDS:
+                continue
+            tf_coverage = coverage.get(timeframe, {}) if isinstance(coverage, dict) else {}
+            if not isinstance(tf_coverage, dict) or not tf_coverage.get("ready"):
+                continue
+            fetched_at = last_fetch.get(timeframe) if isinstance(last_fetch, dict) else None
+            try:
+                fetched_stamp = datetime.fromisoformat(str(fetched_at).replace("Z", "+00:00"))
+                if fetched_stamp.tzinfo is None:
+                    fetched_stamp = fetched_stamp.replace(tzinfo=timezone.utc)
+                fetched_age = (now - fetched_stamp.astimezone(timezone.utc)).total_seconds()
+            except (TypeError, ValueError):
+                continue
+            if fetched_age < -10 or fetched_age > (2 * SECONDS[timeframe] + 90):
+                continue
+            try:
+                source_at = datetime.fromisoformat(
+                    str(candidate.get("source_bar_at", "")).replace("Z", "+00:00")
+                )
+                if source_at.tzinfo is None:
+                    source_at = source_at.replace(tzinfo=timezone.utc)
+                age = (now - source_at.astimezone(timezone.utc)).total_seconds()
+            except (TypeError, ValueError):
+                continue
+            ttl = 2 * SECONDS[timeframe]
+            if age < -30 or age > ttl:
+                continue
+            event_key = str(candidate.get("event_key") or "").strip()
+            if not event_key:
+                event_key = "|".join((
+                    strategy_id,
+                    str(candidate.get("direction", "")).lower(),
+                    timeframe,
+                    str(candidate.get("source_bar_at", "")),
+                    "TRIGGERED",
+                ))
+            # One attempt per candidate event and account. Uncertain broker
+            # outcomes are reconciled; the same bar is never replayed.
+            if event_key in event_history:
+                continue
+            ranking = candidate.get("performance_evidence", {})
+            score = float(ranking.get("ranking_score", 50.0)) if isinstance(ranking, dict) else 50.0
+            eligible.append((score, candidate, event_key))
+
+        if not eligible:
+            result["status"] = "no_fresh_unattempted_trigger"
+            return result
+
+        eligible.sort(key=lambda item: item[0], reverse=True)
+        positions = await self.broker.get_positions("XAUUSD")
+        pending_orders = await self.broker.get_orders("XAUUSD")
+        if positions or pending_orders:
+            result["status"] = "existing_xauusd_exposure"
+            result["reason"] = (
+                f"{len(positions)} open position(s), {len(pending_orders)} pending order(s); "
+                "the one-position autonomous profile does not layer entries."
+            )
+            return result
+
+        quote = await self.broker.get_price("XAUUSD")
+        spec = await self.broker.get_instrument_spec("XAUUSD")
+        for _, candidate, event_key in eligible:
+            proposal, rejection = build_strategy_radar_proposal(
+                candidate=candidate,
+                account=account,
+                spec=spec,
+                price=quote,
+                settings=self.settings,
+                now=now,
+            )
+            if proposal is None:
+                event_history[event_key] = {
+                    "status": "not_executable",
+                    "attempted_at": now.isoformat(),
+                    "strategy_id": candidate.get("strategy_id"),
+                    "reason": rejection,
+                }
+                self.journal.set_state(state_key, dict(list(event_history.items())[-200:]))
+                record_activity(self.journal, {
+                    "category": "EXECUTION_BLOCKED",
+                    "title": f"Strategy trigger not executable · {candidate.get('strategy_id')}",
+                    "message": str(rejection or "Deterministic proposal validation failed."),
+                    "strategy_id": candidate.get("strategy_id"),
+                    "event_key": event_key,
+                    "status": "rejected",
+                })
+                result.update({"status": "candidate_rejected", "reason": rejection})
+                continue
+
+            proposal.status = TradeStatus.APPROVED
+            proposal.approved_by = "autonomous_strategy_brain"
+            proposal.approved_at = now
+            self.journal.save_proposal(proposal)
+            self.journal.set_state(
+                f"autonomous_execution_authorized:{proposal.proposal_id}",
+                {
+                    "authorized": True,
+                    "authorized_at": now.isoformat(),
+                    "mode": "strategy_brain",
+                    "event_key": event_key,
+                },
+            )
+            event_history[event_key] = {
+                "status": "submission_started",
+                "attempted_at": now.isoformat(),
+                "strategy_id": candidate.get("strategy_id"),
+                "proposal_id": proposal.proposal_id,
+            }
+            self.journal.set_state(state_key, dict(list(event_history.items())[-200:]))
+
+            record_activity(self.journal, {
+                "category": "STRATEGY_RADAR_EXECUTION",
+                "title": (
+                    f"Deterministic {proposal.direction.value.upper()} candidate accepted · "
+                    f"{candidate.get('strategy_id')}"
+                ),
+                "message": (
+                    f"{candidate.get('strategy')} on {proposal.timeframe}: live entry="
+                    f"{proposal.entry_price}, SL={proposal.stop_loss}, TP={proposal.take_profit}, "
+                    f"target={proposal.risk_reward_ratio:.2f}R, lots={proposal.position_size_lots:.2f}, "
+                    f"estimated risk={proposal.risk_amount_usd:.2f} USD. Groq was not used."
+                ),
+                "strategy_id": candidate.get("strategy_id"),
+                "event_key": event_key,
+                "proposal_id": proposal.proposal_id,
+                "direction": proposal.direction.value,
+                "entry": proposal.entry_price,
+                "stop_loss": proposal.stop_loss,
+                "take_profit": proposal.take_profit,
+                "volume": proposal.position_size_lots,
+                "status": "submitting",
+            })
+
+            record = await self.execution.execute_proposal(
+                proposal=proposal,
+                account=account,
+                daily_loss_usd=daily_loss_usd,
+            )
+            event_history[event_key] = {
+                "status": "opened" if record.status == TradeStatus.OPEN else record.status.value,
+                "attempted_at": now.isoformat(),
+                "strategy_id": candidate.get("strategy_id"),
+                "proposal_id": proposal.proposal_id,
+                "trade_id": record.trade_id,
+                "broker_order_id": record.broker_order_id,
+                "rejection_reason": record.rejection_reason,
+            }
+            self.journal.set_state(state_key, dict(list(event_history.items())[-200:]))
+
+            execution_summary = {
+                "trade_id": record.trade_id,
+                "proposal_id": proposal.proposal_id,
+                "strategy_id": candidate.get("strategy_id"),
+                "symbol": record.symbol,
+                "direction": record.direction.value,
+                "status": record.status.value,
+                "entry_price": record.entry_price,
+                "stop_loss": record.stop_loss,
+                "take_profit": record.take_profit,
+                "lots": record.position_size_lots,
+                "risk_amount_usd": record.risk_amount_usd,
+                "broker_order_id": record.broker_order_id,
+                "rejection_reason": record.rejection_reason,
+                "event_key": event_key,
+            }
+            cycle_summary["proposals"].append({
+                "proposal_id": proposal.proposal_id,
+                "symbol": proposal.symbol,
+                "setup_type": proposal.setup_type.value,
+                "direction": proposal.direction.value,
+                "timeframe": proposal.timeframe,
+                "entry_price": proposal.entry_price,
+                "stop_loss": proposal.stop_loss,
+                "take_profit": proposal.take_profit,
+                "lots": proposal.position_size_lots,
+                "confidence": None,
+                "rr": proposal.risk_reward_ratio,
+                "status": record.status.value,
+                "reasoning": proposal.reasoning,
+                "source": "strategy_brain",
+            })
+            cycle_summary["executions"].append(execution_summary)
+            result.update({
+                "status": "opened" if record.status == TradeStatus.OPEN else record.status.value,
+                "orders_submitted": record.status == TradeStatus.OPEN,
+                "execution": execution_summary,
+            })
+            if record.status == TradeStatus.OPEN:
+                self.status.trades_executed += 1
+                tracked = self.journal.get_state("ai_session_trade_ids", [])
+                if not isinstance(tracked, list):
+                    tracked = []
+                if record.trade_id not in tracked:
+                    tracked.append(record.trade_id)
+                self.journal.set_state("ai_session_trade_ids", tracked[-200:])
+                record_activity(self.journal, {
+                    "category": "EXECUTION",
+                    "title": f"{record.direction.value.upper()} XAUUSD position OPENED",
+                    "message": (
+                        f"MT5 confirmed the position: order={record.broker_order_id}; "
+                        f"entry={record.entry_price}; volume={record.position_size_lots}; "
+                        f"SL={record.stop_loss}; TP={record.take_profit}; "
+                        f"3R target; strategy={candidate.get('strategy_id')}."
+                    ),
+                    "trade_id": record.trade_id,
+                    "strategy_id": candidate.get("strategy_id"),
+                    "direction": record.direction.value,
+                    "entry": record.entry_price,
+                    "stop_loss": record.stop_loss,
+                    "take_profit": record.take_profit,
+                    "volume": record.position_size_lots,
+                    "status": "open",
+                })
+                brain["orders_submitted"] = True
+                brain["last_execution"] = execution_summary
+                self.journal.set_state("xau_strategy_brain_state", brain)
+                self.status.strategy_brain["orders_submitted"] = True
+                self.status.strategy_brain["last_execution"] = execution_summary
+            else:
+                self.status.trades_rejected += 1
+                record_activity(self.journal, {
+                    "category": "EXECUTION_BLOCKED",
+                    "title": "Strategy Brain order was not opened",
+                    "message": str(record.rejection_reason or record.status.value),
+                    "trade_id": record.trade_id,
+                    "strategy_id": candidate.get("strategy_id"),
+                    "event_key": event_key,
+                    "status": record.status.value,
+                })
+            return result
+
+        return result
+
     async def run_cycle(self) -> dict[str, Any]:
         """Run one monitoring + evaluation + optional execution cycle."""
         if self.settings.broker_type == "mt5_live":
@@ -519,7 +818,11 @@ class AutonomousTrader:
             # Review session-owned positions before evaluating the entry-risk gate.
             # This preserves AI exit decisions even while daily loss/drawdown has
             # paused new entries. Broker-side SL/TP and trailing management ran above.
-            if self.auto_execute and self.settings.ai_trader_enabled:
+            if (
+                self.auto_execute
+                and self.settings.ai_trader_enabled
+                and not getattr(self.settings, "autonomous_strategy_radar_execution", False)
+            ):
                 live_positions = await self.broker.get_positions("XAUUSD")
                 await self._review_ai_positions(live_positions, cycle_summary)
 
@@ -675,6 +978,42 @@ class AutonomousTrader:
                 self.status.last_cycle_at = now.isoformat()
                 cycle_summary["entry_scanning"] = "paused_by_account_owner"
                 cycle_summary["position_management"] = "still_active"
+                return cycle_summary
+
+            # On MT5 demo, fresh Strategy Brain triggers are converted directly
+            # to 3R proposals. Groq is not consulted; ExecutionEngine retains the
+            # final account, quote, risk, spread, slippage, news and idempotency gates.
+            if (
+                self.auto_execute
+                and getattr(self.settings, "autonomous_strategy_radar_execution", False)
+            ):
+                radar_result = await self._execute_strategy_radar_candidates(
+                    account=account,
+                    daily_loss_usd=daily_loss,
+                    now=now,
+                    cycle_summary=cycle_summary,
+                )
+                cycle_summary["strategy_radar_execution"] = radar_result
+                self.status.cycles_completed += 1
+                self.status.consecutive_errors = 0
+                self.status.last_cycle_at = now.isoformat()
+                self.status.last_error = None
+                session_state = self.journal.get_state("ai_session_status", {})
+                if isinstance(session_state, dict) and session_state.get("active"):
+                    session_state.update({
+                        "analysis_cycles": self.status.cycles_completed,
+                        "trades_executed": self.status.trades_executed,
+                        "trades_rejected": self.status.trades_rejected,
+                        "last_cycle_at": now.isoformat(),
+                        "last_status": (
+                            "Strategy Brain submitted an XAUUSD demo order"
+                            if radar_result.get("orders_submitted")
+                            else f"Deterministic Strategy Brain: {radar_result.get('status')}"
+                        ),
+                        "execution_mode": "deterministic_strategy_radar",
+                        "groq_required_for_entries": False,
+                    })
+                    self.journal.set_state("ai_session_status", session_state)
                 return cycle_summary
 
             # 3. Rotate pair scan order so all pairs get fair evaluation
