@@ -49,6 +49,7 @@ class TradeStatus(str, Enum):
     REJECTED_HUMAN = "rejected_human"
     SUBMITTED = "submitted"
     FILLED = "filled"
+    PARTIALLY_FILLED = "partially_filled"
     OPEN = "open"
     CLOSED = "closed"
     CANCELLED = "cancelled"
@@ -209,6 +210,7 @@ class BrokerOrder:
     time_setup: datetime | None = None
     magic: int | None = None
     comment: str = ""
+    position_ticket: int | str | None = None
 
 
 @dataclass

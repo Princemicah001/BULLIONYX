@@ -9,9 +9,11 @@ work cleanly both in full Docker stacks and standalone demo runs.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import math
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -222,16 +224,11 @@ class TradeJournal:
         self.backend = self._select_backend(requested)
         self._ensure_schema()
 
-    def _select_backend(self, requested: str) -> str:
-        if requested == "sqlite":
-            return "sqlite"
-        if requested == "postgres":
-            return "postgres"
-        # "auto": probe PostgreSQL quickly without blocking when DB is offline
+    def _probe_auto_backend(self) -> str:
+        """Choose once; an unavailable PostgreSQL server must not trigger runtime switching."""
         try:
             from .strategy import _pg_quick_check
             if not _pg_quick_check(timeout=0.5):
-                log.info("PostgreSQL unreachable; using SQLite journal at %s", self.sqlite_path)
                 return "sqlite"
             import psycopg
             settings = get_settings()
@@ -239,8 +236,41 @@ class TradeJournal:
                 conn.execute("SELECT 1")
             return "postgres"
         except Exception as exc:
-            log.info("PostgreSQL unavailable (%s); using SQLite journal at %s", exc, self.sqlite_path)
+            log.info("PostgreSQL unavailable during first backend selection (%s); pinning SQLite", exc)
             return "sqlite"
+
+    def _select_backend(self, requested: str) -> str:
+        requested = str(requested or "auto").strip().lower()
+        if requested in {"sqlite", "postgres"}:
+            return requested
+        if requested != "auto":
+            raise ValueError("JOURNAL_BACKEND must be one of: auto, postgres, sqlite")
+
+        # The first auto-selection is persisted beside the SQLite journal. Every
+        # process on this host reads the same choice even if PostgreSQL later
+        # recovers or becomes unavailable. A pinned PostgreSQL outage now fails
+        # closed instead of silently creating a second journal in SQLite.
+        marker = self.sqlite_path.with_name(self.sqlite_path.name + ".backend")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        with marker.open("a+", encoding="ascii") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            handle.seek(0)
+            selected = handle.read().strip().lower()
+            if not selected:
+                selected = self._probe_auto_backend()
+                if selected not in {"sqlite", "postgres"}:
+                    raise RuntimeError("Automatic journal selection returned an invalid backend.")
+                handle.seek(0)
+                handle.truncate()
+                handle.write(selected + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            elif selected not in {"sqlite", "postgres"}:
+                raise RuntimeError(
+                    f"Journal backend marker {marker} is invalid; repair it explicitly before trading."
+                )
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            return selected
 
     def _pg_connect(self):
         from ..db import connect
@@ -310,6 +340,13 @@ class TradeJournal:
                     key TEXT PRIMARY KEY,
                     value JSONB NOT NULL,
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )""",
+                """CREATE TABLE IF NOT EXISTS trade_execution_claims (
+                    proposal_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    detail JSONB NOT NULL DEFAULT '{}'::jsonb
                 )""",
                 """CREATE TABLE IF NOT EXISTS mt5_deals (
                     deal_id TEXT PRIMARY KEY,
@@ -393,6 +430,13 @@ class TradeJournal:
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL,
                         updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS trade_execution_claims (
+                        proposal_id TEXT PRIMARY KEY,
+                        status TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        detail TEXT NOT NULL DEFAULT '{}'
                     );
                     CREATE TABLE IF NOT EXISTS mt5_deals (
                         deal_id TEXT PRIMARY KEY,
@@ -815,6 +859,54 @@ class TradeJournal:
     # ------------------------------------------------------------------
     # Persistent proposal store (shared between CLI & Dashboard)
     # ------------------------------------------------------------------
+    def claim_execution(self, proposal_id: str) -> bool:
+        """Atomically reserve a proposal across all processes sharing this journal.
+
+        Claims are deliberately never auto-expired: after a process crash or an
+        ambiguous broker timeout, retrying could duplicate a real MT5 position.
+        Reconciliation/operator review is required before any manual release.
+        """
+        now = datetime.now(timezone.utc)
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                row = conn.execute(
+                    """INSERT INTO trade_execution_claims(proposal_id,status,created_at,updated_at,detail)
+                       VALUES (%s,'reserved',%s,%s,'{}'::jsonb)
+                       ON CONFLICT(proposal_id) DO NOTHING
+                       RETURNING proposal_id""",
+                    (str(proposal_id), now, now),
+                ).fetchone()
+                return row is not None
+
+        with self._sqlite_connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute(
+                """INSERT OR IGNORE INTO trade_execution_claims
+                   (proposal_id,status,created_at,updated_at,detail)
+                   VALUES (?,'reserved',?,?, '{}')""",
+                (str(proposal_id), _iso(now), _iso(now)),
+            )
+            return cursor.rowcount == 1
+
+    def finish_execution_claim(self, proposal_id: str, status: str, detail: dict | None = None) -> None:
+        """Persist the terminal/uncertain result without ever releasing the claim."""
+        now = datetime.now(timezone.utc)
+        encoded = json.dumps(detail or {}, default=str)
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                conn.execute(
+                    """UPDATE trade_execution_claims SET status=%s,detail=%s::jsonb,updated_at=%s
+                       WHERE proposal_id=%s""",
+                    (str(status), encoded, now, str(proposal_id)),
+                )
+        else:
+            with self._sqlite_connect() as conn:
+                conn.execute(
+                    """UPDATE trade_execution_claims SET status=?,detail=?,updated_at=?
+                       WHERE proposal_id=?""",
+                    (str(status), encoded, _iso(now), str(proposal_id)),
+                )
+
     def save_proposal(self, proposal: TradeProposal) -> None:
         payload = self._serialize_proposal(proposal)
         now = datetime.now(timezone.utc)

@@ -305,6 +305,16 @@ class ExecutionEngine:
             await self.journal.write(record)
             return record
 
+        # A database uniqueness constraint, not an in-process mutex, arbitrates
+        # simultaneous dashboard, runner and MCP execution requests.
+        if not self.journal.claim_execution(proposal.proposal_id):
+            return await self._reject_execution(
+                proposal,
+                "Duplicate execution blocked: this proposal already has an execution claim. "
+                "Reconcile its broker order/position before any operator-authorised recovery.",
+                status=TradeStatus.CANCELLED,
+            )
+
         already_connected = await self.broker.is_connected()
         if not already_connected:
             await self.broker.connect()
@@ -428,9 +438,30 @@ class ExecutionEngine:
             )
 
             now = datetime.now(timezone.utc)
-            proposal.status = TradeStatus.FILLED
+            requested_volume = float(proposal.position_size_lots)
+            filled_volume = float(order.volume)
+            if not math.isfinite(filled_volume) or filled_volume <= 0:
+                raise BrokerError(
+                    "Broker returned an order without a trustworthy executed volume; "
+                    "execution claim remains locked pending history reconciliation."
+                )
+            if filled_volume > requested_volume + max(spec.lot_step, 1e-8):
+                raise BrokerError(
+                    f"Broker fill {filled_volume} exceeds requested {requested_volume}; "
+                    "execution claim remains locked pending reconciliation."
+                )
+            is_partial_fill = str(order.state).lower() in {"partial", "partially_filled"} or (
+                filled_volume < requested_volume - max(spec.lot_step * 0.5, 1e-8)
+            )
+            proposal.position_size_lots = filled_volume
+            if requested_volume > 0:
+                proposal.risk_amount_usd = round(
+                    float(proposal.risk_amount_usd or 0.0) * filled_volume / requested_volume, 2
+                )
+            proposal.status = TradeStatus.PARTIALLY_FILLED if is_partial_fill else TradeStatus.FILLED
             self.journal.save_proposal(proposal)
 
+            position_ticket = order.position_ticket or order.ticket
             record = self._make_record(
                 proposal,
                 status=TradeStatus.OPEN,
@@ -438,7 +469,7 @@ class ExecutionEngine:
                 stop_loss=order.sl if order.sl is not None else stop_loss,
                 take_profit=order.tp if order.tp is not None else take_profit,
                 broker_order_id=str(order.ticket),
-                broker_position_ticket=str(order.ticket),
+                broker_position_ticket=str(position_ticket),
                 open_order_id=str(order.ticket),
                 submitted_at=now,
                 filled_at=now,
@@ -451,8 +482,13 @@ class ExecutionEngine:
                     "usd_per_unit": (spec.tick_value / spec.tick_size) if (spec.tick_value > 0 and spec.tick_size > 0) else spec.contract_size,
                     "point": spec.point,
                     "digits": spec.digits,
+                    "requested_volume_lots": requested_volume,
+                    "filled_volume_lots": filled_volume,
+                    "unfilled_volume_lots": max(0.0, requested_volume - filled_volume),
+                    "partial_fill": is_partial_fill,
                     "broker_order": {
                         "ticket": order.ticket,
+                        "position_ticket": position_ticket,
                         "symbol": order.symbol,
                         "type": order.type,
                         "volume": order.volume,
@@ -463,11 +499,23 @@ class ExecutionEngine:
                 },
             )
             await self.journal.write(record)
+            self.journal.finish_execution_claim(
+                proposal.proposal_id,
+                "partially_filled" if is_partial_fill else "filled",
+                {
+                    "trade_id": record.trade_id,
+                    "order_ticket": order.ticket,
+                    "position_ticket": position_ticket,
+                    "requested_volume": requested_volume,
+                    "filled_volume": filled_volume,
+                    "state": order.state,
+                },
+            )
             log.info(
-                "Order executed [%s/%s]: ticket=%s %s %.2f lots @ %.2f SL=%s TP=%s",
+                "Order executed [%s/%s]: ticket=%s %s %.2f/%.2f lots @ %.2f SL=%s TP=%s state=%s",
                 proposal.setup_type.value, proposal.timeframe,
-                order.ticket, proposal.direction.value, proposal.position_size_lots,
-                order.price_open, record.stop_loss, record.take_profit,
+                order.ticket, proposal.direction.value, filled_volume, requested_volume,
+                order.price_open, record.stop_loss, record.take_profit, order.state,
             )
             return record
         except Exception as exc:
@@ -476,7 +524,13 @@ class ExecutionEngine:
             proposal.rejection_reason = str(exc)
             self.journal.save_proposal(proposal)
             record = self._make_record(proposal, status=TradeStatus.FAILED, rejection_reason=str(exc))
+            record.metadata["execution_outcome_uncertain"] = True
             await self.journal.write(record)
+            self.journal.finish_execution_claim(
+                proposal.proposal_id,
+                "failed_or_uncertain",
+                {"error": f"{type(exc).__name__}: {exc}", "manual_reconciliation_required": True},
+            )
             return record
         finally:
             if not already_connected:
@@ -672,10 +726,21 @@ class ExecutionEngine:
             now = datetime.now(timezone.utc)
             meta = record.metadata or {}
             digits = int(meta.get("digits") or 2)
-            record.status = TradeStatus.CLOSED
+            closed_volume = float(order.volume or 0.0)
+            if not math.isfinite(closed_volume) or closed_volume <= 0:
+                raise BrokerError("Broker close returned no verified executed volume; position remains under reconciliation.")
+            if closed_volume > record.position_size_lots + 1e-8:
+                raise BrokerError("Broker close fill exceeds the journalled remaining volume; reconciliation required.")
+            remaining_volume = max(0.0, float(record.position_size_lots) - closed_volume)
+            is_partial_close = str(order.state).lower() in {"partial", "partially_filled"} or remaining_volume > 1e-8
             record.close_price = round(order.price_open, digits)
-            record.closed_at = now
-            record.exit_reason = reason
+            record.closed_at = now if not is_partial_close else None
+            record.exit_reason = f"{reason} (partial close)" if is_partial_close else reason
+            if is_partial_close:
+                record.status = TradeStatus.OPEN
+                record.position_size_lots = remaining_volume
+            else:
+                record.status = TradeStatus.CLOSED
             opened_at = _aware(record.filled_at or record.created_at)
             record.duration_minutes = max(0, int((now - opened_at).total_seconds() // 60))
             contract_size = float(meta.get("usd_per_unit") or meta.get("contract_size") or 100.0)
@@ -686,7 +751,8 @@ class ExecutionEngine:
                     if record.direction == TradeDirection.BUY
                     else (record.entry_price - record.close_price)
                 )
-                record.pnl_usd = round(diff * record.position_size_lots * contract_size, 2)
+                partial_pnl = round(diff * closed_volume * contract_size, 2)
+                record.pnl_usd = round(float(record.pnl_usd or 0.0) + partial_pnl, 2)
                 record.pnl_pips = round(diff / point, 1) if point > 0 else 0.0
             try:
                 deals = await self.broker.get_history_deals(
@@ -695,19 +761,25 @@ class ExecutionEngine:
                 )
                 out_deals = [
                     d for d in deals
-                    if d.entry == "out" and str(d.position_id) == str(record.broker_position_ticket)
+                    if d.entry in {"out", "inout", "out_by"} and str(d.position_id) == str(record.broker_position_ticket)
                 ]
                 if out_deals:
                     gross = sum(d.profit for d in out_deals)
                     swap = sum(d.swap for d in out_deals)
                     comm = sum(d.commission for d in out_deals)
-                    record.pnl_usd = round(gross + swap + comm, 2)
+                    fees = sum(float(getattr(d, "fee", 0.0) or 0.0) for d in out_deals)
+                    record.pnl_usd = round(gross + swap + comm + fees, 2)
                     meta["swap"] = round(swap, 2)
                     meta["commission"] = round(comm, 2)
+                    meta["fees"] = round(fees, 2)
             except Exception:
                 pass
             await self.journal.update(record)
-            log.info("Position closed: trade_id=%s pnl=%.2f USD (%s)", trade_id, record.pnl_usd or 0.0, reason)
+            log.info(
+                "Position close reconciled: trade_id=%s state=%s closed_volume=%.4f remaining_volume=%.4f pnl=%.2f USD (%s)",
+                trade_id, record.status.value, closed_volume, remaining_volume,
+                record.pnl_usd or 0.0, reason,
+            )
             return record
         finally:
             if not already_connected:

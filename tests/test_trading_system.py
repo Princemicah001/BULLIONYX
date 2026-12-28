@@ -919,3 +919,25 @@ def test_daily_loss_cap_uses_persisted_day_start_equity():
     )
     assert blocked is False
     assert "Daily loss limit reached" in (blocked_reason or "")
+
+
+
+def test_journal_execution_claim_is_single_use_across_instances(tmp_path):
+    path = tmp_path / "shared.db"
+    first = TradeJournal(backend="sqlite", sqlite_path=path)
+    second = TradeJournal(backend="sqlite", sqlite_path=path)
+    assert first.claim_execution("proposal-once") is True
+    assert second.claim_execution("proposal-once") is False
+    first.finish_execution_claim("proposal-once", "filled", {"ticket": 123})
+    assert second.claim_execution("proposal-once") is False
+
+
+def test_auto_journal_backend_is_pinned_across_process_restarts(monkeypatch, tmp_path):
+    path = tmp_path / "journal.db"
+    monkeypatch.setattr(TradeJournal, "_probe_auto_backend", lambda self: "sqlite")
+    first = TradeJournal(backend="auto", sqlite_path=path)
+    assert first.backend == "sqlite"
+    monkeypatch.setattr(TradeJournal, "_probe_auto_backend", lambda self: "postgres")
+    second = TradeJournal(backend="auto", sqlite_path=path)
+    assert second.backend == "sqlite"
+    assert path.with_name(path.name + ".backend").read_text().strip() == "sqlite"

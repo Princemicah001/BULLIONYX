@@ -1363,6 +1363,7 @@ class MT5Broker(Broker):
             order_type = mt5.ORDER_TYPE_BUY if direction == TradeDirection.BUY else mt5.ORDER_TYPE_SELL
             filling_mode = self._select_filling_mode(mt5, info)
             retcode_done = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
+            retcode_done_partial = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
             retcode_requote = getattr(mt5, "TRADE_RETCODE_REQUOTE", 10004)
             retcode_price_changed = getattr(mt5, "TRADE_RETCODE_PRICE_CHANGED", 10020)
             retcode_client_disabled = getattr(mt5, "TRADE_RETCODE_CLIENT_DISABLES_AT", 10027)
@@ -1483,20 +1484,37 @@ class MT5Broker(Broker):
                         "by the MT5 terminal. Enable Algo Trading in the terminal; no retry "
                         "will be attempted."
                     )
-                if result.retcode == retcode_done:
-                    pos_ticket = getattr(result, "order", 0) or getattr(result, "deal", 0)
+                if result.retcode in (retcode_done, retcode_done_partial):
+                    is_partial = result.retcode == retcode_done_partial
+                    filled_volume = float(
+                        getattr(result, "volume", 0.0)
+                        or (0.0 if is_partial else norm_vol)
+                    )
+                    if not math.isfinite(filled_volume) or filled_volume <= 0:
+                        raise BrokerError(
+                            "MT5 reported an executed order without a trustworthy filled volume; "
+                            "the execution is uncertain and must be reconciled before retrying."
+                        )
+                    if filled_volume > norm_vol + max(spec.lot_step, 1e-8):
+                        raise BrokerError(
+                            f"MT5 reported fill volume {filled_volume} above requested {norm_vol}; "
+                            "manual reconciliation is required."
+                        )
+                    position_ticket = getattr(result, "position", 0) or None
+                    order_ticket = getattr(result, "order", 0) or getattr(result, "deal", 0)
                     return BrokerOrder(
-                        ticket=pos_ticket,
+                        ticket=order_ticket,
                         symbol=resolved,
                         type=f"market_{direction.value}",
-                        volume=float(getattr(result, "volume", norm_vol) or norm_vol),
+                        volume=filled_volume,
                         price_open=float(getattr(result, "price", price) or price),
                         sl=normalize_price(stop_loss, digits),
                         tp=normalize_price(take_profit, digits),
-                        state="filled",
+                        state="partial" if is_partial else "filled",
                         time_setup=datetime.now(timezone.utc),
                         magic=magic,
                         comment=request["comment"],
+                        position_ticket=position_ticket,
                     )
                 if result.retcode not in (retcode_requote, retcode_price_changed) or attempt == 1:
                     break
@@ -1605,19 +1623,34 @@ class MT5Broker(Broker):
                     "MT5 close_position rejected with retcode=10027: Algo Trading is disabled "
                     "in the MT5 terminal. Enable Algo Trading before retrying the close."
                 )
-            if result.retcode != getattr(mt5, "TRADE_RETCODE_DONE", 10009):
+            retcode_done = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
+            retcode_partial = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
+            if result.retcode not in (retcode_done, retcode_partial):
                 raise BrokerError(f"MT5 close_position failed: retcode={result.retcode}, comment={result.comment}")
+            is_partial = result.retcode == retcode_partial
+            filled_volume = float(
+                getattr(result, "volume", 0.0)
+                or (0.0 if is_partial else close_volume)
+            )
+            if not math.isfinite(filled_volume) or filled_volume <= 0:
+                raise BrokerError(
+                    "MT5 reported a close without a trustworthy executed volume; "
+                    "position status must be reconciled before retrying."
+                )
+            if filled_volume > close_volume + 1e-8:
+                raise BrokerError("MT5 close fill exceeds requested close volume; reconciliation required.")
             return BrokerOrder(
-                ticket=result.order,
+                ticket=getattr(result, "order", 0) or getattr(result, "deal", 0),
                 symbol=symbol,
                 type="market_close",
-                volume=close_volume,
+                volume=filled_volume,
                 price_open=float(result.price),
                 sl=None,
                 tp=None,
-                state="filled",
+                state="partial" if is_partial else "filled",
                 time_setup=datetime.now(timezone.utc),
                 comment=request["comment"],
+                position_ticket=position_ticket,
             )
 
         return await self._run(_close)
