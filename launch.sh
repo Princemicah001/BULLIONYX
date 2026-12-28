@@ -525,7 +525,7 @@ start_stack() {
     echo "  MCP: not requested (set BULLIONYX_START_MCP=true to include it)"
   fi
 
-  if ! http_ready "http://$DASHBOARD_HOST:$DASHBOARD_PORT/health" 45; then
+  if ! http_ready "http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/health" 45; then
     echo "Trading dashboard health endpoint is not ready." >&2
     return 1
   fi
@@ -559,7 +559,7 @@ start_stack() {
 }
 
 request_autonomous_stop() {
-  local url="http://$DASHBOARD_HOST:$DASHBOARD_PORT/api/v1/runner/stop"
+  local url="http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/api/v1/runner/stop"
   "$PYTHON" - "$url" <<'PY' 2>/dev/null || true
 import sys, urllib.request
 request = urllib.request.Request(sys.argv[1], data=b"{}", headers={"Content-Type":"application/json"}, method="POST")
@@ -618,10 +618,10 @@ stop_stack() {
     return 1
   fi
   echo "BULLIONYX: stopping dashboard-managed autonomous trading..."
-  if http_ready "http://$DASHBOARD_HOST:$DASHBOARD_PORT/health"; then
+  if http_ready "http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/health"; then
     request_autonomous_stop
     echo "  Waiting up to 45 seconds for the autonomous runner to finish its current cycle..."
-    "$PYTHON" - "http://$DASHBOARD_HOST:$DASHBOARD_PORT/api/v1/runner/status" <<'PY' || true
+    "$PYTHON" - "http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/api/v1/runner/status" <<'PY' || true
 import json, sys, time, urllib.request
 url=sys.argv[1]
 deadline=time.monotonic()+45
@@ -667,7 +667,7 @@ show_status() {
       echo "  $name: stopped"
     fi
   done
-  "$PYTHON" - "http://$DASHBOARD_HOST:$DASHBOARD_PORT/api/v1/runner/status" <<'PY' || true
+  "$PYTHON" - "http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/api/v1/runner/status" <<'PY' || true
 import json,sys,urllib.request
 try:
     with urllib.request.urlopen(sys.argv[1],timeout=3) as r:
