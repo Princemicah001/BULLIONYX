@@ -51,7 +51,7 @@ The radar and market-intelligence refresh run separately from the LLM's schedule
 
 ## How bar detection works
 
-- Each timeframe is refreshed on its own time bucket. An M5 boundary does not require an H4 refresh.
+- Each timeframe is refreshed on its own time bucket, aligned to the configured MT5 server UTC offset. An M5 boundary does not require an H4 refresh; H4 and D1 broker rollovers are not assumed to occur at UTC midnight.
 - The radar removes the forming candle. It uses only completed broker candles.
 - It validates positive finite OHLC values, candle structure, unique timestamps and freshness. Intraday bars use short timeframe-specific freshness limits; D1 history allows up to five calendar days so a valid pre-weekend or holiday session is not discarded on the next trading day.
 - It stores each strategy state in the trading journal.
