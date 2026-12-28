@@ -1572,16 +1572,18 @@ async function toggleChartFullscreen() {
 function renderRunner(r) {
   latestRunnerState = r;
   const running = !!r.running;
+  const stopping = !!r.stopping || r.status === 'stopping';
   const paused = !!r.entry_scanning_paused;
   const b = document.getElementById('runnerBadge');
-  b.textContent = running ? (paused ? 'AUTO · ENTRIES PAUSED' : 'AUTOTRADING ON') : 'AUTOTRADING OFF';
-  b.className = 'badge ' + (running && !paused ? 'open' : '');
+  b.textContent = stopping ? 'STOPPING…' : running ? (paused ? 'AUTO · ENTRIES PAUSED' : 'AUTOTRADING ON') : 'AUTOTRADING OFF';
+  b.className = 'badge ' + (running && !paused && !stopping ? 'open' : '');
   document.getElementById('startAutoBtn').disabled = running || !!r.emergency_shutdown || !mt5TradingReady;
-  document.getElementById('pauseEntriesBtn').disabled = !running || paused;
-  document.getElementById('resumeEntriesBtn').disabled = !running || !paused || !!r.emergency_shutdown;
-  document.getElementById('stopAutoBtn').disabled = !running;
+  document.getElementById('pauseEntriesBtn').disabled = !running || paused || stopping;
+  document.getElementById('resumeEntriesBtn').disabled = !running || !paused || !!r.emergency_shutdown || stopping;
+  document.getElementById('stopAutoBtn').disabled = !running || stopping;
   const stats = `Cycles: ${r.cycles_completed || 0} · Opened: ${r.trades_executed || 0} · Rejected: ${r.trades_rejected || 0}`;
-  const state = !running ? 'Engine stopped'
+  const state = stopping ? 'Engine stopping after the current cycle · no new entries will be submitted'
+    : !running ? 'Engine stopped'
     : paused ? 'Engine running · new entries paused · open positions still managed'
     : 'Engine running continuously · autonomous entries and position management active';
   document.getElementById('runnerStats').textContent = state + ' · ' + stats + (r.last_error ? ` · ${r.last_error}` : '');
