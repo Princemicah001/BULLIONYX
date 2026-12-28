@@ -63,6 +63,7 @@ The radar and market-intelligence refresh run separately from the LLM's schedule
 - Every evaluation has an idempotent key based on its strategy state and source candle/event. The runner persists up to 1,500 changed evaluations in `xau_strategy_brain_evaluation_history`, including timestamps, data gaps, source bars and reasons. Unchanged polling of the same event does not create duplicate history rows.
 - D1 signal expiry uses the same five-calendar-day grace period as D1 history validation, so a Friday daily signal is not discarded solely because the market was closed over a weekend.
 - M5/M15/H1/H4/D1 refresh buckets use the configured MT5 server UTC offset, so H4/D1 refresh timing follows broker candle boundaries instead of assuming all bars roll over on UTC boundaries.
+- Daily weekday logic (S10), session VWAP date grouping (S19) and S20 first-touch deduplication use the configured broker calendar. S11's Asian range remains explicitly UTC-based, and S08 remains New York-local/DST-aware.
 
 ## Strategy catalogue and implementation status
 
