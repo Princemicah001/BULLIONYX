@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from gie.config import Settings
 from gie.trading.types import TradeDirection
+import gie.trading.dashboard as dashboard
 from gie.trading.broker import BrokerError, MT5Broker, MockBroker, create_broker
 from gie.trading.dashboard import _require_safe_demo_writes, dashboard_app, reset_dashboard_state
 from gie.trading.journal import TradeJournal
