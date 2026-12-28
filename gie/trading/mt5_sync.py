@@ -715,9 +715,12 @@ class MT5TradeSynchronizer:
             "initial_equity_anchor": float(baseline),
         }
         self.journal.set_state("mt5_sync_status", status)
-        # The broker position/order snapshot is authoritative for current exposure.
-        # Historical journal gaps must not strand the XAUUSD symbol reservation.
-        self._reconcile_unfilled_symbol_reservations(positions, pending_orders, history, now)
+        # Free slots for broker-confirmed closed trades even while other
+        # XAUUSD positions remain open. Also reconcile aged unfilled claims.
+        latest_records = await self.journal.get_all(limit=50000)
+        self._reconcile_unfilled_symbol_reservations(
+            positions, pending_orders, history, now, records=latest_records
+        )
         log.info(
             "MT5 sync complete: received=%d (bulk=%d targeted=%d) upserted=%d "
             "live_positions=%d closed_updated=%d imported_closed=%d missing_history=%d "
@@ -733,15 +736,17 @@ class MT5TradeSynchronizer:
         self,
         positions: list[BrokerPosition],
         pending_orders: list,
-        _history: list[BrokerDeal],
+        history: list[BrokerDeal],
         now: datetime,
+        *,
+        records: list[TradeRecord] | None = None,
     ) -> None:
-        """Release aged XAUUSD symbol locks when MT5 confirms no live exposure.
+        """Release only capacity slots whose broker exposure is confirmed absent.
 
-        The per-proposal execution claim remains durable, so the same proposal
-        cannot be replayed. The symbol-wide lock is only for preventing a
-        second concurrent/live XAUUSD position; it must be released when a
-        fresh broker snapshot shows no XAUUSD position or pending order.
+        Several active XAUUSD positions may own separate symbol reservations.
+        A closed journal record frees its own slot while other positions remain
+        open. A reservation without a matching closed record is released only
+        after an aged, flat broker snapshot shows no matching entry deal.
         """
         active_claims = self.journal.list_active_symbol_claims()
         if not active_claims:
@@ -755,13 +760,37 @@ class MT5TradeSynchronizer:
             order for order in pending_orders
             if str(getattr(order, "symbol", "")).upper().replace("/", "") == XAUUSD_CANONICAL
         ]
-        if gold_positions or gold_orders:
-            return
+        record_by_proposal = {
+            str(record.proposal_id): record
+            for record in (records or [])
+            if getattr(record, "proposal_id", None)
+        }
 
+        strategy_magics = {202601, 202602}
         for claim in active_claims:
             proposal_id = str(claim.get("proposal_id") or "")
             symbol = str(claim.get("symbol") or XAUUSD_CANONICAL).upper().replace("/", "")
             if symbol != XAUUSD_CANONICAL or not proposal_id:
+                continue
+
+            record = record_by_proposal.get(proposal_id)
+            if record is not None and record.status == TradeStatus.CLOSED:
+                self.journal.release_execution_symbol(proposal_id)
+                self.journal.finish_execution_claim(
+                    proposal_id,
+                    "reconciled_position_closed",
+                    {
+                        "reconciled_at": now.isoformat(),
+                        "symbol": XAUUSD_CANONICAL,
+                        "trade_id": record.trade_id,
+                        "reason": "Journal position is closed from broker history; its capacity slot is free.",
+                    },
+                )
+                continue
+
+            # An active position or pending order consumes capacity. Other
+            # independently confirmed closed records above can still release.
+            if gold_positions or gold_orders:
                 continue
 
             raw_created = claim.get("created_at")
@@ -775,8 +804,28 @@ class MT5TradeSynchronizer:
                 except (TypeError, ValueError):
                     continue
 
-            # Keep the reservation while order_send may still be in flight.
+            # Keep reservations while order_send could still be in flight.
             if (now - created_at).total_seconds() < 60.0:
+                continue
+
+            # If MT5 history has an entry associated with this claim, retain it
+            # until the normal journal reconciliation resolves the position.
+            has_matching_entry = False
+            for deal in history:
+                deal_symbol = str(deal.symbol).upper().replace("/", "")
+                comment = str(getattr(deal, "comment", "") or "").upper()
+                magic = int(getattr(deal, "magic", 0) or 0)
+                deal_time = _aware(deal.time)
+                if (
+                    deal_symbol == XAUUSD_CANONICAL
+                    and (magic in strategy_magics or comment.startswith("BYX"))
+                    and deal.entry in {"in", "inout"}
+                    and deal_time is not None
+                    and deal_time >= created_at - timedelta(seconds=60)
+                ):
+                    has_matching_entry = True
+                    break
+            if has_matching_entry:
                 continue
 
             self.journal.release_execution_symbol(proposal_id)
@@ -787,8 +836,8 @@ class MT5TradeSynchronizer:
                     "reconciled_at": now.isoformat(),
                     "symbol": XAUUSD_CANONICAL,
                     "reason": (
-                        "Fresh MT5 snapshot contains no XAUUSD position or pending "
-                        "order; historical journal reconciliation is independent."
+                        "Aged MT5 snapshot shows no XAUUSD position or pending order "
+                        "and no matching broker entry deal was found."
                     ),
                 },
             )
