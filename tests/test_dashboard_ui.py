@@ -15,9 +15,10 @@ def test_trading_dashboard_inline_javascript_has_valid_template_literals():
     assert "\\${" not in html
     assert "api(`/candles?timeframe=${encodeURIComponent(tf)}&count=180`)" in html
 
-def test_mock_dashboard_account_is_readable_under_mt5_demo_environment(tmp_path):
+def test_mock_dashboard_account_is_readable_under_mt5_demo_environment(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
+    from gie.config import Settings
     from gie.trading.broker import BrokerError, MockBroker
     from gie.trading.dashboard import dashboard_app, reset_dashboard_state
     from gie.trading.journal import TradeJournal
@@ -29,6 +30,16 @@ def test_mock_dashboard_account_is_readable_under_mt5_demo_environment(tmp_path)
         async def get_candles(self, symbol: str, timeframe: str = "M15", count: int = 120):
             raise BrokerError("MT5 M15 candles are stale")
 
+    settings = Settings(
+        _env_file=None,
+        broker_type="mt5_demo",
+        mt5_server="MetaQuotes-Demo",
+        mt5_symbol="XAUUSD",
+        api_read_token="unit-test-read-token",
+        journal_backend="sqlite",
+        journal_sqlite_path=tmp_path / "dashboard-settings.db",
+    )
+    monkeypatch.setattr("gie.trading.dashboard.get_settings", lambda: settings)
     broker = StaleQuoteBroker()
     journal = TradeJournal(
         backend="sqlite",
@@ -36,7 +47,10 @@ def test_mock_dashboard_account_is_readable_under_mt5_demo_environment(tmp_path)
     )
     reset_dashboard_state(broker=broker, journal=journal)
     try:
-        with TestClient(dashboard_app) as client:
+        with TestClient(
+            dashboard_app,
+            headers={"Authorization": "Bearer unit-test-read-token"},
+        ) as client:
             assert client.get("/api/v1/account").status_code == 200
             assert client.get("/api/v1/price").status_code == 503
             assert client.get("/api/v1/candles").status_code == 503

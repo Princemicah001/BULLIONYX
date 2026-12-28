@@ -30,13 +30,17 @@ async def test_demo_connection_fails_closed_when_account_mode_is_unavailable(mon
 
 def test_connection_endpoint_reports_read_only_market_telemetry(monkeypatch,tmp_path):
     settings=Settings(_env_file=None,broker_type="mock",mt5_symbol="XAUUSD",
+        api_read_token="unit-test-read-token",
         journal_backend="sqlite",journal_sqlite_path=tmp_path/"trading.db")
     monkeypatch.setattr("gie.trading.dashboard.get_settings",lambda:settings)
     broker=MockBroker()
     journal=TradeJournal(backend="sqlite",sqlite_path=tmp_path/"journal.db")
     reset_dashboard_state(broker=broker,journal=journal)
     try:
-        with TestClient(dashboard_app) as client:
+        with TestClient(
+            dashboard_app,
+            headers={"Authorization": "Bearer unit-test-read-token"},
+        ) as client:
             response=client.get("/api/v1/connection")
         assert response.status_code==200
         body=response.json()

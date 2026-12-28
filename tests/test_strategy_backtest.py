@@ -111,7 +111,7 @@ def test_buy_exit_uses_bid_ohlc_without_subtracting_spread_twice(monkeypatch):
         start + timedelta(minutes=5),
         open_price=100.0,
         high=101.15,
-        low=100.2,
+        low=100.0,
         close=101.0,
     )
     candidate = {

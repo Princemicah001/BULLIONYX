@@ -384,7 +384,8 @@ def test_risk_engine_margin_exposure_and_hard_rejections():
 
 
 @pytest.mark.asyncio
-async def test_journal_sqlite_proposals_metrics_and_json_safety(tmp_path):
+async def test_journal_sqlite_proposals_metrics_and_json_safety(tmp_path, monkeypatch):
+    monkeypatch.setattr("gie.trading.journal.get_settings", lambda: _make_settings())
     journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "j.db")
     prop = _make_proposal(lots=0.05, risk_usd=50.0)
     journal.save_proposal(prop)
@@ -451,13 +452,22 @@ async def test_decision_exact_lot_sizing_and_execution_lifecycle(tmp_path):
     assert len(pos_list) == 1
     assert pos_list[0].sl is not None and pos_list[0].sl > rec.entry_price
 
-    # Close by hitting TP and reconcile deal history
+    # Close by hitting TP. The monitor does not infer closure from a missing
+    # position; the read-only history synchronizer requires broker exit-deal
+    # evidence before updating the durable journal.
     broker.set_price(rec.take_profit + 5.0)
-    reconciled = await exec_engine.monitor_positions()
-    assert len(reconciled) == 1
-    assert reconciled[0].status == TradeStatus.CLOSED
-    assert reconciled[0].close_price is not None
-    assert reconciled[0].pnl_usd is not None and reconciled[0].pnl_usd > 0
+    from gie.trading.mt5_sync import MT5TradeSynchronizer
+    sync_status = await MT5TradeSynchronizer(
+        broker=broker,
+        journal=journal,
+        settings=settings,
+    ).sync_once()
+    assert sync_status["status"] == "healthy"
+    reconciled = await journal.get_by_id(rec.trade_id)
+    assert reconciled is not None
+    assert reconciled.status == TradeStatus.CLOSED
+    assert reconciled.close_price is not None
+    assert reconciled.pnl_usd is not None and reconciled.pnl_usd > 0
 
 
 @pytest.mark.asyncio
@@ -517,6 +527,7 @@ def test_dashboard_api_full_lifecycle(tmp_path, monkeypatch, request):
     # a developer's local .env, which may correctly select a real MT5 demo account.
     monkeypatch.setenv("BROKER_TYPE", "mock")
     monkeypatch.setenv("AI_TRADER_ENABLED", "false")
+    monkeypatch.setenv("API_AUTH_TOKEN", "unit-test-admin-token")
     from gie.config import get_settings
     get_settings.cache_clear()
     request.addfinalizer(get_settings.cache_clear)
@@ -529,7 +540,10 @@ def test_dashboard_api_full_lifecycle(tmp_path, monkeypatch, request):
     journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "dash.db")
     reset_dashboard_state(broker=broker, journal=journal)
 
-    client = TestClient(dashboard_app)
+    client = TestClient(
+        dashboard_app,
+        headers={"Authorization": "Bearer unit-test-admin-token"},
+    )
     assert client.get("/health").status_code == 200
     assert client.get("/api/v1/account").status_code == 200
     px = client.get("/api/v1/price").json()

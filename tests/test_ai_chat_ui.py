@@ -9,7 +9,7 @@ def test_ai_console_matches_trading_backend_contract():
     assert "context_items:atts.map" in html
     assert "typeof data.answer === 'string'" in html
     assert "await apiDelete(ENDPOINTS.history)" in html
-    assert "new WebSocket(url)" in html
+    assert "new WebSocket(url,protocols)" in html
     assert "Image file" not in html
     assert "Approved · not executed" in html
 

@@ -901,8 +901,8 @@ class TradeJournal:
                 ).fetchone()
                 if active is None:
                     conn.execute(
-                        "UPDATE trade_execution_claims SET status='blocked_symbol_busy',updated_at=%s WHERE proposal_id=%s",
-                        (now, proposal_id),
+                        "DELETE FROM trade_execution_claims WHERE proposal_id=%s",
+                        (proposal_id,),
                     )
                     return False
                 return True
@@ -924,8 +924,8 @@ class TradeJournal:
             )
             if active.rowcount != 1:
                 conn.execute(
-                    "UPDATE trade_execution_claims SET status=?,updated_at=? WHERE proposal_id=?",
-                    ("blocked_symbol_busy", _iso(now), proposal_id),
+                    "DELETE FROM trade_execution_claims WHERE proposal_id=?",
+                    (proposal_id,),
                 )
                 return False
             return True

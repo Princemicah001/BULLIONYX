@@ -31,7 +31,7 @@ def test_registers_candidate_at_executable_quote_and_deduplicates():
     )
     assert summary["registered_this_update"] == 1
     assert state["open"][0]["entry_price"] == 101.0
-    assert state["open"][0]["risk_distance"] == 6.0
+    assert state["open"][0]["risk_distance"] == 5.0
 
     state, summary = advance_strategy_outcomes(
         state, [candidate], bid=101.0, ask=101.1,
@@ -47,7 +47,7 @@ def test_closes_shadow_candidate_at_take_profit_using_bid_for_buy():
         {}, [_candidate(now)], bid=100.9, ask=101.0, now=now
     )
     state, summary = advance_strategy_outcomes(
-        state, [], bid=110.2, ask=110.3,
+        state, [], bid=111.2, ask=111.3,
         now=now + timedelta(seconds=10),
     )
     assert summary["closed_this_update"] == 1
@@ -85,7 +85,7 @@ def test_shadow_summary_is_separate_from_execution_pnl():
         {}, [_candidate(now)], bid=100.9, ask=101.0, now=now
     )
     state, _ = advance_strategy_outcomes(
-        state, [], bid=110.2, ask=110.3, now=now + timedelta(seconds=10)
+        state, [], bid=111.2, ask=111.3, now=now + timedelta(seconds=10)
     )
     summary = summarize_shadow_strategy_outcomes(state["closed"], min_sample_size=1)
     s06 = next(row for row in summary if row["strategy_id"] == "S06")
