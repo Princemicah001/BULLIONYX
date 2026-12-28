@@ -26,8 +26,10 @@ The launcher starts/checks PostgreSQL, starts or reuses the MetaTrader 5 termina
 and local RPyC bridge through `scripts/mt5_bridge.py`, then starts the research
 API and dashboard. It does **not** start trading automatically. Open the
 dashboard and explicitly select **Start AutoTrading** after reviewing the
-account and risk state. The dashboard performs the live MT5, market-data and
-Groq preflight before enabling autonomous order execution.
+account and risk state. The dashboard verifies the MT5 demo account, terminal
+permissions, XAUUSD quote/history and deterministic risk preflight. In the
+deterministic Strategy Brain profile, Groq is not required for entries; Groq
+remains a separate dependency for AI chat and other LLM-assisted features.
 
 Autonomous trading runs continuously in the dashboard service until you stop it.
 Closing the browser does not stop it. Stopping/restarting the dashboard service
