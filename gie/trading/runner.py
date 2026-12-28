@@ -475,7 +475,15 @@ class AutonomousTrader:
                 })
             self.journal.set_state("xau_strategy_brain_state", result)
             self.journal.set_state("xau_strategy_brain_health", result["scanner_health"])
+            prior_capacity_waiting = self.status.strategy_brain.get(
+                "capacity_waiting", []
+            )
+            if not isinstance(prior_capacity_waiting, list):
+                prior_capacity_waiting = []
             self.status.strategy_brain = {
+                "capacity_waiting": prior_capacity_waiting,
+                "capacity_waiting_count": len(prior_capacity_waiting),
+                "execution_mode": "deterministic_strategy_radar",
                 "catalogue_size": result.get("catalogue_size", 0),
                 "active_rule_count": result.get("active_rule_count", 0),
                 "candidate_count": len(result.get("candidates", [])),
