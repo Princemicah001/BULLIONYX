@@ -197,3 +197,17 @@ def test_mt5_connection_endpoint_requires_login_terminal_and_fresh_gold_data():
     assert "REQUIRE_HUMAN_APPROVAL must be false for unattended execution" in route
     assert 'execution_blockers' in route
     assert 'and not settings.allow_live_trading' not in route
+
+def test_unattended_runner_rejects_required_human_approval():
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "gie"
+        / "trading"
+        / "dashboard.py"
+    ).read_text(encoding="utf-8")
+    start = source.index('@dashboard_app.post("/api/v1/runner/start")')
+    end = source.index('@dashboard_app.post("/api/v1/runner/stop")', start)
+    route = source[start:end]
+
+    assert "if settings.require_human_approval:" in route
+    assert "REQUIRE_HUMAN_APPROVAL=false" in route
