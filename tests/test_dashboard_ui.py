@@ -239,3 +239,37 @@ def test_all_destructive_dashboard_actions_use_slide_confirmation_not_browser_di
     assert "requestTerminateConfirmation()" in terminate_action
     assert "window.confirm(" not in stop_action
     assert "window.confirm(" not in terminate_action
+
+
+def test_chart_uses_landscape_frame_responsive_layout_and_cinema_mode():
+    html = (
+        Path(__file__).resolve().parents[1]
+        / "gie"
+        / "trading"
+        / "dashboard.html"
+    ).read_text(encoding="utf-8")
+
+    assert "aspect-ratio: 1.48 / 1" in html
+    assert "#chartPanel:fullscreen" in html
+    assert "#chartPanel.is-cinema" in html
+    assert "function exitChartCinemaFallback()" in html
+    assert "navigationUI:'hide'" in html
+    assert "@media (min-width: 1024px) and (max-width: 1279px)" in html
+    assert "@media (max-width: 640px)" in html
+    assert "env(safe-area-inset-left)" in html
+    assert "height: clamp(420px, 66svh, 560px)" in html
+    assert "aria-label=\"Cinema mode\"" in html
+
+
+def test_launcher_stop_service_avoids_unbound_local_and_rejects_stale_connection_api():
+    launcher = (
+        Path(__file__).resolve().parents[1] / "launch.sh"
+    ).read_text(encoding="utf-8")
+
+    assert 'local name="$1"\\n  local pidfile="$PID_DIR/$name.pid"' in launcher
+    assert 'local name="$1" pidfile="$PID_DIR/$name.pid"' not in launcher
+    assert 'required_fields = (' in launcher
+    assert '"session_ready"' in launcher
+    assert '"login_verified"' in launcher
+    assert '"terminal_connected"' in launcher
+    assert "Dashboard connection endpoint is outdated/incomplete" in launcher
