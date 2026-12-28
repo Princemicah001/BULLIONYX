@@ -453,6 +453,9 @@ async def connection_status():
         "live_trading_supported_by_app": False,
         "human_approval_required": bool(settings.require_human_approval),
         "demo_writes_enabled": os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower() in {"1", "true", "yes", "on"},
+        "autonomous_demo_enabled": _autonomous_demo_enabled(),
+        "ai_trader_enabled": bool(settings.ai_trader_enabled),
+        "emergency_shutdown": bool(settings.emergency_shutdown or get_journal().get_state("emergency_shutdown", False)),
         "trading_ready": False,
         "last_error": _broker_last_error,
     }
@@ -495,7 +498,9 @@ async def connection_status():
             and spec.trade_allowed
             and not settings.allow_live_trading
             and result["demo_writes_enabled"]
-            and not settings.emergency_shutdown
+            and result["autonomous_demo_enabled"]
+            and result["ai_trader_enabled"]
+            and not result["emergency_shutdown"]
         )
         result.update({
             "status": "connected" if session_ready else "degraded",
