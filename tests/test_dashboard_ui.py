@@ -73,3 +73,37 @@ def test_mt5_demo_execution_guard_still_requires_real_demo_broker():
     assert 'settings.broker_type != "mt5_demo"' in guard
     assert "isinstance(broker, MT5Broker)" in guard
     assert 'getattr(broker, "demo_only", False)' in guard
+
+
+def test_dashboard_health_is_liveness_only_and_does_not_connect_to_mt5_or_journal(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from gie.config import Settings
+    from gie.trading.dashboard import dashboard_app, reset_dashboard_state
+
+    settings = Settings(
+        _env_file=None,
+        broker_type="mt5_demo",
+        mt5_server="MetaQuotes-Demo",
+        journal_backend="sqlite",
+        journal_sqlite_path=tmp_path / "health.db",
+    )
+    monkeypatch.setattr("gie.trading.dashboard.get_settings", lambda: settings)
+
+    def must_not_be_called(*args, **kwargs):
+        raise AssertionError("Liveness check must not initialise MT5 or access the journal.")
+
+    monkeypatch.setattr("gie.trading.dashboard.get_broker", must_not_be_called)
+    monkeypatch.setattr("gie.trading.dashboard.get_journal", must_not_be_called)
+    reset_dashboard_state()
+    try:
+        with TestClient(dashboard_app) as client:
+            response = client.get("/health")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] == "ok"
+        assert body["service"] == "bullionyx-dashboard"
+        assert body["broker_connected"] is False
+        assert body["broker_type"] == "mt5_demo"
+    finally:
+        reset_dashboard_state()
