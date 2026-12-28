@@ -2475,7 +2475,14 @@ function connectWS() {
     }
   };
   ws.onclose = () => {
-    setConnected(false);
+    // A WebSocket transport drop does not prove the MT5 broker is offline.
+    // Keep broker connectivity driven by the REST/connection heartbeat and
+    // show the stream's own reconnecting state beside the chart.
+    const feed = document.getElementById('chartFeedStatus');
+    if (feed) {
+      feed.innerHTML = '<span class="dot off"></span> Market stream disconnected · reconnecting';
+      feed.removeAttribute('title');
+    }
     scheduleWSReconnect();
   };
   ws.onerror = () => {
