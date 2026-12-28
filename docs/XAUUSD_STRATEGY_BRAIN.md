@@ -121,6 +121,8 @@ The radar reports a distinct `BLOCKED_SPREAD` state for the spread-sensitive M5/
 
 S04 emits a trigger only when its 20/50/190 EMA alignment is newly established. It does not create a new entry on every H1 close while the same EMA stack persists.
 
+When all configured position slots are occupied, fresh triggers are recorded as `waiting_for_position_capacity`, with the open/pending counts and a retry timestamp. The runner retries the same event when a slot frees, but only while the completed-bar source remains fresh. Capacity waits are visible in runner status and the activity feed.
+
 ## Market-data and macro overlays
 
 The free-source ingestion layer adds official central-bank/statistical RSS and BLS macro observations, while retaining FRED, CFTC and GDELT. Refresh schedules are independent of the trade loop. Provider failures are recorded as degraded or unavailable, not silently treated as zero values or unchanged live conditions.
