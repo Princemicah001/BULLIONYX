@@ -83,6 +83,8 @@ MT5_TERMINAL_EXE="$(cfg MT5_TERMINAL_EXE)"
 MT5_SERVER_EXE="$(cfg MT5_SERVER_EXE)"
 WINE_BIN_CFG="$(cfg WINE_BIN)"
 DASHBOARD_HOST="$(cfg BULLIONYX_DASHBOARD_HOST)"; DASHBOARD_HOST="${DASHBOARD_HOST:-127.0.0.1}"
+DASHBOARD_CHECK_HOST="$DASHBOARD_HOST"
+case "$DASHBOARD_CHECK_HOST" in 0.0.0.0|"::"|"[::]") DASHBOARD_CHECK_HOST=127.0.0.1 ;; esac
 DASHBOARD_PORT="$(cfg BULLIONYX_DASHBOARD_PORT)"; DASHBOARD_PORT="${DASHBOARD_PORT:-8001}"
 RAG_HOST="$(cfg BULLIONYX_RAG_HOST)"; RAG_HOST="${RAG_HOST:-127.0.0.1}"
 RAG_PORT="$(cfg BULLIONYX_RAG_PORT)"; RAG_PORT="${RAG_PORT:-8000}"
@@ -527,7 +529,7 @@ start_stack() {
     return 1
   fi
   echo "BULLIONYX: verifying terminal login, demo server identity and live XAUUSD feed..."
-  if ! wait_mt5_session "http://$DASHBOARD_HOST:$DASHBOARD_PORT/api/v1/connection" "$expected_server" 240; then
+  if ! wait_mt5_session "http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/api/v1/connection" "$expected_server" 240; then
     echo "MT5 session did not synchronize. Automation remains blocked; inspect dashboard and MT5 logs." >&2
     return 1
   fi
