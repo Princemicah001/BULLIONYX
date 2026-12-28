@@ -64,10 +64,7 @@ open positions remain at the broker with their existing SL/TP. The MT5 desktop
 terminal is left open for inspection. Keep the dashboard bound to localhost;
 do not expose its unauthenticated REST/websocket interface through a public tunnel.
 
-The dashboard performs the full broker, market-data and Groq preflight when
-you press **Start AutoTrading**. The old time-limited trial command is not part
-of the production launch path; see [AUTONOMOUS_TRADING.md](AUTONOMOUS_TRADING.md)
-for the persistent operating procedure.
+The dashboard verifies the MT5 demo account, terminal permissions, XAUUSD quote/history and deterministic risk gates when you press **Start AutoTrading**. In the deterministic Strategy Brain profile, Groq is not required to generate or approve entries; it remains a separate dependency for AI chat and other LLM features. The old time-limited trial command is not part of the production launch path; see [AUTONOMOUS_TRADING.md](AUTONOMOUS_TRADING.md) for the persistent operating procedure.
 
 ## What is included
 
