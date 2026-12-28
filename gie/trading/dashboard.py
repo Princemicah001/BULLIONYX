@@ -490,19 +490,32 @@ async def connection_status():
         )
         terminal_trade_allowed = bool(terminal.get("trade_allowed"))
         terminal_tradeapi_disabled = bool(terminal.get("tradeapi_disabled", True))
-        trading_ready = bool(
-            session_ready
-            and account.trade_allowed
-            and terminal_trade_allowed
-            and not terminal_tradeapi_disabled
-            and spec.trade_allowed
-            and not settings.allow_live_trading
-            and result["demo_writes_enabled"]
-            and result["autonomous_demo_enabled"]
-            and result["ai_trader_enabled"]
-            and not result["emergency_shutdown"]
-        )
+        execution_blockers: list[str] = []
+        if not session_ready:
+            execution_blockers.append("MT5 demo account, terminal login or fresh XAUUSD data is not synchronized")
+        if not account.trade_allowed:
+            execution_blockers.append("MT5 account trade permission is disabled")
+        if not terminal_trade_allowed:
+            execution_blockers.append("MT5 terminal Algo Trading permission is disabled")
+        if terminal_tradeapi_disabled:
+            execution_blockers.append("MT5 terminal trade API is disabled")
+        if not spec.trade_allowed:
+            execution_blockers.append("XAUUSD is not tradeable on this account")
+        if settings.allow_live_trading:
+            execution_blockers.append("ALLOW_LIVE_TRADING must remain false")
+        if not result["demo_writes_enabled"]:
+            execution_blockers.append("BULLIONYX_ENABLE_DEMO_TRADING must be true")
+        if not result["autonomous_demo_enabled"]:
+            execution_blockers.append("BULLIONYX_ENABLE_AUTONOMOUS_DEMO must be true")
+        if not result["ai_trader_enabled"]:
+            execution_blockers.append("AI_TRADER_ENABLED must be true")
+        if result["human_approval_required"]:
+            execution_blockers.append("REQUIRE_HUMAN_APPROVAL must be false for unattended execution")
+        if result["emergency_shutdown"]:
+            execution_blockers.append("Emergency shutdown is active")
+        trading_ready = bool(session_ready and not execution_blockers)
         result.update({
+            "execution_blockers": execution_blockers,
             "status": "connected" if session_ready else "degraded",
             "session_ready": session_ready,
             "system_linked": session_ready,
@@ -556,10 +569,7 @@ async def connection_status():
                 "or fresh XAUUSD market data has not completed."
             )
         elif not trading_ready:
-            result["last_error"] = (
-                "MT5 demo session is synchronized; order execution remains disabled because "
-                "account/terminal Algo Trading permissions or demo safety settings are not ready."
-            )
+            result["last_error"] = "MT5 demo session is synchronized, but unattended execution is blocked: " + "; ".join(execution_blockers)
     except Exception as exc:
         result["status"] = "degraded"
         result["last_error"] = f"{type(exc).__name__}: {exc}"
