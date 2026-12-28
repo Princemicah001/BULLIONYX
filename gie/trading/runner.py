@@ -1376,7 +1376,26 @@ class AutonomousTrader:
                     return cycle_summary
 
             daily_loss = await self.journal.get_daily_loss_usd()
-            peak_eq = self.journal.update_peak_equity(account.equity, account=account)
+            if self.auto_execute:
+                # Autonomous execution maintains the persistent account high-water mark.
+                peak_eq = self.journal.update_peak_equity(account.equity, account=account)
+            else:
+                # Read-only dry-runs must not initialise or advance persistent risk state.
+                # Use the account-scoped high-water mark when one already exists, otherwise
+                # use current equity in memory for this cycle's drawdown calculation.
+                account_scope = self.journal.account_scope_id(account)
+                peak_key = (
+                    self.journal.account_state_key("peak_equity", account)
+                    if account_scope
+                    else "peak_equity"
+                )
+                stored_peak = self.journal.get_state(peak_key, None)
+                try:
+                    stored_peak_value = float(stored_peak or 0.0)
+                except (TypeError, ValueError):
+                    stored_peak_value = 0.0
+                peak_eq = max(0.0, float(account.equity), stored_peak_value)
+
             can_trade, halt_reason = self.execution.risk.can_trade_today(
                 account=account,
                 daily_loss_usd=daily_loss,
@@ -1387,23 +1406,26 @@ class AutonomousTrader:
                 # A realised daily-loss or equity-drawdown threshold blocks
                 # new entries, but the runner remains alive to monitor and
                 # protect any existing session-owned position.
-                prior_reason = self.journal.get_state("ai_risk_pause_reason", None)
-                self.journal.set_state("ai_pause_entries", True)
-                self.journal.set_state("ai_risk_pause_reason", halt_reason)
+                if self.auto_execute:
+                    prior_reason = self.journal.get_state("ai_risk_pause_reason", None)
+                    self.journal.set_state("ai_pause_entries", True)
+                    self.journal.set_state("ai_risk_pause_reason", halt_reason)
+                    if prior_reason != halt_reason:
+                        record_activity(self.journal, {
+                            "category": "RISK_CONTROL",
+                            "title": "New entries paused by account drawdown protection",
+                            "message": (
+                                f"{halt_reason} Existing XAUUSD positions continue to be monitored; "
+                                "broker-side SL/TP and deterministic trailing logic remain active."
+                            ),
+                            "status": "paused",
+                        })
                 self.status.last_error = halt_reason
                 cycle_summary["entry_scanning"] = "paused_by_risk_limit"
                 cycle_summary["risk_pause_reason"] = halt_reason
-                cycle_summary["position_management"] = "still_active"
-                if prior_reason != halt_reason:
-                    record_activity(self.journal, {
-                        "category": "RISK_CONTROL",
-                        "title": "New entries paused by account drawdown protection",
-                        "message": (
-                            f"{halt_reason} Existing XAUUSD positions continue to be monitored; "
-                            "broker-side SL/TP and deterministic trailing logic remain active."
-                        ),
-                        "status": "paused",
-                    })
+                cycle_summary["position_management"] = (
+                    "still_active" if self.auto_execute else "skipped_read_only_dry_run"
+                )
                 self.status.cycles_completed += 1
                 self.status.last_cycle_at = now.isoformat()
                 return cycle_summary
@@ -1501,11 +1523,12 @@ class AutonomousTrader:
                         if not priority_ready or priority_used:
                             continue
                         priority_used = True
-                        self.journal.set_state("xau_strategy_brain_review_attempt", {
-                            "at": now.isoformat(),
-                            "keys": priority_keys,
-                            "reason": "fresh_unreviewed_strategy_trigger",
-                        })
+                        if self.auto_execute:
+                            self.journal.set_state("xau_strategy_brain_review_attempt", {
+                                "at": now.isoformat(),
+                                "keys": priority_keys,
+                                "reason": "fresh_unreviewed_strategy_trigger",
+                            })
                     if st.value in active_setup_types:
                         continue
                     self._last_eval[(sym, st)] = now
