@@ -286,3 +286,24 @@ def test_no_setup_evaluation_key_advances_with_new_completed_bar():
         first["strategy_evaluations"]["S19"]["evaluation_key"]
         != second["strategy_evaluations"]["S19"]["evaluation_key"]
     )
+
+
+
+def test_timeframe_refresh_bucket_uses_mt5_server_utc_offset():
+    h4_before = datetime(2026, 12, 28, 1, 59, tzinfo=timezone.utc)
+    h4_after = datetime(2026, 12, 28, 2, 0, tzinfo=timezone.utc)
+
+    # A UTC+2 broker starts a new H4 candle at 04:00 server time = 02:00 UTC.
+    assert brain.timeframe_bucket(h4_before, "H4", 2.0) != brain.timeframe_bucket(
+        h4_after, "H4", 2.0
+    )
+    # A UTC-only bucket would not notice this broker rollover.
+    assert brain.timeframe_bucket(h4_before, "H4", 0.0) == brain.timeframe_bucket(
+        h4_after, "H4", 0.0
+    )
+
+    d1_before = datetime(2026, 12, 28, 21, 59, tzinfo=timezone.utc)
+    d1_after = datetime(2026, 12, 28, 22, 0, tzinfo=timezone.utc)
+    assert brain.timeframe_bucket(d1_before, "D1", 2.0) != brain.timeframe_bucket(
+        d1_after, "D1", 2.0
+    )
