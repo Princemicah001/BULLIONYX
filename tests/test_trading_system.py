@@ -939,7 +939,7 @@ def test_deterministic_autonomous_demo_profile_enables_radar_execution_and_3r():
     assert demo.max_simultaneous_positions == 2
     assert demo.max_positions_per_symbol == 2
     assert demo.max_total_exposure_pct == 10.0
-    assert demo.autonomous_demo_max_lot_per_trade == 0.50
+    assert "autonomous_demo_max_lot_per_trade" not in demo.model_fields
     assert demo.autonomous_demo_max_free_margin_utilization_pct == 80.0
     assert demo.min_risk_reward_ratio == 3.0
     assert demo.daily_profit_target_pct == 0.0
@@ -1034,7 +1034,7 @@ def test_autonomous_demo_uses_live_free_margin_with_twenty_percent_reserve():
     result = RiskEngine(demo).check_proposal(proposal, account)
     assert result.passed, result.violations
     assert result.exposure_limit_usd == pytest.approx(9800.0)
-    assert result.total_exposure_usd == pytest.approx(9795.0)
+    assert result.exposure_used_usd == pytest.approx(9795.0)
 
     oversized = _make_proposal(
         entry=2650.0,
@@ -1050,7 +1050,7 @@ def test_autonomous_demo_uses_live_free_margin_with_twenty_percent_reserve():
     assert any("Risk per trade" in item for item in rejected.violations)
 
 
-def test_autonomous_demo_allows_half_lot_when_balance_risk_and_margin_allow():
+def test_autonomous_demo_sizes_position_from_live_balance_risk_and_margin():
     demo = _make_settings(
         broker_type="mt5_demo",
         max_risk_per_trade_pct=0.25,
@@ -1058,19 +1058,43 @@ def test_autonomous_demo_allows_half_lot_when_balance_risk_and_margin_allow():
     )
     apply_autonomous_demo_profile(demo)
     account = _make_account(equity=100000.0)
+
+    entry = 2650.0
+    stop_loss = 2649.74
+    take_profit = 2650.78
+    contract_size = 100.0
+    lot_step = 0.01
+    stop_distance = abs(entry - stop_loss)
+
+    risk_budget = account.balance * demo.max_risk_per_trade_pct / 100.0
+    risk_lot_ceiling = risk_budget / (stop_distance * contract_size)
+    margin_budget = (
+        account.free_margin
+        * demo.autonomous_demo_max_free_margin_utilization_pct
+        / 100.0
+    )
+    margin_per_lot = entry * contract_size / account.leverage
+    margin_lot_ceiling = margin_budget / margin_per_lot
+    calculated_lots = (
+        math.floor(min(risk_lot_ceiling, margin_lot_ceiling) / lot_step)
+        * lot_step
+    )
+
     proposal = _make_proposal(
-        entry=2650.0,
-        sl=2649.74,
-        tp=2650.78,
-        lots=0.50,
-        risk_usd=13.0,
+        entry=entry,
+        sl=stop_loss,
+        tp=take_profit,
+        lots=calculated_lots,
+        risk_usd=calculated_lots * stop_distance * contract_size,
         rr=3.0,
     )
 
     result = RiskEngine(demo).check_proposal(proposal, account)
     assert result.passed, result.violations
-    assert result.max_position_size_lots == pytest.approx(0.50)
-    assert result.adjusted_position_size_lots == pytest.approx(0.50)
+    expected_risk_ceiling = math.floor(risk_lot_ceiling / lot_step) * lot_step
+    assert result.max_position_size_lots == pytest.approx(expected_risk_ceiling)
+    assert result.adjusted_position_size_lots == pytest.approx(calculated_lots)
+    assert calculated_lots > 1.0
 
 
 def test_daily_loss_cap_uses_persisted_day_start_equity():
