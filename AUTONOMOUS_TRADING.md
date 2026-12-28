@@ -128,6 +128,8 @@ The configured spread, slippage, minimum reward/risk, quote freshness, broker pe
 
 **Emergency Stop** — Immediately halts autonomous activity and blocks new entries. It does not submit forced close orders. Inspect all open MT5 positions and their broker-side protection directly.
 
+**Terminate entire engine** — Shuts down the foreground supervisor and all BULLIONYX-owned local services, including dashboard, APIs, an owned PostgreSQL Compose service, MT5 bridge and manager-owned MT5 terminal. It is equivalent to Ctrl+C in the launcher terminal. It does not force-close broker positions.
+
 A stop-loss is not a guarantee against gaps, execution slippage, broker outages or other market risks. Keep the terminal, bridge, network and computer running while the engine is active.
 
 ## 8. Stop the platform
