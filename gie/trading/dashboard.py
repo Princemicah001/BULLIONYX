@@ -950,6 +950,29 @@ async def runner_status():
     return status
 
 
+@dashboard_app.get("/api/v1/strategy/radar/history")
+async def strategy_radar_history(limit: int = 100):
+    """Return persisted per-strategy evaluation events for audit and diagnosis."""
+    journal = get_journal()
+    history = journal.get_state("xau_strategy_brain_evaluation_history", [])
+    if not isinstance(history, list):
+        history = []
+    requested_limit = max(1, min(1500, int(limit)))
+    summary = journal.get_state(
+        "xau_strategy_brain_evaluation_history_summary", {}
+    )
+    if not isinstance(summary, dict):
+        summary = {}
+    return {
+        "symbol": "XAUUSD",
+        "retained_events": len(history),
+        "returned_events": min(requested_limit, len(history)),
+        "retention_limit": 1500,
+        "summary": summary,
+        "events": history[-requested_limit:],
+    }
+
+
 @dashboard_app.post("/api/v1/runner/start")
 async def runner_start(req: RunnerStartRequest):
     settings = get_settings()
