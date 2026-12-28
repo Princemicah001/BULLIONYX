@@ -223,20 +223,22 @@ class Settings(BaseSettings):
 def apply_autonomous_demo_profile(settings: Settings) -> Settings:
     """Apply the explicitly high-risk profile to unattended MT5 DEMO only.
 
-    At the minimum 1.5R reward/risk, a full winning trade at 15% risk returns
-    about 22.5% before costs; two consecutive wins compound to about +50%.
-    This is an aggressive demo experiment, not a forecast or calibrated edge.
+    The 1:2.5 minimum reward/risk means a full target win is 2.5 times the
+    initial stop risk. A 30% daily loss cap equals two 15% initial-risk losses
+    measured against that day's opening equity. These are demo-only experiments,
+    not forecasts or evidence of a calibrated trading edge.
     """
     if str(settings.broker_type).strip().lower() != "mt5_demo":
         return settings
 
     settings.autonomous_demo_risk_profile = "aggressive_50pct_daily_target"
     settings.max_risk_per_trade_pct = 15.0
-    settings.max_daily_loss_pct = 75.0
+    settings.max_daily_loss_pct = 30.0
     settings.max_drawdown_pct = 90.0
     settings.max_simultaneous_positions = 1
     settings.max_positions_per_symbol = 1
     settings.max_total_exposure_pct = 100.0
+    settings.min_risk_reward_ratio = max(float(settings.min_risk_reward_ratio), 2.5)
     settings.ai_min_confidence = max(float(settings.ai_min_confidence), 0.70)
     settings.daily_profit_target_pct = 50.0
     settings.require_strategy_confirmation = True

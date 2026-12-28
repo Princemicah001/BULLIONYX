@@ -850,11 +850,12 @@ def test_aggressive_autonomous_demo_profile_is_demo_only():
     apply_autonomous_demo_profile(demo)
     assert demo.autonomous_demo_risk_profile == "aggressive_50pct_daily_target"
     assert demo.max_risk_per_trade_pct == 15.0
-    assert demo.max_daily_loss_pct == 75.0
+    assert demo.max_daily_loss_pct == 30.0
     assert demo.max_drawdown_pct == 90.0
     assert demo.max_simultaneous_positions == 1
     assert demo.max_positions_per_symbol == 1
     assert demo.max_total_exposure_pct == 100.0
+    assert demo.min_risk_reward_ratio == 2.5
     assert demo.ai_min_confidence == 0.70
     assert demo.daily_profit_target_pct == 50.0
     assert demo.require_strategy_confirmation is True
@@ -885,27 +886,27 @@ def test_strategy_confirmation_requires_fresh_trigger_in_same_direction():
 def test_daily_loss_cap_uses_persisted_day_start_equity():
     settings = _make_settings(
         max_risk_per_trade_pct=15.0,
-        max_daily_loss_pct=75.0,
+        max_daily_loss_pct=30.0,
     )
     risk = RiskEngine(settings)
     account = _make_account(equity=300.0)
     proposal = _make_proposal(
-        entry=2650.0, sl=2640.0, tp=2665.0,
-        lots=0.01, risk_usd=10.0, rr=1.5,
+        entry=2650.0, sl=2640.0, tp=2675.0,
+        lots=0.01, risk_usd=10.0, rr=2.5,
     )
 
     result = risk.check_proposal(
         proposal,
         account,
-        daily_loss_usd=700.0,
+        daily_loss_usd=290.0,
         daily_loss_reference_equity=1000.0,
     )
-    assert result.daily_loss_limit_usd == pytest.approx(750.0)
+    assert result.daily_loss_limit_usd == pytest.approx(300.0)
     assert result.passed is True
 
     allowed, reason = risk.can_trade_today(
         account,
-        daily_loss_usd=700.0,
+        daily_loss_usd=290.0,
         daily_loss_reference_equity=1000.0,
     )
     assert allowed is True
