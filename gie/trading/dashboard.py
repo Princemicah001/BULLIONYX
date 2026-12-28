@@ -820,6 +820,8 @@ async def runner_status():
     status = runner.status.to_dict()
     task = runner._task
     status["running"] = bool(task is not None and not task.done())
+    status["stop_requested"] = bool(get_journal().get_state("ai_stop_session", False))
+    status["stopping"] = bool(status["running"] and status["stop_requested"])
     session = get_journal().get_state("ai_session_status", {})
     if isinstance(session, dict) and session.get("active") and not status["running"]:
         session.update({
@@ -1061,8 +1063,12 @@ async def runner_stop():
         ),
         "status": "stopping",
     })
+    task = runner._task
     return {
         **runner.status.to_dict(),
+        "running": bool(task is not None and not task.done()),
+        "stop_requested": True,
+        "stopping": bool(task is not None and not task.done()),
         "status": "stopping",
         "positions": "left_open_with_existing_broker_sl_tp",
     }
