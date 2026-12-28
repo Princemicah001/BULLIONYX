@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 from gie.config import get_settings
 from gie.trading.broker import MT5Broker, create_broker
 from gie.trading.journal import TradeJournal
+from gie.trading.mt5_sync import MT5TradeSynchronizer
 
 LOG = logging.getLogger("bullionyx.mt5_soak")
 
@@ -59,6 +60,7 @@ async def run_soak(hours: float, interval: float, reconnect_every: int, max_erro
     second_journal = TradeJournal()
     if journal.backend != second_journal.backend:
         raise RuntimeError("Journal backend changed between instances; refusing endurance run.")
+    synchronizer = MT5TradeSynchronizer(broker=broker, journal=journal, settings=settings)
 
     out_dir = settings.reports_dir / "soak"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -81,6 +83,9 @@ async def run_soak(hours: float, interval: float, reconnect_every: int, max_erro
     try:
         await broker.connect()
         initial_account = await broker.get_account()
+        initial_sync = await synchronizer.sync_once()
+        if initial_sync.get("status") != "healthy":
+            raise RuntimeError(f"MT5 history sync is not healthy: {initial_sync}")
         if str(initial_account.server or "").casefold() != str(settings.mt5_server or "").casefold():
             raise RuntimeError(
                 f"Connected to unexpected MT5 server {initial_account.server!r}; "
@@ -93,6 +98,9 @@ async def run_soak(hours: float, interval: float, reconnect_every: int, max_erro
                     await broker.connect()
                     reconnects += 1
                 account = await broker.get_account()
+                sync_status = await synchronizer.sync_once()
+                if sync_status.get("status") != "healthy":
+                    raise RuntimeError(f"MT5 history sync is degraded: {sync_status}")
                 terminal = await broker.get_terminal_status()
                 quote = await broker.get_price("XAUUSD")
                 spec = await broker.get_instrument_spec("XAUUSD")
@@ -134,6 +142,7 @@ async def run_soak(hours: float, interval: float, reconnect_every: int, max_erro
                     "pending_orders": len(orders),
                     "history_deals_24h": len(deals),
                     "journal_backend": journal.backend,
+                    "mt5_history_sync": sync_status,
                     "terminal": terminal,
                     "orders_submitted_by_soak": 0,
                 })

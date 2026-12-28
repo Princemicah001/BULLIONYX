@@ -128,7 +128,9 @@ def test_remote_api_middleware_requires_valid_bearer_token():
     assert asyncio.run(request("203.0.113.10", [])) == 401
     assert asyncio.run(request("203.0.113.10", [(b"authorization", b"Bearer wrong")])) == 403
     assert asyncio.run(request("203.0.113.10", [(b"authorization", b"Bearer secret-token")])) == 200
-    assert asyncio.run(request("127.0.0.1", [])) == 200
+    assert asyncio.run(request("127.0.0.1", [(b"host", b"localhost:8001")])) == 200
+    # A loopback tunnel agent with a public Host must still authenticate.
+    assert asyncio.run(request("127.0.0.1", [(b"host", b"example.ngrok-free.app")])) == 401
 
 
 def test_remote_websocket_auth_accepts_bearer_subprotocol():

@@ -16,11 +16,25 @@ class LocalOrTokenAuthMiddleware:
 
     @staticmethod
     def _loopback(scope: dict[str, Any]) -> bool:
+        # Require BOTH a loopback TCP peer and a loopback Host header. A local
+        # tunnel/proxy may connect from 127.0.0.1 while forwarding a public Host;
+        # that request must not inherit the local bypass.
         client = scope.get("client")
         if not client or not client[0]:
             return False
+        host_header = ""
+        for key, value in scope.get("headers", []):
+            if key.lower() == b"host":
+                host_header = value.decode("latin-1").strip()
+                break
+        if not host_header:
+            return False
+        hostname = host_header.split(":", 1)[0].strip("[]").casefold()
+        host_is_loopback = hostname == "localhost"
         try:
-            return ipaddress.ip_address(str(client[0]).split("%", 1)[0]).is_loopback
+            host_is_loopback = host_is_loopback or ipaddress.ip_address(hostname).is_loopback
+            peer_is_loopback = ipaddress.ip_address(str(client[0]).split("%", 1)[0]).is_loopback
+            return bool(host_is_loopback and peer_is_loopback)
         except ValueError:
             return False
 
