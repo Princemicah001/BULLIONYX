@@ -763,7 +763,18 @@ async def get_account():
     acc = await broker.get_account()
     journal = get_journal()
     daily_loss = await journal.get_daily_loss_usd()
-    peak = journal.update_peak_equity(acc.equity, account=acc)
+    settings = get_settings()
+    autonomous_balance_profile = (
+        settings.broker_type == "mt5_demo"
+        and bool(getattr(settings, "autonomous_strategy_radar_execution", False))
+    )
+    peak_equity = (
+        None
+        if autonomous_balance_profile
+        else journal.update_peak_equity(acc.equity, account=acc)
+    )
+    risk_reference = "current_mt5_balance" if autonomous_balance_profile else "current_equity"
+    risk_reference_balance = float(acc.balance if autonomous_balance_profile else acc.equity)
     return {
         "login": acc.login,
         "balance": acc.balance,
@@ -778,7 +789,9 @@ async def get_account():
         "server": acc.server,
         "trade_allowed": acc.trade_allowed,
         "daily_loss_usd": daily_loss,
-        "peak_equity": peak,
+        "risk_reference": risk_reference,
+        "risk_reference_balance": round(risk_reference_balance, 2),
+        "peak_equity": peak_equity,
         "updated_at": acc.updated_at.isoformat() if acc.updated_at else None,
     }
 
@@ -2030,12 +2043,38 @@ async def _ai_operational_context() -> dict[str, Any]:
             "daily_loss_limit_pct": float(settings.max_daily_loss_pct),
             "daily_loss_cutoff_enabled": float(settings.max_daily_loss_pct) > 0,
             "max_drawdown_pct": float(settings.max_drawdown_pct),
+            "peak_drawdown_pause_enabled": float(settings.max_drawdown_pct) > 0,
+            "risk_reference": (
+                "current_mt5_balance"
+                if settings.broker_type == "mt5_demo"
+                and getattr(settings, "autonomous_strategy_radar_execution", False)
+                else "current_equity"
+            ),
             "strategy_radar_execution": bool(getattr(settings, "autonomous_strategy_radar_execution", False)),
             "autonomous_demo_risk_profile": str(settings.autonomous_demo_risk_profile),
             "groq_required_for_entries": not bool(getattr(settings, "autonomous_strategy_radar_execution", False)),
             "max_simultaneous_positions": int(settings.max_simultaneous_positions),
             "max_positions_per_symbol": int(settings.max_positions_per_symbol),
-            "max_total_exposure_pct": float(settings.max_total_exposure_pct),
+            "max_total_exposure_pct": (
+                None
+                if settings.broker_type == "mt5_demo"
+                and getattr(settings, "autonomous_strategy_radar_execution", False)
+                and str(settings.exposure_mode).lower() == "margin"
+                else float(settings.max_total_exposure_pct)
+            ),
+            "max_free_margin_utilization_pct": (
+                float(settings.autonomous_demo_max_free_margin_utilization_pct)
+                if settings.broker_type == "mt5_demo"
+                and getattr(settings, "autonomous_strategy_radar_execution", False)
+                and str(settings.exposure_mode).lower() == "margin"
+                else None
+            ),
+            "max_lot_per_trade": (
+                float(settings.autonomous_demo_max_lot_per_trade)
+                if settings.broker_type == "mt5_demo"
+                and getattr(settings, "autonomous_strategy_radar_execution", False)
+                else None
+            ),
             "max_spread_points": float(settings.max_spread_points),
             "max_scalp_spread_points": float(settings.max_scalp_spread_points),
             "mandatory_stop_loss": bool(settings.mandatory_stop_loss),

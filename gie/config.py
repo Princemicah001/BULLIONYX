@@ -151,16 +151,18 @@ class Settings(BaseSettings):
     ]
 
     # Risk management limits
-    max_risk_per_trade_pct: float = 1.0          # % of equity per trade
+    max_risk_per_trade_pct: float = 1.0          # % of risk capital per trade (live balance for autonomous demo)
     max_daily_loss_pct: float = 5.0              # % of equity per day
     max_drawdown_pct: float = 10.0               # % peak-to-trough equity drawdown halt
     max_simultaneous_positions: int = 3          # max open positions across all symbols
     max_positions_per_symbol: int = 2            # max open positions per symbol (enables setup + scalp)
-    max_total_exposure_pct: float = 20.0         # % of equity (margin-based by default)
+    max_total_exposure_pct: float = 20.0         # legacy aggregate cap outside autonomous demo profile
     daily_profit_target_pct: float = 0.0          # 0 disables; autonomous demo profile sets 50%
     require_strategy_confirmation: bool = False  # autonomous demo profile requires a fresh aligned radar trigger
     autonomous_strategy_radar_execution: bool = False  # direct, deterministic candidate-to-order path
     autonomous_demo_risk_profile: str = "standard"
+    autonomous_demo_max_lot_per_trade: float = 0.50  # soft ceiling; actual size is risk/margin constrained
+    autonomous_demo_max_free_margin_utilization_pct: float = 80.0  # retain at least 20% free margin
     exposure_mode: str = "margin"                # "margin" | "notional"
     min_risk_reward_ratio: float = 1.5           # minimum RR to accept
     max_spread_points: float = 50.0              # max spread in MT5 points (point=0.01 -> $0.50)
@@ -227,11 +229,12 @@ class Settings(BaseSettings):
 
 
 def apply_autonomous_demo_profile(settings: Settings) -> Settings:
-    """Configure deterministic Strategy Brain execution for MT5 DEMO only.
+    """Configure continuous deterministic Strategy Brain execution for MT5 DEMO only.
 
-    Radar entries do not depend on Groq. Only fresh, completed-bar TRIGGERED
-    candidates from active XAUUSD rules are eligible. Every proposal still
-    passes ExecutionEngine's independent broker, order, sizing and risk checks.
+    The live MT5 balance is the capital basis for per-trade sizing and exposure.
+    The historical peak-equity drawdown pause is disabled for this profile;
+    fresh quote, stop-loss, spread, slippage, exposure and broker execution
+    checks remain independently enforced for every order.
     """
     if str(settings.broker_type).strip().lower() != "mt5_demo":
         return settings
@@ -240,9 +243,19 @@ def apply_autonomous_demo_profile(settings: Settings) -> Settings:
     settings.autonomous_strategy_radar_execution = True
     settings.max_risk_per_trade_pct = 3.0
     settings.max_daily_loss_pct = 0.0
-    settings.max_drawdown_pct = 10.0
+    settings.max_drawdown_pct = 0.0
     settings.max_simultaneous_positions = 2
     settings.max_positions_per_symbol = 2
+    # Autonomous volume uses the tighter of the live-balance risk budget
+    # and broker free-margin budget, with a 0.50-lot per-order ceiling.
+    settings.autonomous_demo_max_lot_per_trade = min(
+        max(0.01, float(settings.autonomous_demo_max_lot_per_trade)),
+        0.50,
+    )
+    settings.autonomous_demo_max_free_margin_utilization_pct = min(
+        max(0.0, float(settings.autonomous_demo_max_free_margin_utilization_pct)),
+        80.0,
+    )
     settings.max_total_exposure_pct = min(max(0.0, float(settings.max_total_exposure_pct)), 10.0)
     settings.min_risk_reward_ratio = max(float(settings.min_risk_reward_ratio), 3.0)
     settings.daily_profit_target_pct = 0.0

@@ -935,10 +935,12 @@ def test_deterministic_autonomous_demo_profile_enables_radar_execution_and_3r():
     assert demo.autonomous_strategy_radar_execution is True
     assert demo.max_risk_per_trade_pct == 3.0
     assert demo.max_daily_loss_pct == 0.0
-    assert demo.max_drawdown_pct == 10.0
+    assert demo.max_drawdown_pct == 0.0
     assert demo.max_simultaneous_positions == 2
     assert demo.max_positions_per_symbol == 2
     assert demo.max_total_exposure_pct == 10.0
+    assert demo.autonomous_demo_max_lot_per_trade == 0.50
+    assert demo.autonomous_demo_max_free_margin_utilization_pct == 80.0
     assert demo.min_risk_reward_ratio == 3.0
     assert demo.daily_profit_target_pct == 0.0
     assert demo.require_strategy_confirmation is True
@@ -964,6 +966,111 @@ def test_strategy_confirmation_requires_fresh_trigger_in_same_direction():
     armed = {**trigger, "state": "ARMED"}
     assert DecisionEngine._matching_strategy_trigger([armed], "buy") is None
 
+
+
+
+
+def test_autonomous_demo_uses_live_balance_and_ignores_historical_peak():
+    demo = _make_settings(
+        broker_type="mt5_demo",
+        max_risk_per_trade_pct=0.25,
+        max_daily_loss_pct=2.0,
+        max_drawdown_pct=10.0,
+        max_total_exposure_pct=20.0,
+    )
+    apply_autonomous_demo_profile(demo)
+    risk = RiskEngine(demo)
+
+    account = _make_account(equity=8900.0)
+    account.balance = 10000.0
+    proposal = _make_proposal(
+        entry=2650.0,
+        sl=2640.0,
+        tp=2680.0,
+        lots=0.10,
+        risk_usd=100.0,
+        rr=3.0,
+    )
+
+    # An 11% current floating loss is measured against the live balance, but
+    # this autonomous profile has no historical peak-to-trough order blocker.
+    result = risk.check_proposal(proposal, account, peak_equity=30000.0)
+    assert result.passed, result.violations
+    assert result.current_drawdown_pct == pytest.approx(11.0)
+    assert result.max_drawdown_pct == 0.0
+
+    # The 3% sizing ceiling and exposure allowance use the current $10,000
+    # balance, not the $8,900 equity or the stale $30,000 peak.
+    assert result.max_position_size_lots == pytest.approx(0.30)
+    assert result.exposure_limit_usd == pytest.approx(account.free_margin * 0.80)
+
+    allowed, reason = risk.can_trade_today(account, peak_equity=30000.0)
+    assert allowed is True
+    assert reason is None
+
+
+
+
+def test_autonomous_demo_uses_live_free_margin_with_twenty_percent_reserve():
+    demo = _make_settings(
+        broker_type="mt5_demo",
+        max_risk_per_trade_pct=0.25,
+        max_total_exposure_pct=20.0,
+    )
+    apply_autonomous_demo_profile(demo)
+    account = _make_account(equity=10000.0)
+    account.balance = 10000.0
+    account.margin = 9000.0
+    account.free_margin = 1000.0
+    proposal = _make_proposal(
+        entry=2650.0,
+        sl=2640.0,
+        tp=2680.0,
+        lots=0.30,
+        risk_usd=300.0,
+        rr=3.0,
+    )
+
+    result = RiskEngine(demo).check_proposal(proposal, account)
+    assert result.passed, result.violations
+    assert result.exposure_limit_usd == pytest.approx(9800.0)
+    assert result.total_exposure_usd == pytest.approx(9795.0)
+
+    oversized = _make_proposal(
+        entry=2650.0,
+        sl=2640.0,
+        tp=2680.0,
+        lots=0.32,
+        risk_usd=320.0,
+        rr=3.0,
+    )
+    rejected = RiskEngine(demo).check_proposal(oversized, account)
+    assert not rejected.passed
+    assert any("free margin" in item.lower() for item in rejected.violations)
+    assert any("Risk per trade" in item for item in rejected.violations)
+
+
+def test_autonomous_demo_allows_half_lot_when_balance_risk_and_margin_allow():
+    demo = _make_settings(
+        broker_type="mt5_demo",
+        max_risk_per_trade_pct=0.25,
+        max_total_exposure_pct=20.0,
+    )
+    apply_autonomous_demo_profile(demo)
+    account = _make_account(equity=100000.0)
+    proposal = _make_proposal(
+        entry=2650.0,
+        sl=2649.74,
+        tp=2650.78,
+        lots=0.50,
+        risk_usd=13.0,
+        rr=3.0,
+    )
+
+    result = RiskEngine(demo).check_proposal(proposal, account)
+    assert result.passed, result.violations
+    assert result.max_position_size_lots == pytest.approx(0.50)
+    assert result.adjusted_position_size_lots == pytest.approx(0.50)
 
 
 def test_daily_loss_cap_uses_persisted_day_start_equity():
