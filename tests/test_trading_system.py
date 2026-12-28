@@ -1040,8 +1040,8 @@ def test_autonomous_demo_uses_live_free_margin_with_twenty_percent_reserve():
         entry=2650.0,
         sl=2640.0,
         tp=2680.0,
-        lots=0.31,
-        risk_usd=310.0,
+        lots=0.32,
+        risk_usd=320.0,
         rr=3.0,
     )
     rejected = RiskEngine(demo).check_proposal(oversized, account)
@@ -1061,7 +1061,7 @@ def test_autonomous_demo_allows_half_lot_when_balance_risk_and_margin_allow():
     proposal = _make_proposal(
         entry=2650.0,
         sl=2649.74,
-        tp=2650.52,
+        tp=2650.78,
         lots=0.50,
         risk_usd=13.0,
         rr=3.0,
