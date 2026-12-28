@@ -13,12 +13,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from .strategy_brain import CATALOG, SECONDS, SIGNAL_MAX_AGE_SECONDS
+from .candle_intelligence import CANDLE_STRATEGY_CATALOG
 
 ACTIVE_IDS = {
     str(item["id"]).upper()
     for item in CATALOG
     if str(item.get("status", "")).lower() == "active"
 }
+ACTIVE_IDS.update(CANDLE_STRATEGY_CATALOG.keys())
 MAX_OPEN_SHADOW = 500
 MAX_CLOSED_SHADOW = 5000
 MAX_SEEN_EVENTS = 10000
