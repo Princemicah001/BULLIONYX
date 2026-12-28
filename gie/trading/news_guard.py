@@ -136,7 +136,7 @@ def _parse_bea_schedule(html: str, source_url: str) -> list[dict[str, Any]]:
     year = int(year_match.group(1))
     events: list[dict[str, Any]] = []
     date_pattern = re.compile(
-        r"^(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})$",
+        r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})\b",
         re.I,
     )
     time_pattern = re.compile(r"\b(\d{1,2}:\d{2})\s*(AM|PM)\b", re.I)
@@ -144,12 +144,15 @@ def _parse_bea_schedule(html: str, source_url: str) -> list[dict[str, Any]]:
         cells = [cell.get_text(" ", strip=True) for cell in row.find_all(["th", "td"])]
         if len(cells) < 3:
             continue
-        date_match = date_pattern.match(cells[0].strip())
-        time_match = next((time_pattern.search(cell) for cell in cells[1:] if time_pattern.search(cell)), None)
-        title = " ".join(cells[3:]).strip() if len(cells) >= 4 else " ".join(cells[2:]).strip()
+        date_match = date_pattern.search(cells[0].strip())
+        row_text = " ".join(cells)
+        time_match = time_pattern.search(row_text)
+        title = next(
+            (cell.strip() for cell in reversed(cells)
+             if any(key in cell.casefold() for key in _HIGH_IMPACT_BEA)),
+            "",
+        )
         if not date_match or not time_match or not title:
-            continue
-        if not any(key in title.casefold() for key in _HIGH_IMPACT_BEA):
             continue
         month = _MONTHS[date_match.group(1).title()]
         day = int(date_match.group(2))

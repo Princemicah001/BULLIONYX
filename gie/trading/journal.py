@@ -348,6 +348,11 @@ class TradeJournal:
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     detail JSONB NOT NULL DEFAULT '{}'::jsonb
                 )""",
+                """CREATE TABLE IF NOT EXISTS trade_active_symbol_claims (
+                    symbol TEXT PRIMARY KEY,
+                    proposal_id TEXT NOT NULL UNIQUE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )""",
                 """CREATE TABLE IF NOT EXISTS mt5_deals (
                     deal_id TEXT PRIMARY KEY,
                     order_id TEXT NOT NULL,
@@ -437,6 +442,11 @@ class TradeJournal:
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL,
                         detail TEXT NOT NULL DEFAULT '{}'
+                    );
+                    CREATE TABLE IF NOT EXISTS trade_active_symbol_claims (
+                        symbol TEXT PRIMARY KEY,
+                        proposal_id TEXT NOT NULL UNIQUE,
+                        created_at TEXT NOT NULL
                     );
                     CREATE TABLE IF NOT EXISTS mt5_deals (
                         deal_id TEXT PRIMARY KEY,
@@ -595,6 +605,11 @@ class TradeJournal:
                         _iso(now), json.dumps(merged_meta, default=str),
                     ),
                 )
+
+        # Any broker-confirmed CLOSED journal write releases its active symbol
+        # reservation. Partial closes remain OPEN and keep their reservation.
+        if status == TradeStatus.CLOSED.value and record.proposal_id:
+            self.release_execution_symbol(record.proposal_id)
 
     async def update(self, record: TradeRecord) -> None:
         await self.write(record)
@@ -859,14 +874,15 @@ class TradeJournal:
     # ------------------------------------------------------------------
     # Persistent proposal store (shared between CLI & Dashboard)
     # ------------------------------------------------------------------
-    def claim_execution(self, proposal_id: str) -> bool:
-        """Atomically reserve a proposal across all processes sharing this journal.
+    def claim_execution(self, proposal_id: str, symbol: str = "XAUUSD") -> bool:
+        """Atomically claim one proposal and the active slot for its symbol.
 
-        Claims are deliberately never auto-expired: after a process crash or an
-        ambiguous broker timeout, retrying could duplicate a real MT5 position.
-        Reconciliation/operator review is required before any manual release.
+        Claims are never auto-expired: an ambiguous broker timeout must be
+        reconciled before another order can use the same symbol slot.
         """
         now = datetime.now(timezone.utc)
+        proposal_id = str(proposal_id)
+        symbol = str(symbol).strip().upper().replace("/", "")
         if self.backend == "postgres":
             with self._pg_connect() as conn:
                 row = conn.execute(
@@ -874,9 +890,22 @@ class TradeJournal:
                        VALUES (%s,'reserved',%s,%s,'{}'::jsonb)
                        ON CONFLICT(proposal_id) DO NOTHING
                        RETURNING proposal_id""",
-                    (str(proposal_id), now, now),
+                    (proposal_id, now, now),
                 ).fetchone()
-                return row is not None
+                if row is None:
+                    return False
+                active = conn.execute(
+                    """INSERT INTO trade_active_symbol_claims(symbol,proposal_id,created_at)
+                       VALUES (%s,%s,%s) ON CONFLICT(symbol) DO NOTHING RETURNING symbol""",
+                    (symbol, proposal_id, now),
+                ).fetchone()
+                if active is None:
+                    conn.execute(
+                        "UPDATE trade_execution_claims SET status='blocked_symbol_busy',updated_at=%s WHERE proposal_id=%s",
+                        (now, proposal_id),
+                    )
+                    return False
+                return True
 
         with self._sqlite_connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -884,9 +913,39 @@ class TradeJournal:
                 """INSERT OR IGNORE INTO trade_execution_claims
                    (proposal_id,status,created_at,updated_at,detail)
                    VALUES (?,'reserved',?,?, '{}')""",
-                (str(proposal_id), _iso(now), _iso(now)),
+                (proposal_id, _iso(now), _iso(now)),
             )
-            return cursor.rowcount == 1
+            if cursor.rowcount != 1:
+                return False
+            active = conn.execute(
+                """INSERT OR IGNORE INTO trade_active_symbol_claims
+                   (symbol,proposal_id,created_at) VALUES (?,?,?)""",
+                (symbol, proposal_id, _iso(now)),
+            )
+            if active.rowcount != 1:
+                conn.execute(
+                    "UPDATE trade_execution_claims SET status=?,updated_at=? WHERE proposal_id=?",
+                    ("blocked_symbol_busy", _iso(now), proposal_id),
+                )
+                return False
+            return True
+
+    def release_execution_symbol(self, proposal_id: str) -> None:
+        """Release the symbol slot only after the related trade is confirmed CLOSED."""
+        if not proposal_id:
+            return
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                conn.execute(
+                    "DELETE FROM trade_active_symbol_claims WHERE proposal_id=%s",
+                    (str(proposal_id),),
+                )
+        else:
+            with self._sqlite_connect() as conn:
+                conn.execute(
+                    "DELETE FROM trade_active_symbol_claims WHERE proposal_id=?",
+                    (str(proposal_id),),
+                )
 
     def finish_execution_claim(self, proposal_id: str, status: str, detail: dict | None = None) -> None:
         """Persist the terminal/uncertain result without ever releasing the claim."""

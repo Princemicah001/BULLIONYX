@@ -995,3 +995,47 @@ def test_news_guard_fails_closed_when_demo_assessment_missing(tmp_path):
     assert "missing" in news_blackout_reason(
         proposal=proposal, journal=journal, settings=settings
     ).lower()
+
+
+
+def test_symbol_execution_claim_blocks_distinct_proposals_until_close(tmp_path):
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "symbol-slots.db")
+    assert journal.claim_execution("proposal-one", "XAUUSD") is True
+    assert journal.claim_execution("proposal-two", "XAUUSD") is False
+    journal.release_execution_symbol("proposal-one")
+    assert journal.claim_execution("proposal-two", "XAUUSD") is True
+
+
+def test_official_calendar_parsers_handle_bls_bea_and_fomc():
+    from gie.trading.news_guard import (
+        _high_impact_bls_events,
+        _parse_bea_schedule,
+        _parse_fomc_calendar,
+    )
+
+    ics = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+DTSTART;TZID=America/New_York:20270108T083000
+SUMMARY:Employment Situation
+END:VEVENT
+END:VCALENDAR
+"""
+    bls = _high_impact_bls_events(ics)
+    assert len(bls) == 1
+    assert bls[0]["provider"] == "BLS"
+
+    bea_html = (
+        "<div>Year 2027</div><table><tr><td>January 28</td><td>8:30 AM</td>"
+        "<td>News</td><td>GDP (Advance Estimate), 4th Quarter 2026</td></tr></table>"
+    )
+    bea = _parse_bea_schedule(bea_html, "https://www.bea.gov/news/schedule/next-year")
+    assert len(bea) == 1
+    assert bea[0]["provider"] == "BEA"
+
+    fed_html = (
+        "<h2>2027 FOMC Meetings</h2><p>January 26-27 March 16-17* "
+        "October 26-27 Monetary Policy Strategy Meeting</p>"
+    )
+    fomc = _parse_fomc_calendar(fed_html, datetime(2026, 12, 28, tzinfo=timezone.utc))
+    assert len(fomc) == 2
+    assert all(item["provider"] == "Federal Reserve" for item in fomc)

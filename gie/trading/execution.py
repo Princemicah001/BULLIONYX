@@ -323,16 +323,6 @@ class ExecutionEngine:
             await self.journal.write(record)
             return record
 
-        # A database uniqueness constraint, not an in-process mutex, arbitrates
-        # simultaneous dashboard, runner and MCP execution requests.
-        if not self.journal.claim_execution(proposal.proposal_id):
-            return await self._reject_execution(
-                proposal,
-                "Duplicate execution blocked: this proposal already has an execution claim. "
-                "Reconcile its broker order/position before any operator-authorised recovery.",
-                status=TradeStatus.CANCELLED,
-            )
-
         already_connected = await self.broker.is_connected()
         if not already_connected:
             await self.broker.connect()
@@ -422,6 +412,17 @@ class ExecutionEngine:
                 await self.journal.write(record)
                 log.warning("Proposal %s rejected by risk engine: %s", proposal.proposal_id, proposal.rejection_reason)
                 return record
+
+            # Atomic per-symbol reservation prevents two distinct proposals from
+            # both passing pre-trade risk against the same empty position snapshot.
+            if not self.journal.claim_execution(proposal.proposal_id, trade_symbol):
+                return await self._reject_execution(
+                    proposal,
+                    "Duplicate execution blocked: this proposal or another XAUUSD proposal "
+                    "already owns the active symbol reservation. Reconcile the live position "
+                    "before attempting recovery.",
+                    status=TradeStatus.CANCELLED,
+                )
 
             # Adjust lot size & recompute risk if trimmed by 1 lot step
             if 0 < risk_result.adjusted_position_size_lots < proposal.position_size_lots:

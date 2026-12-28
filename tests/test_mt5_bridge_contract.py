@@ -6,6 +6,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from gie.config import Settings
+from gie.trading.types import TradeDirection
 from gie.trading.broker import BrokerError, MT5Broker, MockBroker, create_broker
 from gie.trading.dashboard import _require_safe_demo_writes, dashboard_app, reset_dashboard_state
 from gie.trading.journal import TradeJournal
@@ -164,7 +165,7 @@ async def test_mt5_broker_preserves_partial_market_fill_volume_and_position_tick
     broker._mt5 = fake
     broker._connected = True
     try:
-        order = await broker.place_order("XAUUSD", __import__("gie.trading.types", fromlist=["TradeDirection"]).TradeDirection.BUY,
+        order = await broker.place_order("XAUUSD", TradeDirection.BUY,
             0.10, stop_loss=2640.0, take_profit=2675.0, expected_price=2650.20)
         assert order.state == "partial"
         assert order.volume == pytest.approx(0.04)

@@ -85,7 +85,7 @@ dashboard_app = FastAPI(
 dashboard_app.add_middleware(
     LocalOrTokenAuthMiddleware,
     token_getter=lambda: get_settings().api_auth_token,
-    allow_loopback=True,
+    allow_loopback=get_settings().api_auth_allow_loopback,
 )
 
 # ---------------------------------------------------------------------------

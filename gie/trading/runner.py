@@ -534,8 +534,11 @@ class AutonomousTrader:
                         "Official BLS/BEA/Federal Reserve calendar unavailable or stale; "
                         "new entries paused until a complete refresh succeeds."
                     )
-                    self.journal.set_state("ai_pause_entries", True)
-                    self.journal.set_state("ai_risk_pause_reason", reason)
+                    self.journal.set_state("ai_news_calendar_pause", {
+                        "active": True,
+                        "reason": reason,
+                        "updated_at": now.isoformat(),
+                    })
                     cycle_summary["entry_scanning"] = "paused_by_news_calendar"
                     cycle_summary["news_calendar_reason"] = reason
                     cycle_summary["position_management"] = "still_active"
@@ -543,6 +546,21 @@ class AutonomousTrader:
                     self.status.cycles_completed += 1
                     self.status.last_cycle_at = now.isoformat()
                     return cycle_summary
+
+                calendar_pause = self.journal.get_state("ai_news_calendar_pause", {})
+                if isinstance(calendar_pause, dict) and calendar_pause.get("active"):
+                    self.journal.set_state("ai_news_calendar_pause", {
+                        "active": False,
+                        "cleared_at": now.isoformat(),
+                        "reason": None,
+                    })
+                legacy_reason = str(self.journal.get_state("ai_risk_pause_reason", "") or "")
+                if (
+                    self.journal.get_state("ai_pause_entries", False)
+                    and legacy_reason.startswith("Official BLS/BEA/Federal Reserve calendar")
+                ):
+                    self.journal.set_state("ai_pause_entries", False)
+                    self.journal.set_state("ai_risk_pause_reason", None)
 
             # 2. Check daily loss & drawdown gates before generating new entries
             account = await self.broker.get_account()
