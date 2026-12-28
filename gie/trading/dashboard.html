@@ -1491,8 +1491,9 @@ function renderMT5Session(connection) {
   if (connection.system_linked) {
     const account = connection.account || {};
     const market = connection.market || {};
-    const age = Number.isFinite(Number(market.quote_age_seconds))
-      ? ' · last quote ' + Math.round(Number(market.quote_age_seconds)) + 's ago'
+    const quoteAge = market.quote_age_seconds;
+    const age = quoteAge !== null && quoteAge !== undefined && Number.isFinite(Number(quoteAge))
+      ? ' · last quote ' + Math.round(Number(quoteAge)) + 's ago'
       : '';
     node.textContent = 'MT5 terminal online · ' + (account.server || 'demo server') +
       ' · login ****' + (account.login_suffix || '????') +
