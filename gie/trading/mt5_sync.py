@@ -417,6 +417,7 @@ class MT5TradeSynchronizer:
 
         all_records: list[TradeRecord] = await self.journal.get_all(limit=50000)
         missing_history: list[str] = []
+        missing_history_details: list[dict[str, Any]] = []
         closed_updated = 0
         imported_closed = 0
         partial_positions = 0
@@ -529,6 +530,7 @@ class MT5TradeSynchronizer:
                 for position_id, rows in grouped.items()
                 if refs & _group_refs(position_id, rows)
             ]
+            targeted_query_results: list[dict[str, Any]] = []
             matched_closure = next(
                 (
                     (position_id, rows)
@@ -578,7 +580,22 @@ class MT5TradeSynchronizer:
                         )
                         raise
                     if not position_deals:
+                        targeted_query_results.append({
+                            "position_id": candidate,
+                            "deals_received": 0,
+                            "closing_deals_received": 0,
+                            "deal_ids": [],
+                        })
                         continue
+                    targeted_query_results.append({
+                        "position_id": candidate,
+                        "deals_received": len(position_deals),
+                        "closing_deals_received": sum(
+                            1 for deal in position_deals
+                            if deal.entry in CLOSING_ENTRIES
+                        ),
+                        "deal_ids": [str(deal.ticket) for deal in position_deals[:50]],
+                    })
                     targeted_history_deals_received += len(position_deals)
                     targeted_deal_rows_upserted += self.journal.upsert_mt5_deals(position_deals)
                     targeted_groups = _group_deals(position_deals)
@@ -620,6 +637,43 @@ class MT5TradeSynchronizer:
                 })
                 await self.journal.update(record)
                 missing_history.append(str(record.broker_position_ticket or record.trade_id))
+                related_deal_groups = []
+                record_references = _record_refs(record)
+                for related_position_id, related_rows in grouped.items():
+                    related_refs = _group_refs(related_position_id, related_rows)
+                    if record_references & related_refs:
+                        related_deal_groups.append({
+                            "position_id": str(related_position_id),
+                            "deal_count": len(related_rows),
+                            "deal_ids": [str(deal.ticket) for deal in related_rows[:50]],
+                            "deal_entries": [str(deal.entry) for deal in related_rows[:50]],
+                            "order_ids": sorted({
+                                str(deal.order) for deal in related_rows if deal.order not in (None, "")
+                            }),
+                        })
+                missing_history_details.append({
+                    "trade_id": record.trade_id,
+                    "proposal_id": record.proposal_id,
+                    "symbol": record.symbol,
+                    "direction": record.direction.value,
+                    "journal_status": record.status.value,
+                    "broker_position_ticket": record.broker_position_ticket,
+                    "broker_order_id": record.broker_order_id,
+                    "open_order_id": record.open_order_id,
+                    "mt5_position_id": (record.metadata or {}).get("mt5_position_id"),
+                    "entry_price": record.entry_price,
+                    "volume": record.position_size_lots,
+                    "filled_at": record.filled_at.isoformat() if record.filled_at else None,
+                    "created_at": record.created_at.isoformat() if record.created_at else None,
+                    "closed_at": record.closed_at.isoformat() if record.closed_at else None,
+                    "exit_reason": record.exit_reason,
+                    "targeted_history_queries": targeted_query_results,
+                    "stored_deal_groups": related_deal_groups,
+                    "note": (
+                        "The live MT5 snapshot contains neither this position nor a pending order, "
+                        "and no matching closing deal has been confirmed."
+                    ),
+                })
                 log.error(
                     "MT5 position %s is absent from live positions but has no closing deal; "
                     "journal row %s closed as needs_review with NULL P&L.",
@@ -656,6 +710,7 @@ class MT5TradeSynchronizer:
             "closed_positions_imported": imported_closed,
             "partial_positions_with_exit_deals": partial_positions,
             "positions_missing_history": missing_history,
+            "positions_missing_history_details": missing_history_details,
             "account": snapshot,
             "initial_equity_anchor": float(baseline),
         }
