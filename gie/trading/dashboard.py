@@ -11,12 +11,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -31,6 +32,7 @@ from .backtest import BacktestEngine
 from .runner import AutonomousTrader
 from .ai_analyst import AITradingAnalyst, record_activity
 from .types import SetupType, TradeStatus
+from .supervisor_routes import router as supervisor_router
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +92,29 @@ dashboard_app.add_middleware(
     },
     allow_loopback=get_settings().api_auth_allow_loopback,
 )
+dashboard_app.include_router(supervisor_router)
+
+
+@dashboard_app.middleware("http")
+async def log_dashboard_control_latency(request: Request, call_next):
+    started = time.perf_counter()
+    is_control = request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/v1/")
+    try:
+        response = await call_next(request)
+    except Exception:
+        if is_control:
+            log.exception("DASHBOARD CONTROL %s %s failed after %.1fms", request.method, request.url.path, (time.perf_counter() - started) * 1000)
+        raise
+    if is_control:
+        log.info(
+            "DASHBOARD CONTROL %s %s -> %s in %.1fms",
+            request.method,
+            request.url.path,
+            response.status_code,
+            (time.perf_counter() - started) * 1000,
+        )
+    return response
+
 
 # ---------------------------------------------------------------------------
 # Shared dashboard runtime state
@@ -398,13 +423,19 @@ async def health():
 
 @dashboard_app.get("/api/v1/connection")
 async def connection_status():
-    """Read-only broker/bridge diagnostic. Never submits or modifies an order."""
+    """Verify the logged-in MT5 terminal, demo identity and live XAUUSD feed."""
     settings = get_settings()
     broker = await get_broker()
     connected = await broker.is_connected()
     result: dict[str, Any] = {
         "status": "connected" if connected else "disconnected",
         "connected": connected,
+        "session_ready": False,
+        "system_linked": False,
+        "login_verified": False,
+        "terminal_connected": False,
+        "terminal_trade_allowed": False,
+        "terminal_tradeapi_disabled": True,
         "broker_type": settings.broker_type,
         "backend": getattr(broker, "_backend", None),
         "symbol": settings.mt5_symbol,
@@ -427,24 +458,57 @@ async def connection_status():
     }
     if not connected:
         return result
+
     try:
         await _require_expected_demo_server(broker)
-        result["account_server_verified"] = settings.broker_type == "mt5_demo"
         account = await broker.get_account()
+        if not isinstance(broker, MT5Broker):
+            raise BrokerError("Configured MT5 demo mode is not backed by the real MT5 broker adapter.")
+        terminal = await broker.get_terminal_status()
         quote = await broker.get_price(settings.mt5_symbol)
         spec = await broker.get_instrument_spec(settings.mt5_symbol)
         bars = await broker.get_candles(settings.mt5_symbol, timeframe="M1", count=2)
         quote_fresh = not quote.is_stale(settings.max_tick_age_seconds)
-        result["market_data_verified"] = bool(quote_fresh and bars)
-        result["trading_ready"] = bool(
-            result["market_data_verified"]
-            and result["account_server_verified"]
-            and result["execution_safety_verified"]
+
+        account_server_verified = (
+            settings.broker_type == "mt5_demo"
+            and bool(settings.mt5_server)
+            and str(account.server or "").casefold() == str(settings.mt5_server).strip().casefold()
+        )
+        terminal_connected = bool(terminal.get("connected"))
+        login_verified = bool(account.login)
+        market_data_verified = bool(quote_fresh and bars)
+        session_ready = bool(
+            connected
+            and account_server_verified
+            and login_verified
+            and terminal_connected
+            and market_data_verified
+        )
+        terminal_trade_allowed = bool(terminal.get("trade_allowed"))
+        terminal_tradeapi_disabled = bool(terminal.get("tradeapi_disabled", True))
+        trading_ready = bool(
+            session_ready
+            and account.trade_allowed
+            and terminal_trade_allowed
+            and not terminal_tradeapi_disabled
+            and spec.trade_allowed
+            and not settings.allow_live_trading
             and result["demo_writes_enabled"]
             and not settings.emergency_shutdown
         )
         result.update({
+            "status": "connected" if session_ready else "degraded",
+            "session_ready": session_ready,
+            "system_linked": session_ready,
+            "login_verified": login_verified,
+            "terminal_connected": terminal_connected,
+            "terminal_trade_allowed": terminal_trade_allowed,
+            "terminal_tradeapi_disabled": terminal_tradeapi_disabled,
+            "account_server_verified": account_server_verified,
+            "market_data_verified": market_data_verified,
             "demo_mode_verified": settings.broker_type == "mt5_demo",
+            "trading_ready": trading_ready,
             "account": {
                 "login_suffix": str(account.login)[-4:],
                 "server": account.server,
@@ -453,14 +517,23 @@ async def connection_status():
                 "equity": account.equity,
                 "trade_allowed": account.trade_allowed,
             },
+            "terminal": {
+                "connected": terminal_connected,
+                "trade_allowed": terminal_trade_allowed,
+                "tradeapi_disabled": terminal_tradeapi_disabled,
+                "name": terminal.get("name", ""),
+                "company": terminal.get("company", ""),
+                "build": terminal.get("build", 0),
+            },
             "market": {
                 "symbol": quote.symbol,
                 "bid": quote.bid,
                 "ask": quote.ask,
+                "mid": quote.mid,
                 "spread_price": quote.spread_price,
                 "spread_points": quote.spread_points,
                 "quote_time": quote.timestamp.isoformat(),
-                "quote_stale": quote.is_stale(settings.max_tick_age_seconds),
+                "quote_stale": not quote_fresh,
                 "digits": spec.digits,
                 "point": spec.point,
                 "tick_size": spec.tick_size,
@@ -472,11 +545,21 @@ async def connection_status():
                 "one_minute_candles": len(bars),
             },
         })
+        if not session_ready:
+            result["last_error"] = (
+                "MT5 bridge is reachable, but terminal login, expected demo account, "
+                "or fresh XAUUSD market data has not completed."
+            )
+        elif not trading_ready:
+            result["last_error"] = (
+                "MT5 demo session is synchronized; order execution remains disabled because "
+                "account/terminal Algo Trading permissions or demo safety settings are not ready."
+            )
     except Exception as exc:
         result["status"] = "degraded"
         result["last_error"] = f"{type(exc).__name__}: {exc}"
+        log.warning("MT5 dashboard synchronization check failed: %s", exc)
     return result
-
 
 @dashboard_app.get("/api/v1/account")
 async def get_account():
