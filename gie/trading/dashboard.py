@@ -1165,7 +1165,20 @@ async def runner_start(req: RunnerStartRequest):
     runner.status.symbol = "XAUUSD"
     runner.mode = req.mode.lower()
     runner.auto_execute = bool(req.auto_execute)
-    runner.poll_seconds = max(1.0, min(60.0, float(req.poll_seconds or 10.0)))
+    deterministic_radar = bool(
+        runner.auto_execute
+        and settings.broker_type == "mt5_demo"
+        and getattr(settings, "autonomous_strategy_radar_execution", False)
+    )
+    # Preserve the deterministic radar's one-second target. The dashboard
+    # constructs/reuses the runner before this point, so applying the generic
+    # request default here must not overwrite the autonomous demo profile.
+    runner.poll_seconds = (
+        1.0 if deterministic_radar
+        else max(1.0, min(60.0, float(req.poll_seconds or 10.0)))
+    )
+    runner.status.scan_interval_seconds = runner.poll_seconds
+    runner.status.auto_execute = runner.auto_execute
 
     previous_session = journal.get_state("ai_session_status", {})
     if isinstance(previous_session, dict) and previous_session.get("active"):
