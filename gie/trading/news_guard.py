@@ -411,12 +411,12 @@ async def sync_official_economic_calendar(
 
 def news_blackout_reason(*, proposal, journal, settings, explicitly_active: bool = False,
                          now: datetime | None = None) -> str | None:
-    """Apply optional scheduled-news and current AI news-risk vetoes.
+    """Apply manual, verified scheduled-news, and applicable AI news vetoes.
 
     Calendar availability is advisory, not a prerequisite for chart analysis or
-    execution. A recent successful official snapshot still blocks entries
-    inside known high-impact USD release windows. Manual blackouts and a
-    current high-risk AI news assessment remain independent vetoes.
+    execution. A recent successful official snapshot blocks entries inside
+    known high-impact USD release windows. Deterministic Strategy Brain entries
+    do not require an AI assessment; manual blackouts remain mandatory.
     """
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if explicitly_active:
