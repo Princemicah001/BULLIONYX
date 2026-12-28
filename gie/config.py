@@ -151,12 +151,12 @@ class Settings(BaseSettings):
     ]
 
     # Risk management limits
-    max_risk_per_trade_pct: float = 1.0          # % of equity per trade
+    max_risk_per_trade_pct: float = 1.0          # % of risk capital per trade (live balance for autonomous demo)
     max_daily_loss_pct: float = 5.0              # % of equity per day
     max_drawdown_pct: float = 10.0               # % peak-to-trough equity drawdown halt
     max_simultaneous_positions: int = 3          # max open positions across all symbols
     max_positions_per_symbol: int = 2            # max open positions per symbol (enables setup + scalp)
-    max_total_exposure_pct: float = 20.0         # % of equity (margin-based by default)
+    max_total_exposure_pct: float = 20.0         # legacy aggregate cap outside autonomous demo profile
     daily_profit_target_pct: float = 0.0          # 0 disables; autonomous demo profile sets 50%
     require_strategy_confirmation: bool = False  # autonomous demo profile requires a fresh aligned radar trigger
     autonomous_strategy_radar_execution: bool = False  # direct, deterministic candidate-to-order path
