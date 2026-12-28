@@ -145,6 +145,61 @@ def test_strategy_radar_position_budget_uses_balance_not_higher_equity():
     assert proposal.risk_amount_usd <= account.balance * 0.03
 
 
+def test_strategy_radar_selects_maximum_volume_within_live_free_margin():
+    now = datetime.now(timezone.utc)
+    account = _demo_account()
+    account.balance = 10000.0
+    account.equity = 10000.0
+    account.margin = 9000.0
+    account.free_margin = 1000.0
+    candidate = _candidate()
+    candidate["reference_stop"] = 3601.26
+    price = BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now)
+
+    proposal, reason = build_strategy_radar_proposal(
+        candidate=candidate,
+        account=account,
+        spec=_spec(),
+        price=price,
+        settings=_settings(),
+        now=now,
+    )
+
+    assert reason is None
+    assert proposal is not None
+    # 80% of $1,000 free margin permits $800 margin. At this XAUUSD price
+    # and 1:100 leverage, 0.22 lots is the largest valid 0.01-step volume.
+    assert proposal.position_size_lots == 0.22
+    assert proposal.risk_amount_usd <= account.balance * 0.03
+    assert proposal.position_size_lots * proposal.entry_price * 100.0 / account.leverage <= 800.0
+
+
+def test_strategy_radar_can_reach_half_lot_when_balance_risk_and_margin_allow():
+    now = datetime.now(timezone.utc)
+    account = _demo_account()
+    account.balance = 10000.0
+    account.equity = 10000.0
+    account.margin = 0.0
+    account.free_margin = 10000.0
+    candidate = _candidate()
+    candidate["reference_stop"] = 3601.26
+    price = BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now)
+
+    proposal, reason = build_strategy_radar_proposal(
+        candidate=candidate,
+        account=account,
+        spec=_spec(),
+        price=price,
+        settings=_settings(),
+        now=now,
+    )
+
+    assert reason is None
+    assert proposal is not None
+    assert proposal.position_size_lots == 0.50
+    assert proposal.risk_amount_usd <= account.balance * 0.03
+
+
 def test_strategy_radar_never_executes_armed_watch_candidate():
     now = datetime.now(timezone.utc)
     price = BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now)
