@@ -1108,7 +1108,22 @@ class TradeJournal:
         if not row:
             return default
         raw = row["value"]
-        return json.loads(raw) if isinstance(raw, str) else raw
+        if not isinstance(raw, str):
+            return raw
+        # Runtime state predates the JSON-only key/value contract in a few
+        # deployed databases. A malformed legacy scalar must not take down the
+        # autonomous cycle or dashboard status endpoint. Preserve non-empty
+        # legacy text as a string; treat an empty payload as the caller default.
+        if not raw.strip():
+            return default
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            log.warning(
+                "Runtime state key %s contains a legacy non-JSON value; returning text",
+                key,
+            )
+            return raw
 
     def update_peak_equity(self, current_equity: float) -> float:
         prev = float(self.get_state("peak_equity", 0.0) or 0.0)
