@@ -146,3 +146,35 @@ def test_shadow_outcome_skips_signal_already_at_expiry():
     )
     assert state["open"] == []
     assert summary["expired_signals_skipped"] == 1
+
+
+    
+def test_daily_shadow_candidate_survives_normal_four_day_weekend_gap():
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    source_at = now - timedelta(days=4)
+    candidate = {
+        "strategy_id": "S01",
+        "strategy": "50/100 SMA crossover",
+        "direction": "sell",
+        "timeframe": "D1",
+        "state": "TRIGGERED",
+        "event_key": "S01|sell|D1|friday-close|TRIGGERED",
+        "source_bar_at": source_at.isoformat(),
+        "reference_entry": 3000.0,
+        "reference_stop": 3020.0,
+        "reference_target": 2940.0,
+        "reference_risk_reward": 3.0,
+        "rationale": "Daily setup from the last completed session.",
+    }
+
+    state, summary = advance_strategy_outcomes(
+        {},
+        [candidate],
+        bid=2999.0,
+        ask=2999.2,
+        now=now,
+    )
+
+    assert summary["registered_this_update"] == 1
+    assert state["open"][0]["strategy_id"] == "S01"
+    assert state["open"][0]["expires_at"] > now.isoformat()
