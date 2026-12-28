@@ -903,10 +903,36 @@ async def runner_status():
             "last_status": "Recovered stale session after dashboard restart",
         })
         get_journal().set_state("ai_session_status", session)
-    status["session"] = session if isinstance(session, dict) else {}
-    status["entry_scanning_paused"] = bool(get_journal().get_state("ai_pause_entries", False))
+    journal = get_journal()
+    session = session if isinstance(session, dict) else {}
+    status["session"] = session
+
+    # A news-calendar safety pause is independent of the account-owner pause
+    # flag. Surface both accurately so the UI cannot claim entries are active
+    # while run_cycle() is deliberately returning before AI evaluation.
+    manual_pause = bool(journal.get_state("ai_pause_entries", False))
+    calendar_pause = journal.get_state("ai_news_calendar_pause", {})
+    calendar_pause = calendar_pause if isinstance(calendar_pause, dict) else {}
+    calendar_active = bool(calendar_pause.get("active"))
+    calendar_status = journal.get_state("xau_news_calendar_status", {})
+    calendar_status = calendar_status if isinstance(calendar_status, dict) else {}
+    status["entry_scanning_paused"] = bool(manual_pause or calendar_active)
+    status["entry_scanning_pause_reason"] = (
+        calendar_pause.get("reason") if calendar_active else
+        journal.get_state("ai_risk_pause_reason", None) if manual_pause else None
+    )
+    status["economic_calendar"] = {
+        "status": calendar_status.get("status", "missing"),
+        "last_attempt_at": calendar_status.get("last_attempt_at"),
+        "last_success_at": calendar_status.get("last_success_at"),
+        "event_count": calendar_status.get("event_count", 0),
+        "provider_results": calendar_status.get("provider_results", {}),
+        "error": calendar_status.get("error"),
+        "pause_active": calendar_active,
+    }
+    status["analysis_cycles"] = int(session.get("analysis_cycles", 0) or 0)
     status["emergency_shutdown"] = bool(
-        get_settings().emergency_shutdown or get_journal().get_state("emergency_shutdown", False)
+        get_settings().emergency_shutdown or journal.get_state("emergency_shutdown", False)
     )
     return status
 
