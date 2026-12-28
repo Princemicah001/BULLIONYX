@@ -868,26 +868,41 @@ async def test_execution_rejects_xauusd_lookalike_before_broker_connect(tmp_path
 
 
 
-def test_aggressive_autonomous_demo_profile_is_demo_only():
+def test_conservative_autonomous_demo_profile_never_relaxes_risk_limits():
     demo = _make_settings(
         broker_type="mt5_demo",
         max_risk_per_trade_pct=0.25,
         max_daily_loss_pct=1.0,
         max_drawdown_pct=2.0,
+        max_total_exposure_pct=20.0,
         ai_min_confidence=0.62,
     )
     apply_autonomous_demo_profile(demo)
-    assert demo.autonomous_demo_risk_profile == "aggressive_50pct_daily_target"
-    assert demo.max_risk_per_trade_pct == 15.0
-    assert demo.max_daily_loss_pct == 27.75
-    assert demo.max_drawdown_pct == 90.0
+    assert demo.autonomous_demo_risk_profile == "conservative_confirmed_demo"
+    assert demo.max_risk_per_trade_pct == 0.25
+    assert demo.max_daily_loss_pct == 1.0
+    assert demo.max_drawdown_pct == 2.0
     assert demo.max_simultaneous_positions == 1
     assert demo.max_positions_per_symbol == 1
-    assert demo.max_total_exposure_pct == 100.0
+    assert demo.max_total_exposure_pct == 10.0
     assert demo.min_risk_reward_ratio == 2.5
     assert demo.ai_min_confidence == 0.70
-    assert demo.daily_profit_target_pct == 50.0
+    assert demo.daily_profit_target_pct == 0.0
     assert demo.require_strategy_confirmation is True
+
+    # A looser user configuration is tightened, never raised.
+    loose = _make_settings(
+        broker_type="mt5_demo",
+        max_risk_per_trade_pct=5.0,
+        max_daily_loss_pct=10.0,
+        max_drawdown_pct=20.0,
+        max_total_exposure_pct=50.0,
+    )
+    apply_autonomous_demo_profile(loose)
+    assert loose.max_risk_per_trade_pct == 0.25
+    assert loose.max_daily_loss_pct == 1.0
+    assert loose.max_drawdown_pct == 2.0
+    assert loose.max_total_exposure_pct == 10.0
 
     mock = _make_settings(broker_type="mock", max_risk_per_trade_pct=1.0)
     apply_autonomous_demo_profile(mock)
