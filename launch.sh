@@ -721,8 +721,12 @@ try:
     for raw in children:
         try:
             child = int(raw)
-            if os.getpgid(child) == pgid:
-                os.kill(child, signal.SIGTERM)
+            if os.getpgid(child) != pgid:
+                continue
+            child_command = open(f"/proc/{child}/cmdline", "rb").read().replace(bytes([0]), b" ").decode(errors="replace")
+            if "mt5_bridge.py" in child_command:
+                continue
+            os.kill(child, signal.SIGTERM)
         except (OSError, ProcessLookupError, ValueError):
             pass
     os.kill(pid, signal.SIGTERM)
