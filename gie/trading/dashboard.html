@@ -780,16 +780,13 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 #market > .account-card,
 #market > #chartPanel { align-self: start; min-width: 0; }
 
-/* ── FIX: Match the hero row heights so the engine container does not
-   create a tall empty band below the chart and account cards. ── */
+/* Desktop dashboard: keep the chart landscape-shaped instead of stretching
+   it to the height of the independently scrollable engine panel. */
 @media (min-width: 1024px) {
-  #market {
-    align-items: stretch;
-  }
+  #market { align-items: start; }
 
-  /* Cap the autonomous engine container to the viewport height and let
-     its own content scroll internally instead of stretching the grid row. */
-  #market > .lg\:col-span-3:last-child {
+  /* The engine keeps its own scroll area; it must not dictate chart height. */
+  #market > .lg\\:col-span-3:last-child {
     max-height: calc(100svh - 110px);
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -798,54 +795,39 @@ input[type=number] { font-variant-numeric: tabular-nums; }
     flex-direction: column;
   }
 
-  /* Compact the engine card internals slightly to reduce total height. */
-  #market > .lg\:col-span-3:last-child .engine-desc {
-    margin-bottom: 8px;
-  }
-  #market > .lg\:col-span-3:last-child .cycle-row {
-    margin-bottom: 8px;
-  }
-  #market > .lg\:col-span-3:last-child .runner-stats {
+  #market > .lg\\:col-span-3:last-child .engine-desc,
+  #market > .lg\\:col-span-3:last-child .cycle-row { margin-bottom: 8px; }
+  #market > .lg\\:col-span-3:last-child .runner-stats {
     margin-top: 8px;
     padding: 8px 10px;
   }
-  #market > .lg\:col-span-3:last-child .protection-note {
-    margin-top: 4px;
-  }
-  #market > .lg\:col-span-3:last-child .engine-system-log {
+  #market > .lg\\:col-span-3:last-child .protection-note { margin-top: 4px; }
+  #market > .lg\\:col-span-3:last-child .engine-system-log {
     max-height: 110px;
     margin-top: 7px;
     padding: 7px 9px;
   }
-  #market > .lg\:col-span-3:last-child .last-eval {
+  #market > .lg\\:col-span-3:last-child .last-eval {
     min-height: 48px;
     padding: 10px;
   }
-  #market > .lg\:col-span-3:last-child .scan-buttons {
-    margin-top: 8px;
-  }
-  #market > .lg\:col-span-3:last-child hr {
-    margin: 10px 0;
-  }
+  #market > .lg\\:col-span-3:last-child .scan-buttons { margin-top: 8px; }
+  #market > .lg\\:col-span-3:last-child hr { margin: 10px 0; }
 
-  /* Make the chart and account cards match the capped engine height so
-     no empty grey area is left under them. */
   #market > #chartPanel,
   #market > .account-card {
-    height: calc(100svh - 110px);
+    height: auto;
     min-height: 0;
-    max-height: calc(100svh - 110px);
-    align-self: stretch;
+    max-height: none;
+    align-self: start;
   }
 
-  /* Remove the fixed aspect-ratio lock on desktop that fought the
-     engine card's height. */
   #chartPanel:not(:fullscreen):not(.is-cinema) {
     width: 100%;
-    height: calc(100svh - 110px);
+    height: auto;
     min-height: 0;
-    max-height: calc(100svh - 110px);
-    aspect-ratio: auto;
+    max-height: none;
+    aspect-ratio: 1.48 / 1;
   }
   #chartPanel:not(:fullscreen):not(.is-cinema) .chart-surface {
     min-height: 0;
@@ -2448,8 +2430,27 @@ function connectWS() {
     } catch (err) {
       return;
     }
-    if (m.type === 'price' && m.data) {
-      const px = m.data;
+
+    // Keep transport connectivity separate from quote freshness. The server
+    // emits {type:"tick", price:{...}, runner:{...}}; older streams may emit
+    // {type:"price", data:{...}}.
+    if (m.type === 'error') {
+      const message = String(m.message || 'Market stream update unavailable');
+      const feed = document.getElementById('chartFeedStatus');
+      if (feed) {
+        feed.innerHTML = '<span class="dot off"></span> Stream connected · market update unavailable';
+        feed.title = message;
+      }
+      logEngineEvent('Market stream update unavailable: ' + message, 'warning');
+      return;
+    }
+
+    const px = m.type === 'tick' && m.price
+      ? m.price
+      : m.type === 'price' && m.data
+        ? m.data
+        : null;
+    if (px) {
       const priceDisplay = document.getElementById('priceDisplay');
       if (priceDisplay && px.mid != null) priceDisplay.textContent = Number(px.mid).toFixed(2);
       const bidAsk = document.getElementById('bidAsk');
@@ -2463,8 +2464,10 @@ function connectWS() {
       const feed = document.getElementById('chartFeedStatus');
       if (feed) {
         feed.innerHTML = '<span class="dot"></span> Live · MT5 quote stream';
+        feed.removeAttribute('title');
       }
       updateLiveCandle(px);
+      if (m.type === 'tick' && m.runner) renderRunner(m.runner);
     } else if (m.type === 'runner' && m.data) {
       renderRunner(m.data);
     } else if (m.type === 'log' && m.data) {
