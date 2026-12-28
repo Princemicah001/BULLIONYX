@@ -159,6 +159,7 @@ class Settings(BaseSettings):
     max_total_exposure_pct: float = 20.0         # % of equity (margin-based by default)
     daily_profit_target_pct: float = 0.0          # 0 disables; autonomous demo profile sets 50%
     require_strategy_confirmation: bool = False  # autonomous demo profile requires a fresh aligned radar trigger
+    autonomous_strategy_radar_execution: bool = False  # direct, deterministic candidate-to-order path
     autonomous_demo_risk_profile: str = "standard"
     exposure_mode: str = "margin"                # "margin" | "notional"
     min_risk_reward_ratio: float = 1.5           # minimum RR to accept
@@ -226,24 +227,24 @@ class Settings(BaseSettings):
 
 
 def apply_autonomous_demo_profile(settings: Settings) -> Settings:
-    """Apply bounded, strategy-confirmed risk limits to unattended MT5 DEMO.
+    """Configure deterministic Strategy Brain execution for MT5 DEMO only.
 
-    This profile only tightens configured risk limits. A radar trigger must
-    agree with the AI decision, and every proposal still passes the final
-    deterministic risk and broker execution checks.
+    Radar entries do not depend on Groq. Only fresh, completed-bar TRIGGERED
+    candidates from active XAUUSD rules are eligible. Every proposal still
+    passes ExecutionEngine's independent broker, order, sizing and risk checks.
     """
     if str(settings.broker_type).strip().lower() != "mt5_demo":
         return settings
 
-    settings.autonomous_demo_risk_profile = "conservative_confirmed_demo"
-    settings.max_risk_per_trade_pct = min(max(0.0, float(settings.max_risk_per_trade_pct)), 0.25)
-    settings.max_daily_loss_pct = min(max(0.0, float(settings.max_daily_loss_pct)), 1.0)
-    settings.max_drawdown_pct = min(max(0.0, float(settings.max_drawdown_pct)), 2.0)
-    settings.max_simultaneous_positions = min(max(0, int(settings.max_simultaneous_positions)), 1)
-    settings.max_positions_per_symbol = min(max(0, int(settings.max_positions_per_symbol)), 1)
+    settings.autonomous_demo_risk_profile = "deterministic_strategy_radar_1_to_3"
+    settings.autonomous_strategy_radar_execution = True
+    settings.max_risk_per_trade_pct = 3.0
+    settings.max_daily_loss_pct = 0.0
+    settings.max_drawdown_pct = 10.0
+    settings.max_simultaneous_positions = 1
+    settings.max_positions_per_symbol = 1
     settings.max_total_exposure_pct = min(max(0.0, float(settings.max_total_exposure_pct)), 10.0)
-    settings.min_risk_reward_ratio = max(float(settings.min_risk_reward_ratio), 2.5)
-    settings.ai_min_confidence = max(float(settings.ai_min_confidence), 0.70)
+    settings.min_risk_reward_ratio = max(float(settings.min_risk_reward_ratio), 3.0)
     settings.daily_profit_target_pct = 0.0
     settings.require_strategy_confirmation = True
     return settings
