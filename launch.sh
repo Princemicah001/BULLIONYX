@@ -378,6 +378,8 @@ start_mt5_stack() {
   local terminal_exe="$MT5_TERMINAL_EXE"
   local server_exe="$MT5_SERVER_EXE"
   local expected_server
+  local terminal_log="$LOG_DIR/mt5-terminal.log"
+  touch "$terminal_log"
 
   if [[ ! -f "$manager" ]]; then
     echo "Project MT5 manager is missing: $manager" >&2
@@ -389,10 +391,15 @@ start_mt5_stack() {
   # an earlier partially successful startup; otherwise stop/Ctrl+C would
   # incorrectly treat its own bridge as externally owned.
   if port_open "$MT5_HOST" "$MT5_PORT"; then
-    if [[ ! -f "$pidfile" || "$(cat "$pidfile" 2>/dev/null || true)" != "managed" ]]; then
+    local manager_status
+    manager_status="$(env WINEPREFIX="$WINEPREFIX_VALUE" MT5_LINUX_PORT="$MT5_PORT" "$PYTHON" "$manager" status 2>/dev/null || true)"
+    if grep -Eq 'Manager-owned processes: [1-9]' <<<"$manager_status"; then
+      printf 'managed\n' > "$pidfile"
+      echo "  MT5 bridge: listening at $MT5_HOST:$MT5_PORT (project manager ownership confirmed)"
+    else
       printf 'external\n' > "$pidfile"
+      echo "  MT5 bridge: already listening at $MT5_HOST:$MT5_PORT (externally managed)"
     fi
-    echo "  MT5 bridge: already listening at $MT5_HOST:$MT5_PORT"
     return 0
   fi
 
@@ -426,6 +433,7 @@ start_mt5_stack() {
   local -a bridge_env=(
     "WINEPREFIX=$WINEPREFIX_VALUE"
     "MT5_LINUX_PORT=$MT5_PORT"
+    "MT5_TERMINAL_LOG=$terminal_log"
   )
   [[ -n "$terminal_exe" ]] && bridge_env+=("MT5_TERMINAL_EXE=$terminal_exe")
   [[ -n "$server_exe" ]] && bridge_env+=("MT5_SERVER_EXE=$server_exe")
@@ -458,6 +466,7 @@ start_mt5_stack() {
   printf 'managed\n' > "$pidfile"
   echo "  MT5 terminal: started/reused in $WINEPREFIX_VALUE"
   echo "  MT5 bridge: listening at $MT5_HOST:$MT5_PORT"
+  echo "  MT5 terminal diagnostics: $terminal_log"
 }
 
 start_stack() {
@@ -503,8 +512,20 @@ start_stack() {
     echo "  MCP: not requested (set BULLIONYX_START_MCP=true to include it)"
   fi
 
-  if ! http_ready "http://$DASHBOARD_HOST:$DASHBOARD_PORT/health"; then
+  if ! http_ready "http://$DASHBOARD_HOST:$DASHBOARD_PORT/health" 45; then
     echo "Trading dashboard health endpoint is not ready." >&2
+    return 1
+  fi
+
+  local expected_server
+  expected_server="$(cfg MT5_SERVER)"
+  if [[ -z "$expected_server" ]]; then
+    echo "MT5_SERVER is empty; refusing to declare the terminal linked to a known demo account." >&2
+    return 1
+  fi
+  echo "BULLIONYX: verifying terminal login, demo server identity and live XAUUSD feed..."
+  if ! wait_mt5_session "http://$DASHBOARD_HOST:$DASHBOARD_PORT/api/v1/connection" "$expected_server" 240; then
+    echo "MT5 session did not synchronize. Automation remains blocked; inspect dashboard and MT5 logs." >&2
     return 1
   fi
 
