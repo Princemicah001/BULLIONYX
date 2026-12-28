@@ -1593,6 +1593,22 @@ class AutonomousTrader:
                 self.status.last_cycle_at = now.isoformat()
                 return cycle_summary
 
+            # A wide but fresh quote is not a market-data outage. Existing
+            # XAUUSD positions have already passed through monitor_positions()
+            # above; block only new entries while the spread exceeds its cap.
+            if (
+                self.auto_execute
+                and self.settings.broker_type == "mt5_demo"
+                and self.status.spread_entry_blocked
+            ):
+                cycle_summary["entry_scanning"] = "paused_by_spread"
+                cycle_summary["entry_pause_reason"] = self.status.spread_block_reason
+                cycle_summary["spread_points"] = self.status.market_spread_points
+                cycle_summary["position_management"] = "still_active"
+                self.status.cycles_completed += 1
+                self.status.last_cycle_at = now.isoformat()
+                return cycle_summary
+
             # A user pause blocks new entries but deliberately keeps this
             # cycle's position monitoring, SL/TP reconciliation and trailing
             # management active.
