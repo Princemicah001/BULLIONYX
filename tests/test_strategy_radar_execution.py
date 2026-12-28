@@ -309,3 +309,107 @@ def test_runner_submits_fresh_triggered_candidate_without_calling_groq(monkeypat
     assert trader.execution.calls[0].risk_reward_ratio >= 3.0
     assert trader.status.trades_executed == 1
     assert trader.journal.get_state("ai_session_trade_ids") == ["demo-trade-001"]
+
+
+def test_runner_retries_same_fresh_radar_event_after_history_sync_recovers(monkeypatch):
+    now = datetime.now(timezone.utc)
+    candidate = _candidate()
+    candidate["source_bar_at"] = now.isoformat()
+    candidate["event_key"] = "S04|sell|H1|sync-retry|TRIGGERED"
+    brain = {
+        "candidates": [candidate],
+        "data_coverage": {"H1": {"ready": True}},
+        "scanner_health": {
+            "status": "healthy",
+            "last_scan_at": now.isoformat(),
+            "last_fetch_at": {"H1": now.isoformat()},
+        },
+    }
+
+    class MemoryJournal:
+        def __init__(self):
+            self.state = {"xau_strategy_brain_state": brain}
+
+        def get_state(self, key, default=None):
+            return self.state.get(key, default)
+
+        def set_state(self, key, value):
+            self.state[key] = value
+
+        def account_state_key(self, prefix, account):
+            return f"{prefix}:account:{account.login}"
+
+        def save_proposal(self, proposal):
+            self.state[f"proposal:{proposal.proposal_id}"] = proposal
+
+    class FakeBroker:
+        current_time = now
+
+        async def get_positions(self, symbol=None):
+            return []
+
+        async def get_orders(self, symbol=None):
+            return []
+
+        async def get_price(self, symbol):
+            return BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, self.current_time)
+
+        async def get_instrument_spec(self, symbol):
+            return _spec()
+
+    class FakeExecution:
+        def __init__(self):
+            self.calls = 0
+
+        async def execute_proposal(self, proposal, account, daily_loss_usd):
+            self.calls += 1
+            return SimpleNamespace(
+                trade_id=f"sync-block-{self.calls}",
+                symbol="XAUUSD",
+                direction=TradeDirection.SELL,
+                status=TradeStatus.REJECTED_RISK,
+                entry_price=proposal.entry_price,
+                stop_loss=proposal.stop_loss,
+                take_profit=proposal.take_profit,
+                position_size_lots=proposal.position_size_lots,
+                risk_amount_usd=proposal.risk_amount_usd,
+                broker_order_id=None,
+                rejection_reason=(
+                    "MT5 history reconciliation is degraded; new entries are blocked "
+                    "until unresolved positions are reconciled (2 unresolved)."
+                ),
+            )
+
+    monkeypatch.setattr("gie.trading.runner.record_activity", lambda *args, **kwargs: None)
+    trader = object.__new__(AutonomousTrader)
+    trader.settings = _settings()
+    trader.journal = MemoryJournal()
+    trader.broker = FakeBroker()
+    trader.execution = FakeExecution()
+    trader.status = RunnerStatus()
+    trader.poll_seconds = 10.0
+
+    async def attempt(at):
+        trader.broker.current_time = at
+        return await trader._execute_strategy_radar_candidates(
+            account=_demo_account(),
+            daily_loss_usd=0.0,
+            now=at,
+            cycle_summary={"proposals": [], "executions": []},
+        )
+
+    first = asyncio.run(attempt(now))
+    assert first["status"] == "rejected_risk"
+    assert trader.execution.calls == 1
+
+    blocked = asyncio.run(attempt(now + timedelta(seconds=30)))
+    assert blocked["status"] == "no_fresh_unattempted_trigger"
+    assert trader.execution.calls == 1
+
+    retried = asyncio.run(attempt(now + timedelta(seconds=61)))
+    assert retried["status"] == "rejected_risk"
+    assert trader.execution.calls == 2
+    event_state = trader.journal.get_state(
+        "xau_strategy_brain_execution_events:account:8139"
+    )
+    assert event_state[candidate["event_key"]]["status"] == "waiting_for_mt5_history_sync"
