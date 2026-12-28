@@ -199,6 +199,23 @@ while time.monotonic() < deadline:
         with urllib.request.urlopen(request, timeout=42) as response:
             body = json.loads(response.read().decode("utf-8"))
         last_body = body if isinstance(body, dict) else {}
+        required_fields = (
+            "session_ready",
+            "login_verified",
+            "terminal_connected",
+            "account_server_verified",
+            "market_data_verified",
+        )
+        missing_fields = [field for field in required_fields if field not in last_body]
+        if missing_fields:
+            print(
+                "Dashboard connection endpoint is outdated/incomplete; missing "
+                + ", ".join(missing_fields)
+                + ". Stop the old dashboard process and restart BULLIONYX.",
+                file=sys.stderr,
+                flush=True,
+            )
+            raise SystemExit(2)
         signature = (
             last_body.get("status"),
             last_body.get("session_ready"),
@@ -572,7 +589,8 @@ PY
 }
 
 stop_service() {
-  local name="$1" pidfile="$PID_DIR/$name.pid"
+  local name="$1"
+  local pidfile="$PID_DIR/$name.pid"
   [[ -f "$pidfile" ]] || return 0
   local pid
   pid="$(cat "$pidfile" 2>/dev/null || true)"
