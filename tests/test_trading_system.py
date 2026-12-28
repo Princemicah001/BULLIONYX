@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from gie.config import Settings
+from gie.config import Settings, apply_autonomous_demo_profile
 from gie.trading.backtest import BacktestEngine
 from gie.trading.broker import (
     BrokerError,
@@ -836,3 +836,46 @@ async def test_execution_rejects_xauusd_lookalike_before_broker_connect(tmp_path
     assert record.status == TradeStatus.REJECTED_RISK
     assert "XAUUSD-only" in (record.rejection_reason or "")
     assert await broker.is_connected() is False
+
+
+
+def test_aggressive_autonomous_demo_profile_is_demo_only():
+    demo = _make_settings(
+        broker_type="mt5_demo",
+        max_risk_per_trade_pct=0.25,
+        max_daily_loss_pct=1.0,
+        max_drawdown_pct=2.0,
+        ai_min_confidence=0.62,
+    )
+    apply_autonomous_demo_profile(demo)
+    assert demo.autonomous_demo_risk_profile == "aggressive_50pct_daily_target"
+    assert demo.max_risk_per_trade_pct == 15.0
+    assert demo.max_daily_loss_pct == 75.0
+    assert demo.max_drawdown_pct == 90.0
+    assert demo.max_simultaneous_positions == 1
+    assert demo.max_positions_per_symbol == 1
+    assert demo.max_total_exposure_pct == 100.0
+    assert demo.ai_min_confidence == 0.70
+    assert demo.daily_profit_target_pct == 50.0
+    assert demo.require_strategy_confirmation is True
+
+    mock = _make_settings(broker_type="mock", max_risk_per_trade_pct=1.0)
+    apply_autonomous_demo_profile(mock)
+    assert mock.max_risk_per_trade_pct == 1.0
+    assert mock.autonomous_demo_risk_profile == "standard"
+    assert mock.daily_profit_target_pct == 0.0
+
+
+def test_strategy_confirmation_requires_fresh_trigger_in_same_direction():
+    trigger = {
+        "strategy_id": "S01",
+        "strategy": "Trend pullback",
+        "state": "TRIGGERED",
+        "direction": "buy",
+        "timeframe": "M15",
+    }
+    assert DecisionEngine._matching_strategy_trigger([trigger], "buy") == trigger
+    assert DecisionEngine._matching_strategy_trigger([trigger], "sell") is None
+
+    armed = {**trigger, "state": "ARMED"}
+    assert DecisionEngine._matching_strategy_trigger([armed], "buy") is None

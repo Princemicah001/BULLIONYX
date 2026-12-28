@@ -24,7 +24,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from gie.config import get_settings
+from gie.config import apply_autonomous_demo_profile, get_settings
 from gie.db import connect
 from gie.market_intelligence import (
     sync_cftc_gold,
@@ -319,13 +319,8 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
     except BlockingIOError as exc:
         raise RuntimeError("Another BULLIONYX autonomous XAUUSD runner is already active.") from exc
 
-    # Overnight-specific caps can only tighten the repository settings.
-    settings.max_risk_per_trade_pct = min(float(settings.max_risk_per_trade_pct), 0.25)
-    settings.max_daily_loss_pct = min(float(settings.max_daily_loss_pct), 1.0)
-    settings.max_drawdown_pct = min(float(settings.max_drawdown_pct), 2.0)
-    settings.max_simultaneous_positions = min(int(settings.max_simultaneous_positions), 1)
-    settings.max_positions_per_symbol = min(int(settings.max_positions_per_symbol), 1)
-    settings.max_total_exposure_pct = min(float(settings.max_total_exposure_pct), 10.0)
+    # Owner-authorised aggressive profile is scoped to MT5 demo only.
+    apply_autonomous_demo_profile(settings)
 
     broker = create_broker(symbol="XAUUSD")
     if not isinstance(broker, MT5Broker) or not broker.demo_only:
@@ -452,7 +447,11 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
             "ai_preflight": ai_preflight,
             "initial_external_sync": initial_sync,
             "risk_settings": {
+                "profile": settings.autonomous_demo_risk_profile,
                 "risk_per_trade_pct": settings.max_risk_per_trade_pct,
+                "daily_profit_target_pct": settings.daily_profit_target_pct,
+                "minimum_model_conviction": settings.ai_min_confidence,
+                "strategy_confirmation_required": settings.require_strategy_confirmation,
                 "daily_loss_pct": settings.max_daily_loss_pct,
                 "max_drawdown_pct": settings.max_drawdown_pct,
                 "max_positions": settings.max_simultaneous_positions,

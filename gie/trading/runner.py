@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from ..config import get_settings
+from ..config import apply_autonomous_demo_profile, get_settings
 from .broker import Broker, BrokerError, create_broker
 from .decision import DecisionEngine
 from .execution import ExecutionEngine
@@ -87,16 +87,10 @@ class AutonomousTrader:
         settings=None,
     ):
         self.settings = settings or get_settings()
-        # The dashboard-managed unattended demo profile is deliberately tighter
-        # than general strategy defaults. These are hard ceilings, not suggestions;
-        # environment/configuration can only make them more conservative.
+        # Apply the owner-requested aggressive profile only to unattended MT5 demo.
+        # Live execution remains blocked independently below.
         if auto_execute and self.settings.broker_type == "mt5_demo":
-            self.settings.max_risk_per_trade_pct = min(float(self.settings.max_risk_per_trade_pct), 0.25)
-            self.settings.max_daily_loss_pct = min(float(self.settings.max_daily_loss_pct), 1.0)
-            self.settings.max_drawdown_pct = min(float(self.settings.max_drawdown_pct), 2.0)
-            self.settings.max_simultaneous_positions = min(int(self.settings.max_simultaneous_positions), 1)
-            self.settings.max_positions_per_symbol = min(int(self.settings.max_positions_per_symbol), 1)
-            self.settings.max_total_exposure_pct = min(float(self.settings.max_total_exposure_pct), 10.0)
+            apply_autonomous_demo_profile(self.settings)
         if auto_execute and self.settings.broker_type not in {"mock", "mt5_demo"}:
             raise BrokerError("Autonomous execution is disabled for live and non-MT5 broker adapters.")
         if auto_execute and self.settings.broker_type == "mt5_demo":
@@ -530,6 +524,53 @@ class AutonomousTrader:
 
             # 2. Check daily loss & drawdown gates before generating new entries
             account = await self.broker.get_account()
+
+            # Persist the day's starting equity so restarts cannot reset the +50% target.
+            # Once reached, stop opening new trades for the remainder of the UTC day;
+            # existing positions remain under the normal SL/TP and position manager.
+            target_pct = float(getattr(self.settings, "daily_profit_target_pct", 0.0) or 0.0)
+            if self.auto_execute and target_pct > 0 and account.equity > 0:
+                day_key = now.astimezone(timezone.utc).date().isoformat()
+                baseline_key = f"ai_daily_start_equity:{day_key}"
+                baseline_raw = self.journal.get_state(baseline_key, None)
+                try:
+                    daily_start_equity = float(baseline_raw or 0.0)
+                except (TypeError, ValueError):
+                    daily_start_equity = 0.0
+                if daily_start_equity <= 0:
+                    daily_start_equity = float(account.equity)
+                    self.journal.set_state(baseline_key, daily_start_equity)
+
+                target_equity = daily_start_equity * (1.0 + target_pct / 100.0)
+                already_reached = self.journal.get_state("ai_profit_target_reached_day", None) == day_key
+                target_reached = already_reached or float(account.equity) >= target_equity
+                cycle_summary["daily_profit_target"] = {
+                    "target_pct": target_pct,
+                    "starting_equity": round(daily_start_equity, 2),
+                    "target_equity": round(target_equity, 2),
+                    "current_equity": round(float(account.equity), 2),
+                    "reached": target_reached,
+                }
+                if target_reached:
+                    if not already_reached:
+                        self.journal.set_state("ai_profit_target_reached_day", day_key)
+                        record_activity(self.journal, {
+                            "category": "RISK_CONTROL",
+                            "title": "Daily profit objective reached · new entries paused",
+                            "message": (
+                                f"Equity reached {float(account.equity):.2f} against the "
+                                f"{target_pct:.1f}% daily objective ({target_equity:.2f}). "
+                                "No new entries will be opened for the rest of the UTC day; "
+                                "existing positions continue to be managed."
+                            ),
+                            "status": "target_reached",
+                        })
+                    cycle_summary["entry_scanning"] = "paused_by_daily_profit_target"
+                    cycle_summary["position_management"] = "still_active"
+                    self.status.cycles_completed += 1
+                    self.status.last_cycle_at = now.isoformat()
+                    return cycle_summary
+
             daily_loss = await self.journal.get_daily_loss_usd()
             if self.auto_execute:
                 peak_eq = self.journal.update_peak_equity(account.equity)

@@ -64,6 +64,22 @@ class DecisionEngine:
         self.risk = RiskEngine(self.settings)
         self.ai_analyst = AITradingAnalyst(self.settings, journal=self.journal)
 
+    @staticmethod
+    def _matching_strategy_trigger(candidates: list[dict], direction: str) -> dict | None:
+        """Return a current, direction-aligned deterministic Strategy Brain trigger."""
+        expected = str(direction or "").strip().lower()
+        if expected not in {"buy", "sell"}:
+            return None
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            if (
+                str(candidate.get("state", "")).upper() == "TRIGGERED"
+                and str(candidate.get("direction", "")).strip().lower() == expected
+            ):
+                return candidate
+        return None
+
     async def evaluate_market(
         self,
         setup_type: SetupType | None = None,
@@ -264,8 +280,10 @@ class DecisionEngine:
         # --- Step 3: Fundamental assessment for both SETUP and SCALP ---
         fundamental = await self._assess_fundamental(trade_symbol, account, price)
 
-        # Feed fresh deterministic radar evidence into the analyst without
-        # converting technical candidates into orders or raising conviction.
+        # Feed fresh deterministic radar evidence into the analyst. In the
+        # aggressive autonomous demo profile, one aligned trigger is also a
+        # mandatory entry gate; a model score alone can never authorise a trade.
+        fresh_strategy_candidates: list[dict] = []
         if self.journal is not None:
             try:
                 brain = self.journal.get_state("xau_strategy_brain_state", {})
@@ -287,6 +305,7 @@ class DecisionEngine:
                     if age <= ttl:
                         fresh.append((age, candidate))
                 fresh.sort(key=lambda item: item[0])
+                fresh_strategy_candidates = [candidate for _, candidate in fresh]
                 # Feed context-linked outcomes back to the analyst. Small samples
                 # remain neutral and can never override the deterministic risk engine.
                 try:
@@ -398,6 +417,21 @@ class DecisionEngine:
                 valid_plan, plan_reason = False, (
                     f"Broker quote is stale (> {settings.max_tick_age_seconds:.0f}s); no entry."
                 )
+
+            strategy_match = None
+            if (
+                bool(getattr(settings, "require_strategy_confirmation", False))
+                and action in {"buy", "sell"}
+            ):
+                strategy_match = self._matching_strategy_trigger(
+                    fresh_strategy_candidates, action
+                )
+                if strategy_match is None:
+                    valid_plan, plan_reason = False, (
+                        "No fresh deterministic Strategy Brain trigger agrees with the "
+                        f"AI {action.upper()} direction; entry blocked."
+                    )
+
             direction = (
                 TradeDirection.BUY if action == "buy" and valid_plan
                 else TradeDirection.SELL if action == "sell" and valid_plan
@@ -443,6 +477,15 @@ class DecisionEngine:
                 *[f"Opposing: {x}" for x in ai_decision.get("opposing_factors", [])[:8]],
                 *[f"Catalyst: {x}" for x in ai_decision.get("catalysts", [])[:6]],
             ]
+            if bool(getattr(settings, "require_strategy_confirmation", False)):
+                if strategy_match is not None:
+                    evidence.append(
+                        "Strategy trigger gate: PASS — "
+                        f"{strategy_match.get('strategy_id')} {strategy_match.get('strategy')} "
+                        f"{strategy_match.get('direction')} on {strategy_match.get('timeframe')}."
+                    )
+                else:
+                    evidence.append("Strategy trigger gate: BLOCKED — no fresh direction-aligned trigger.")
             if direction == TradeDirection.NO_TRADE:
                 evidence.append(f"No-entry reason: {plan_reason}")
             signal = TradeSignal(

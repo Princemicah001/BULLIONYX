@@ -89,7 +89,7 @@ class Settings(BaseSettings):
 
     # Groq-powered XAUUSD trader and account-owner console
     ai_trader_enabled: bool = True
-    ai_min_confidence: float = 0.62
+    ai_min_confidence: float = 0.70
     ai_max_stop_atr: float = 3.5
     ai_analysis_interval_seconds: int = 900
     ai_news_refresh_seconds: int = 1800
@@ -152,6 +152,9 @@ class Settings(BaseSettings):
     max_simultaneous_positions: int = 3          # max open positions across all symbols
     max_positions_per_symbol: int = 2            # max open positions per symbol (enables setup + scalp)
     max_total_exposure_pct: float = 20.0         # % of equity (margin-based by default)
+    daily_profit_target_pct: float = 0.0          # 0 disables; autonomous demo profile sets 50%
+    require_strategy_confirmation: bool = False  # autonomous demo profile requires a fresh aligned radar trigger
+    autonomous_demo_risk_profile: str = "standard"
     exposure_mode: str = "margin"                # "margin" | "notional"
     min_risk_reward_ratio: float = 1.5           # minimum RR to accept
     max_spread_points: float = 50.0              # max spread in MT5 points (point=0.01 -> $0.50)
@@ -215,6 +218,29 @@ class Settings(BaseSettings):
     def ensure_dirs(self) -> None:
         for path in (self.data_dir, self.raw_dir, self.extracted_dir, self.reports_dir):
             path.mkdir(parents=True, exist_ok=True)
+
+
+def apply_autonomous_demo_profile(settings: Settings) -> Settings:
+    """Apply the explicitly high-risk profile to unattended MT5 DEMO only.
+
+    At the minimum 1.5R reward/risk, a full winning trade at 15% risk returns
+    about 22.5% before costs; two consecutive wins compound to about +50%.
+    This is an aggressive demo experiment, not a forecast or calibrated edge.
+    """
+    if str(settings.broker_type).strip().lower() != "mt5_demo":
+        return settings
+
+    settings.autonomous_demo_risk_profile = "aggressive_50pct_daily_target"
+    settings.max_risk_per_trade_pct = 15.0
+    settings.max_daily_loss_pct = 75.0
+    settings.max_drawdown_pct = 90.0
+    settings.max_simultaneous_positions = 1
+    settings.max_positions_per_symbol = 1
+    settings.max_total_exposure_pct = 100.0
+    settings.ai_min_confidence = max(float(settings.ai_min_confidence), 0.70)
+    settings.daily_profit_target_pct = 50.0
+    settings.require_strategy_confirmation = True
+    return settings
 
 
 @lru_cache(maxsize=1)
