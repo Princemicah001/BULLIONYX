@@ -115,8 +115,32 @@ def build_strategy_radar_proposal(
     if risk_cap_pct <= 0 or risk_budget <= 0 or risk_per_lot <= 0:
         return None, "Configured per-trade risk budget is zero or invalid."
 
-    # Select the largest volume allowed by current balance risk, live broker
-    # free margin, and broker instrument maximum. Recalculate for every candidate.
+    # Recalculate all volume ceilings for each fresh broker quote and account snapshot.
+    risk_lot_ceiling = risk_budget / risk_per_lot
+
+    free_margin = float(account.free_margin)
+    if not math.isfinite(free_margin) or free_margin <= 0:
+        return None, "Current MT5 free margin is unavailable for position sizing."
+    utilization_pct = float(
+        getattr(settings, "autonomous_demo_max_free_margin_utilization_pct", 80.0)
+    )
+    if not math.isfinite(utilization_pct) or utilization_pct <= 0:
+        return None, "Configured free-margin utilization is zero or invalid."
+    utilization_pct = min(utilization_pct, 80.0)
+    margin_budget = free_margin * utilization_pct / 100.0
+
+    leverage = float(account.leverage if account.leverage and account.leverage > 0 else 100.0)
+    contract_size = float(spec.contract_size)
+    if (
+        not math.isfinite(leverage) or leverage <= 0
+        or not math.isfinite(contract_size) or contract_size <= 0
+    ):
+        return None, "Broker leverage or XAUUSD contract size is invalid for margin sizing."
+    margin_per_lot = entry * contract_size / leverage
+    if not math.isfinite(margin_per_lot) or margin_per_lot <= 0:
+        return None, "Estimated XAUUSD margin per lot is invalid."
+    margin_lot_ceiling = margin_budget / margin_per_lot
+
     broker_lot_ceiling = float(spec.max_lot)
     if not math.isfinite(broker_lot_ceiling) or broker_lot_ceiling <= 0:
         return None, "Broker XAUUSD maximum volume is invalid."
