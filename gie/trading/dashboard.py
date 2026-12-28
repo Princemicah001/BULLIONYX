@@ -1136,9 +1136,11 @@ async def runner_start(req: RunnerStartRequest):
                 "title": "Persistent autonomous XAUUSD preflight passed",
                 "message": (
                     f"Verified demo account {account.server}; XAUUSD quote and instrument permissions; "
-                    f"broker history={candle_counts}; AI provider check={ai_preflight.get('status')}. "
-                    "Live Groq availability is checked by actual analysis requests; rate limits/errors remain NO_TRADE. "
-                    "The dashboard-owned engine will continue until the account owner stops it."
+                    f"broker history={candle_counts}; execution mode={ai_preflight.get('status')}. "
+                    "The deterministic Strategy Brain sends fresh active TRIGGERED chart candidates directly "
+                    "through MT5 demo execution; Groq is not required for entries. "
+                    "Every order still passes live quote, position sizing, spread, slippage, news, duplicate "
+                    "execution and deterministic risk checks. The dashboard-owned engine continues until stopped."
                 ),
                 "status": "passed",
                 "symbol": "XAUUSD",
