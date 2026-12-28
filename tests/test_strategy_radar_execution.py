@@ -549,7 +549,10 @@ def test_runner_retries_same_fresh_radar_event_after_history_sync_recovers(monke
         )
 
     first = asyncio.run(attempt(now))
-    assert first["status"] == "rejected_risk"
+    # The multi-candidate radar now returns an aggregate batch status; inspect
+    # the per-order result for the exact simulated execution rejection.
+    assert first["status"] == "candidate_rejected"
+    assert first["executions"][0]["status"] == TradeStatus.REJECTED_RISK.value
     assert trader.execution.calls == 1
 
     blocked = asyncio.run(attempt(now + timedelta(seconds=30)))
@@ -557,7 +560,8 @@ def test_runner_retries_same_fresh_radar_event_after_history_sync_recovers(monke
     assert trader.execution.calls == 1
 
     retried = asyncio.run(attempt(now + timedelta(seconds=61)))
-    assert retried["status"] == "rejected_risk"
+    assert retried["status"] == "candidate_rejected"
+    assert retried["executions"][0]["status"] == TradeStatus.REJECTED_RISK.value
     assert trader.execution.calls == 2
     event_state = trader.journal.get_state(
         "xau_strategy_brain_execution_events:account:8139"
