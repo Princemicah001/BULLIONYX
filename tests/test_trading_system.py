@@ -472,7 +472,12 @@ async def test_decision_exact_lot_sizing_and_execution_lifecycle(tmp_path):
 
 @pytest.mark.asyncio
 async def test_autonomous_runner_executes_setup_and_scalp_and_respects_kill_switch(tmp_path):
-    settings = _make_settings(require_human_approval=False, max_simultaneous_positions=3, max_positions_per_symbol=2)
+    settings = _make_settings(
+        require_human_approval=False,
+        max_simultaneous_positions=3,
+        max_positions_per_symbol=2,
+        data_dir=tmp_path / "runner-data",
+    )
     journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "run.db")
     broker = MockBroker(base_price=2650.0, spread_price=0.15, initial_balance=10000.0)
     broker.inject_candles("M5", _make_trend_candles(120, "up", 5, hour_utc=13))
@@ -592,7 +597,12 @@ def test_dashboard_api_full_lifecycle(tmp_path, monkeypatch, request):
 
 @pytest.mark.asyncio
 async def test_execution_respects_persisted_kill_switch_and_runner_prevents_duplicate_setup_type(tmp_path):
-    settings = _make_settings(require_human_approval=False, max_simultaneous_positions=4, max_positions_per_symbol=3)
+    settings = _make_settings(
+        require_human_approval=False,
+        max_simultaneous_positions=4,
+        max_positions_per_symbol=3,
+        data_dir=tmp_path / "ks-dup-runner-data",
+    )
     journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "ks_dup.db")
     broker = MockBroker(base_price=2650.0, spread_price=0.15, initial_balance=10000.0)
     broker.inject_candles("M5", _make_trend_candles(120, "up", 5, hour_utc=13))
