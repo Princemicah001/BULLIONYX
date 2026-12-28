@@ -685,6 +685,9 @@ class AutonomousTrader:
             "executions": [],
             "capacity_waiting": [],
         }
+        self.status.strategy_brain["capacity_waiting"] = []
+        self.status.strategy_brain["capacity_waiting_count"] = 0
+        self.status.strategy_brain["execution_mode"] = "deterministic_strategy_radar"
         initial_positions = await self.broker.get_positions("XAUUSD")
         self.status.active_xauusd_positions = len(initial_positions)
         result["open_positions_before_scan"] = len(initial_positions)
@@ -919,6 +922,10 @@ class AutonomousTrader:
                 }
                 result["capacity_waiting"].append(wait_summary)
                 cycle_summary.setdefault("capacity_waiting", []).append(wait_summary)
+                self.status.strategy_brain["capacity_waiting"].append(wait_summary)
+                self.status.strategy_brain["capacity_waiting_count"] = len(
+                    self.status.strategy_brain["capacity_waiting"]
+                )
                 if prior_wait.get("status") != "waiting_for_position_capacity":
                     record_activity(self.journal, {
                         "category": "STRATEGY_CAPACITY_WAIT",
