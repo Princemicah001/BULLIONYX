@@ -266,7 +266,9 @@ def test_launcher_stop_service_avoids_unbound_local_and_rejects_stale_connection
         Path(__file__).resolve().parents[1] / "launch.sh"
     ).read_text(encoding="utf-8")
 
-    assert 'local name="$1"\\n  local pidfile="$PID_DIR/$name.pid"' in launcher
+    stop_service = launcher.split("stop_service() {", 1)[1].split("\\n}", 1)[0]
+    assert 'local name="$1"' in stop_service
+    assert 'local pidfile="$PID_DIR/$name.pid"' in stop_service
     assert 'local name="$1" pidfile="$PID_DIR/$name.pid"' not in launcher
     assert 'required_fields = (' in launcher
     assert '"session_ready"' in launcher
