@@ -683,6 +683,7 @@ class AutonomousTrader:
             "scan_interval_seconds": self.poll_seconds,
             "max_concurrent_positions": capacity,
             "executions": [],
+            "capacity_waiting": [],
         }
         initial_positions = await self.broker.get_positions("XAUUSD")
         self.status.active_xauusd_positions = len(initial_positions)
@@ -882,7 +883,58 @@ class AutonomousTrader:
                 or active_total >= capacity
             ):
                 capacity_reached = True
-                break
+                capacity_reason = (
+                    f"XAUUSD position capacity is full: {len(positions)} open position(s), "
+                    f"{len(pending_orders)} pending order(s), maximum concurrent capacity={capacity}. "
+                    "The trigger remains retryable while its completed-bar source is fresh."
+                )
+                prior_wait = event_history.get(event_key, {})
+                prior_wait = prior_wait if isinstance(prior_wait, dict) else {}
+                waiting_event = {
+                    "status": "waiting_for_position_capacity",
+                    "attempted_at": now.isoformat(),
+                    "first_wait_at": (
+                        prior_wait.get("first_wait_at") or now.isoformat()
+                    ),
+                    "retry_after_at": (now + timedelta(seconds=1)).isoformat(),
+                    "strategy_id": candidate.get("strategy_id"),
+                    "event_key": event_key,
+                    "open_positions": len(positions),
+                    "pending_orders": len(pending_orders),
+                    "capacity": capacity,
+                    "rejection_reason": capacity_reason,
+                }
+                event_history[event_key] = waiting_event
+                self.journal.set_state(
+                    state_key, dict(list(event_history.items())[-200:])
+                )
+                wait_summary = {
+                    "strategy_id": candidate.get("strategy_id"),
+                    "event_key": event_key,
+                    "open_positions": len(positions),
+                    "pending_orders": len(pending_orders),
+                    "capacity": capacity,
+                    "retry_after_at": waiting_event["retry_after_at"],
+                    "reason": capacity_reason,
+                }
+                result["capacity_waiting"].append(wait_summary)
+                cycle_summary.setdefault("capacity_waiting", []).append(wait_summary)
+                if prior_wait.get("status") != "waiting_for_position_capacity":
+                    record_activity(self.journal, {
+                        "category": "STRATEGY_CAPACITY_WAIT",
+                        "title": (
+                            f"Strategy trigger waiting for position capacity · "
+                            f"{candidate.get('strategy_id')}"
+                        ),
+                        "message": capacity_reason,
+                        "strategy_id": candidate.get("strategy_id"),
+                        "event_key": event_key,
+                        "open_positions": len(positions),
+                        "pending_orders": len(pending_orders),
+                        "capacity": capacity,
+                        "status": "waiting",
+                    })
+                continue
 
             quote = await self.broker.get_price("XAUUSD")
             account = await self.broker.get_account()
@@ -1105,6 +1157,7 @@ class AutonomousTrader:
             "open_positions_after_scan": len(final_positions),
             "capacity_reached": capacity_reached,
             "rejected_count": len(rejected),
+            "capacity_waiting_count": len(result["capacity_waiting"]),
         })
         if opened:
             result["status"] = "multiple_opened" if len(opened) > 1 else "opened"
