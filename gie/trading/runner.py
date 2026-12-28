@@ -87,6 +87,16 @@ class AutonomousTrader:
         settings=None,
     ):
         self.settings = settings or get_settings()
+        # The dashboard-managed unattended demo profile is deliberately tighter
+        # than general strategy defaults. These are hard ceilings, not suggestions;
+        # environment/configuration can only make them more conservative.
+        if auto_execute and self.settings.broker_type == "mt5_demo":
+            self.settings.max_risk_per_trade_pct = min(float(self.settings.max_risk_per_trade_pct), 0.25)
+            self.settings.max_daily_loss_pct = min(float(self.settings.max_daily_loss_pct), 1.0)
+            self.settings.max_drawdown_pct = min(float(self.settings.max_drawdown_pct), 2.0)
+            self.settings.max_simultaneous_positions = min(int(self.settings.max_simultaneous_positions), 1)
+            self.settings.max_positions_per_symbol = min(int(self.settings.max_positions_per_symbol), 1)
+            self.settings.max_total_exposure_pct = min(float(self.settings.max_total_exposure_pct), 10.0)
         if auto_execute and self.settings.broker_type not in {"mock", "mt5_demo"}:
             raise BrokerError("Autonomous execution is disabled for live and non-MT5 broker adapters.")
         if auto_execute and self.settings.broker_type == "mt5_demo":

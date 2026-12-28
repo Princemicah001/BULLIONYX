@@ -1424,6 +1424,19 @@ class MT5Broker(Broker):
                 live_ask = float(tick.ask)
                 spread_price = max(0.0, live_ask - live_bid)
                 spread_points = spread_price / point if point > 0 else float("inf")
+                # Re-check the spread on the exact quote used for order_send;
+                # the earlier strategy/risk quote may have gone stale meanwhile.
+                scalp_order = str(comment or "").upper().startswith("BYX-SC-")
+                spread_limit = float(
+                    getattr(settings, "max_scalp_spread_points", settings.max_spread_points)
+                    if scalp_order else settings.max_spread_points
+                )
+                if spread_limit > 0 and spread_points > spread_limit:
+                    raise BrokerError(
+                        f"Final MT5 spread {spread_points:.1f} points exceeds "
+                        f"the {'scalp' if scalp_order else 'setup'} limit {spread_limit:.1f}; "
+                        "order_send was not called."
+                    )
                 live_exec_price = live_ask if direction == TradeDirection.BUY else live_bid
                 price = normalize_price(live_exec_price, digits)
 
