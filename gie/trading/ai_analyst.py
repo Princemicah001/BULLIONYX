@@ -1760,6 +1760,8 @@ class AITradingAnalyst:
                 "net_bias":fundamental.net_bias,"confidence":fundamental.confidence,
                 "supporting":fundamental.supporting_factors,"opposing":fundamental.opposing_factors},
             "recent_news":news,"retrieved_research":retrieved_research,
+            "official_economic_calendar":self._state("xau_news_calendar_status",{}),
+            "upcoming_high_impact_events":self._state("xau_news_blackout_events",[])[:20],
             "owner_guidance":self._state("ai_user_guidance",[])[-12:],
             "hard_limits_read_only":{"demo_risk_profile":str(getattr(self.settings,"autonomous_demo_risk_profile","standard")),
                 "risk_per_trade_pct":float(self.settings.max_risk_per_trade_pct),

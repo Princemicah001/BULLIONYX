@@ -959,6 +959,10 @@ def test_news_guard_blocks_high_risk_and_official_calendar_window(tmp_path):
         news_risk="medium",
         timestamp=datetime.now(timezone.utc),
     )
+    journal.set_state("xau_news_calendar_status", {
+        "status": "ok",
+        "last_success_at": datetime.now(timezone.utc).isoformat(),
+    })
     assert news_blackout_reason(proposal=proposal, journal=journal, settings=settings) is None
 
     proposal.fundamental_assessment.news_risk = "high"
@@ -984,6 +988,10 @@ def test_news_guard_fails_closed_when_demo_assessment_missing(tmp_path):
     journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "no-news.db")
     proposal = _make_proposal()
     proposal.fundamental_assessment = None
+    journal.set_state("xau_news_calendar_status", {
+        "status": "ok",
+        "last_success_at": datetime.now(timezone.utc).isoformat(),
+    })
     assert "missing" in news_blackout_reason(
         proposal=proposal, journal=journal, settings=settings
     ).lower()

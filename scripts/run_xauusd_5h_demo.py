@@ -36,6 +36,7 @@ from gie.trading.broker import MT5Broker, create_broker
 from gie.trading.journal import TradeJournal
 from gie.trading.runner import AutonomousTrader
 from gie.trading.ai_analyst import AITradingAnalyst, record_activity
+from gie.trading.news_guard import sync_official_economic_calendar
 from gie.trading.types import TradeStatus
 
 LOG = logging.getLogger("bullionyx.overnight")
@@ -418,6 +419,13 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
                 initial_sync[name] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
                 LOG.exception("Initial %s sync failed", name)
 
+        news_calendar_preflight = await sync_official_economic_calendar(journal, force=True)
+        if news_calendar_preflight.get("status") != "ok":
+            raise RuntimeError(
+                "Official BLS/BEA/Federal Reserve calendar is unavailable or could not be parsed. "
+                "Autonomous demo entries remain disabled until all calendar sources pass. "
+                + str(news_calendar_preflight.get("error") or news_calendar_preflight.get("provider_results"))
+            )
         external_snapshot = fundamental_preflight()
         ai_preflight = await analyst.preflight()
         initial_balance = account.balance
@@ -444,6 +452,7 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
                 "min_lot": spec.min_lot, "lot_step": spec.lot_step,
             },
             "fundamentals": external_snapshot,
+            "news_calendar": news_calendar_preflight,
             "ai_preflight": ai_preflight,
             "initial_external_sync": initial_sync,
             "risk_settings": {

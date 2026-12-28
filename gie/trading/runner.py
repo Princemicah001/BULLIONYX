@@ -19,6 +19,7 @@ from ..config import apply_autonomous_demo_profile, get_settings
 from .broker import Broker, BrokerError, create_broker
 from .decision import DecisionEngine
 from .execution import ExecutionEngine
+from .news_guard import sync_official_economic_calendar
 from .journal import TradeJournal
 from .ai_analyst import record_activity
 from .types import SetupType, TradeDirection, TradeStatus
@@ -521,6 +522,27 @@ class AutonomousTrader:
             if self.auto_execute and self.settings.ai_trader_enabled:
                 live_positions = await self.broker.get_positions("XAUUSD")
                 await self._review_ai_positions(live_positions, cycle_summary)
+
+            # Refresh authoritative economic release calendars after existing
+            # positions have already been protected. A feed outage blocks only
+            # new entries; position management continues on every cycle.
+            if self.auto_execute and self.settings.broker_type == "mt5_demo":
+                calendar_status = await sync_official_economic_calendar(self.journal)
+                cycle_summary["news_calendar"] = calendar_status
+                if calendar_status.get("status") != "ok":
+                    reason = (
+                        "Official BLS/BEA/Federal Reserve calendar unavailable or stale; "
+                        "new entries paused until a complete refresh succeeds."
+                    )
+                    self.journal.set_state("ai_pause_entries", True)
+                    self.journal.set_state("ai_risk_pause_reason", reason)
+                    cycle_summary["entry_scanning"] = "paused_by_news_calendar"
+                    cycle_summary["news_calendar_reason"] = reason
+                    cycle_summary["position_management"] = "still_active"
+                    self.status.last_error = reason
+                    self.status.cycles_completed += 1
+                    self.status.last_cycle_at = now.isoformat()
+                    return cycle_summary
 
             # 2. Check daily loss & drawdown gates before generating new entries
             account = await self.broker.get_account()

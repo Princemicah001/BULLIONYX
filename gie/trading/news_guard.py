@@ -1,14 +1,40 @@
-"""Final deterministic high-impact news veto for XAUUSD execution.
+"""Official economic-calendar sync and final XAUUSD news veto.
 
-Upcoming event times must be explicitly supplied by a trusted calendar source;
-RSS article publication timestamps are not treated as scheduled event times.
+Free official calendars are polled from BLS (iCalendar), BEA (release schedule)
+and the Federal Reserve (FOMC calendar). Only events with an explicit schedule
+time and a trusted .gov source are used. An unavailable/stale calendar fails
+closed for new MT5 demo entries; position management continues independently.
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
+import httpx
+from bs4 import BeautifulSoup
+
+
+BLS_ICS_URL = "https://www.bls.gov/schedule/news_release/bls.ics"
+BEA_FULL_URL = "https://www.bea.gov/news/schedule/full"
+BEA_NEXT_URL = "https://www.bea.gov/news/schedule/next-year"
+FED_FOMC_URL = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+US_EASTERN = ZoneInfo("America/New_York")
+_MONTHS = {
+    name: number for number, name in enumerate(
+        ("", "January", "February", "March", "April", "May", "June",
+         "July", "August", "September", "October", "November", "December")
+    ) if name
+}
+_HIGH_IMPACT_BLS = (
+    "consumer price index", "employment situation", "producer price index",
+    "employment cost index", "productivity and costs", "real earnings",
+)
+_HIGH_IMPACT_BEA = ("gdp", "personal income and outlays")
 _ALLOWED_EVENT_HOSTS = {
     "federalreserve.gov", "www.federalreserve.gov",
     "bls.gov", "www.bls.gov",
@@ -39,22 +65,256 @@ def _trusted_event_source(value: Any) -> bool:
         return False
 
 
+def _unescape_ical(value: str) -> str:
+    return (value.replace("\\n", " ").replace("\\N", " ")
+            .replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\"))
+
+
+def _parse_ical_datetime(header: str, value: str) -> datetime | None:
+    params = {}
+    for item in header.split(";")[1:]:
+        if "=" in item:
+            key, val = item.split("=", 1)
+            params[key.upper()] = val.strip('"')
+    value = value.strip()
+    try:
+        if value.endswith("Z"):
+            return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+        if len(value) == 8:
+            local = datetime.strptime(value, "%Y%m%d").replace(hour=8, minute=30, tzinfo=US_EASTERN)
+            return local.astimezone(timezone.utc)
+        local = datetime.strptime(value, "%Y%m%dT%H%M%S")
+        tzid = params.get("TZID", "America/New_York")
+        return local.replace(tzinfo=ZoneInfo(tzid)).astimezone(timezone.utc)
+    except (ValueError, KeyError):
+        return None
+
+
+def _high_impact_bls_events(calendar_text: str) -> list[dict[str, Any]]:
+    physical = calendar_text.replace("\r", "").split("\n")
+    lines: list[str] = []
+    for line in physical:
+        if line.startswith((" ", "\t")) and lines:
+            lines[-1] += line[1:]
+        else:
+            lines.append(line)
+    events: list[dict[str, Any]] = []
+    blocks = "\n".join(lines).split("BEGIN:VEVENT")
+    for block in blocks[1:]:
+        block = block.split("END:VEVENT", 1)[0]
+        summary = ""
+        start: datetime | None = None
+        for line in block.splitlines():
+            if ":" not in line:
+                continue
+            header, value = line.split(":", 1)
+            if header.startswith("SUMMARY"):
+                summary = _unescape_ical(value.strip())
+            elif header.startswith("DTSTART"):
+                start = _parse_ical_datetime(header, value)
+        if start is None or not summary:
+            continue
+        if not any(key in summary.casefold() for key in _HIGH_IMPACT_BLS):
+            continue
+        events.append({
+            "event_at": start.isoformat(),
+            "impact": "high",
+            "currency": "USD",
+            "title": summary[:300],
+            "source_url": BLS_ICS_URL,
+            "provider": "BLS",
+        })
+    return events
+
+
+def _parse_bea_schedule(html: str, source_url: str) -> list[dict[str, Any]]:
+    soup = BeautifulSoup(html, "html.parser")
+    page_text = soup.get_text(" ", strip=True)
+    year_match = re.search(r"\bYear\s+(20\d{2})\b", page_text)
+    if not year_match:
+        raise ValueError(f"BEA schedule year could not be read from {source_url}")
+    year = int(year_match.group(1))
+    events: list[dict[str, Any]] = []
+    date_pattern = re.compile(
+        r"^(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})$",
+        re.I,
+    )
+    time_pattern = re.compile(r"\b(\d{1,2}:\d{2})\s*(AM|PM)\b", re.I)
+    for row in soup.find_all("tr"):
+        cells = [cell.get_text(" ", strip=True) for cell in row.find_all(["th", "td"])]
+        if len(cells) < 3:
+            continue
+        date_match = date_pattern.match(cells[0].strip())
+        time_match = next((time_pattern.search(cell) for cell in cells[1:] if time_pattern.search(cell)), None)
+        title = " ".join(cells[3:]).strip() if len(cells) >= 4 else " ".join(cells[2:]).strip()
+        if not date_match or not time_match or not title:
+            continue
+        if not any(key in title.casefold() for key in _HIGH_IMPACT_BEA):
+            continue
+        month = _MONTHS[date_match.group(1).title()]
+        day = int(date_match.group(2))
+        hour, minute = map(int, time_match.group(1).split(":"))
+        if time_match.group(2).upper() == "PM" and hour != 12:
+            hour += 12
+        if time_match.group(2).upper() == "AM" and hour == 12:
+            hour = 0
+        local = datetime(year, month, day, hour, minute, tzinfo=US_EASTERN)
+        events.append({
+            "event_at": local.astimezone(timezone.utc).isoformat(),
+            "impact": "high",
+            "currency": "USD",
+            "title": title[:300],
+            "source_url": source_url,
+            "provider": "BEA",
+        })
+    return events
+
+
+def _parse_fomc_calendar(html: str, now: datetime) -> list[dict[str, Any]]:
+    soup = BeautifulSoup(html, "html.parser")
+    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+    headings = list(re.finditer(r"\b(20\d{2})\s+FOMC Meetings\b", text))
+    events: list[dict[str, Any]] = []
+    month_names = "|".join(_MONTHS)
+    pattern = re.compile(rf"\b({month_names})\s+(\d{{1,2}})\s*[-–]\s*(\d{{1,2}})", re.I)
+    for index, heading in enumerate(headings):
+        year = int(heading.group(1))
+        if year < now.year:
+            continue
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+        section = text[heading.end():end]
+        for match in pattern.finditer(section):
+            context = section[match.end():match.end() + 120].casefold()
+            if "monetary policy strategy meeting" in context:
+                continue
+            month = _MONTHS[match.group(1).title()]
+            second_day = int(match.group(3))
+            try:
+                local = datetime(year, month, second_day, 14, 0, tzinfo=US_EASTERN)
+            except ValueError:
+                continue
+            utc = local.astimezone(timezone.utc)
+            if utc < now - timedelta(hours=6):
+                continue
+            events.append({
+                "event_at": utc.isoformat(),
+                "impact": "high",
+                "currency": "USD",
+                "title": f"FOMC policy decision — {local.strftime('%B %d, %Y')}",
+                "source_url": FED_FOMC_URL,
+                "provider": "Federal Reserve",
+            })
+    return events
+
+
+async def sync_official_economic_calendar(
+    journal,
+    *,
+    force: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Refresh BLS, BEA and Federal Reserve calendars; require all three sources.
+
+    A successful snapshot is cached for 30 minutes. After a provider failure,
+    retry is throttled for five minutes but status remains degraded, blocking
+    new entries until a complete refresh succeeds.
+    """
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    previous = journal.get_state("xau_news_calendar_status", {})
+    if isinstance(previous, dict) and not force:
+        successful_at = _utc(previous.get("last_success_at"))
+        attempted_at = _utc(previous.get("last_attempt_at"))
+        if previous.get("status") == "ok" and successful_at and (now - successful_at).total_seconds() < 1800:
+            return previous
+        if previous.get("status") != "ok" and attempted_at and (now - attempted_at).total_seconds() < 300:
+            return previous
+
+    import httpx
+
+    headers = {"User-Agent": "BULLIONYX-XAUUSD/1.0 (+https://github.com/Princemicah001/BULLIONYX)"}
+    urls = [BLS_ICS_URL, BEA_FULL_URL, BEA_NEXT_URL, FED_FOMC_URL]
+    provider_results: dict[str, Any] = {}
+    try:
+        async with httpx.AsyncClient(
+            headers=headers, follow_redirects=True, timeout=httpx.Timeout(20.0)
+        ) as client:
+            responses = await asyncio.gather(
+                *(client.get(url) for url in urls),
+                return_exceptions=True,
+            )
+        for name, response in zip(("bls", "bea_full", "bea_next", "fomc"), responses):
+            if isinstance(response, Exception):
+                provider_results[name] = {"status": "error", "error": f"{type(response).__name__}: {response}"[:300]}
+            elif response.status_code != 200:
+                provider_results[name] = {"status": "error", "http_status": response.status_code}
+            else:
+                provider_results[name] = {"status": "ok", "http_status": response.status_code}
+
+        failed = [name for name, result in provider_results.items() if result["status"] != "ok"]
+        if failed:
+            raise RuntimeError("Official calendar providers unavailable: " + ", ".join(failed))
+
+        events = _high_impact_bls_events(responses[0].text)
+        events.extend(_parse_bea_schedule(responses[1].text, BEA_FULL_URL))
+        events.extend(_parse_bea_schedule(responses[2].text, BEA_NEXT_URL))
+        events.extend(_parse_fomc_calendar(responses[3].text, now))
+
+        unique: dict[str, dict[str, Any]] = {}
+        for event in events:
+            event_at = _utc(event.get("event_at"))
+            if event_at is None or event_at < now - timedelta(hours=6) or event_at > now + timedelta(days=120):
+                continue
+            key_source = f"{event_at.isoformat()}|{event.get('provider')}|{event.get('title')}"
+            event["event_id"] = hashlib.sha256(key_source.encode()).hexdigest()[:20]
+            unique[event["event_id"]] = event
+        if not unique:
+            raise RuntimeError("Official calendars returned no parseable high-impact events.")
+        ordered = sorted(unique.values(), key=lambda item: str(item["event_at"]))
+        fetched_at = now.isoformat()
+        status = {
+            "status": "ok",
+            "last_attempt_at": fetched_at,
+            "last_success_at": fetched_at,
+            "provider_results": provider_results,
+            "event_count": len(ordered),
+            "events_through": ordered[-1]["event_at"],
+            "providers": ["BLS", "BEA", "Federal Reserve"],
+        }
+        journal.set_state("xau_news_blackout_events", ordered)
+        journal.set_state("xau_news_calendar_status", status)
+        return status
+    except Exception as exc:
+        degraded = {
+            "status": "degraded",
+            "last_attempt_at": now.isoformat(),
+            "last_success_at": previous.get("last_success_at") if isinstance(previous, dict) else None,
+            "provider_results": provider_results,
+            "event_count": len(journal.get_state("xau_news_blackout_events", []) or []),
+            "error": f"{type(exc).__name__}: {exc}"[:600],
+        }
+        journal.set_state("xau_news_calendar_status", degraded)
+        return degraded
+
+
 def news_blackout_reason(*, proposal, journal, settings, explicitly_active: bool = False,
                          now: datetime | None = None) -> str | None:
-    """Return a blocking reason or None when the demo news checks pass.
-
-    The optional shared calendar state is a list of:
-      {event_at, impact='high', currency='USD', title, source_url}
-    """
+    """Return a blocking reason or None only when the demo news checks pass."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if explicitly_active:
         return "High-impact news blackout is active; no new XAUUSD order may be sent."
 
-    state = journal.get_state("xau_news_blackout", {})
-    if isinstance(state, dict) and state.get("active"):
-        until = _utc(state.get("until"))
+    status = journal.get_state("xau_news_calendar_status", {})
+    if not isinstance(status, dict) or status.get("status") != "ok":
+        return "Official USD economic calendar is missing or degraded; new entries are blocked."
+    last_success = _utc(status.get("last_success_at"))
+    if last_success is None or (now - last_success).total_seconds() > 3 * 3600:
+        return "Official USD economic calendar is stale; new entries are blocked."
+
+    manual_state = journal.get_state("xau_news_blackout", {})
+    if isinstance(manual_state, dict) and manual_state.get("active"):
+        until = _utc(manual_state.get("until"))
         if until is None or until >= now:
-            return f"News blackout is active ({state.get('event') or 'calendar event'})."
+            return f"News blackout is active ({manual_state.get('event') or 'calendar event'})."
 
     events = journal.get_state("xau_news_blackout_events", [])
     if isinstance(events, list):
@@ -85,7 +345,7 @@ def news_blackout_reason(*, proposal, journal, settings, explicitly_active: bool
     if risk not in {"low", "medium", "high"}:
         return "News-risk assessment is missing or invalid; execution veto is active."
     if risk == "high":
-        return "High news risk detected by the current verified research briefing; entry blocked."
+        return "High news risk detected by the current AI news-risk assessment; entry blocked."
 
     assessed_at = _utc(getattr(assessment, "timestamp", None))
     max_age = max(1800.0, float(getattr(settings, "ai_news_refresh_seconds", 1800)) * 2.0)
