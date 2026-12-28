@@ -1634,6 +1634,16 @@ class AutonomousTrader:
             if self.settings.ai_trader_enabled:
                 gdelt_task = asyncio.create_task(self._refresh_gdelt_loop())
             self.journal.set_state("ai_stop_session", False)
+            prior_runner_error_pause = bool(
+                self.journal.get_state("ai_runner_error_pause", False)
+            )
+            prior_risk_pause_reason = self.journal.get_state("ai_risk_pause_reason", None)
+            if prior_runner_error_pause and not prior_risk_pause_reason:
+                # A previous runner error pause is system-owned. An explicit
+                # account-owner restart clears that stale pause; genuine
+                # risk-limit pauses remain in force and are recalculated below.
+                self.journal.set_state("ai_pause_entries", False)
+                self.journal.set_state("ai_pause_entries_recovered_at", datetime.now(timezone.utc).isoformat())
             self.journal.set_state("ai_runner_error_pause", False)
             # Preserve prior BULLIONYX-owned positions across a dashboard
             # restart. The dashboard start gate only adopts positions already
