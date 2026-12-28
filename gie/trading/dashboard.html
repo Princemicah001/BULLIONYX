@@ -1895,6 +1895,7 @@ async function refreshMT5Connection() {
       connection.execution_safety_verified &&
       connection.demo_writes_enabled &&
       connection.autonomous_demo_enabled &&
+      !connection.human_approval_required &&
       (connection.ai_trader_enabled || connection.autonomous_strategy_radar_execution) &&
       !connection.emergency_shutdown
     );
