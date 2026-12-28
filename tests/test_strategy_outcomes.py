@@ -115,6 +115,17 @@ def test_shadow_performance_exposes_profit_factor_for_candidate_ranking():
 
 
 
+def test_candle_strategy_is_included_in_shadow_performance_summary():
+    rows = summarize_shadow_strategy_outcomes([
+        {"strategy_id": "CB01_PIN_BAR_M5", "status": "closed", "pnl_r": 2.0,
+         "max_adverse_r": 0.2, "max_favourable_r": 2.1},
+    ], min_sample_size=1)
+    row = next(item for item in rows if item["strategy_id"] == "CB01_PIN_BAR_M5")
+    assert row["closed_trades"] == 1
+    assert row["timeframe"] == "M5"
+    assert row["measurement"] == "shadow_candidate_R_not_realised_account_PnL"
+
+
 def test_shadow_outcome_reanchors_levels_to_actual_entry_quote():
     now = datetime(2026, 12, 27, 10, 5, tzinfo=timezone.utc)
     state, summary = advance_strategy_outcomes(

@@ -271,6 +271,7 @@ class AutonomousTrader:
         """Poll each XAUUSD timeframe at its bar boundary and persist radar states."""
         from .strategy_brain import SECONDS, scan_strategy_brain, timeframe_bucket
         from .strategy_outcomes import advance_strategy_outcomes
+        from .candle_intelligence import analyze_candle_market, CANDLE_STRATEGY_CATALOG
 
         now = datetime.now(timezone.utc)
         scan_started = asyncio.get_running_loop().time()
@@ -315,6 +316,38 @@ class AutonomousTrader:
                 max_scalp_spread_price=scalp_cap,
                 server_utc_offset_hours=server_offset,
             )
+
+            # The book-based candle reader is a first-class companion to the
+            # existing 25-rule radar. Both consume this same validated MT5
+            # candle snapshot; candle candidates pass the exact same downstream
+            # freshness, event-idempotency, account-risk and execution gates.
+            previous_candle_state = self.journal.get_state(
+                "xau_candle_intelligence_state", {}
+            )
+            candle_report = analyze_candle_market(
+                self._brain_candles,
+                previous_state=(
+                    previous_candle_state if isinstance(previous_candle_state, dict) else {}
+                ),
+                now=now,
+            )
+            radar_candidates = list(result.get("candidates", []) or [])
+            known_event_keys = {
+                str(item.get("event_key")) for item in radar_candidates
+                if isinstance(item, dict) and item.get("event_key")
+            }
+            for candle_candidate in candle_report.get("candidates", []):
+                event_key = str(candle_candidate.get("event_key") or "")
+                if event_key and event_key not in known_event_keys:
+                    radar_candidates.append(candle_candidate)
+                    known_event_keys.add(event_key)
+            result["candidates"] = radar_candidates
+            result["transitions"] = list(result.get("transitions", []) or []) + list(
+                candle_report.get("transitions", []) or []
+            )
+            result["candle_intelligence"] = candle_report
+            self.journal.set_state("xau_candle_intelligence_state", candle_report)
+
             evaluations = result.get("strategy_evaluations", {})
             prior_evaluation_keys = self.journal.get_state(
                 "xau_strategy_brain_evaluation_keys", {}
@@ -486,6 +519,8 @@ class AutonomousTrader:
                 "execution_mode": "deterministic_strategy_radar",
                 "catalogue_size": result.get("catalogue_size", 0),
                 "active_rule_count": result.get("active_rule_count", 0),
+                "candle_catalogue_size": len(CANDLE_STRATEGY_CATALOG),
+                "combined_catalogue_size": int(result.get("catalogue_size", 0)) + len(CANDLE_STRATEGY_CATALOG),
                 "candidate_count": len(result.get("candidates", [])),
                 "strategy_evaluations": evaluations,
                 "strategy_evaluation_counts": evaluation_counts,
@@ -500,6 +535,13 @@ class AutonomousTrader:
                 "shadow_open_candidates": outcome_summary.get("open_candidates", 0),
                 "shadow_closed_candidates": outcome_summary.get("closed_candidates", 0),
                 "shadow_tracking_paused": outcome_summary.get("tracking_paused_for_stale_quote", False),
+                "candle_intelligence": result.get("candle_intelligence", {}),
+                "candle_candidate_count": len(
+                    result.get("candle_intelligence", {}).get("candidates", [])
+                ),
+                "candle_new_candidate_count": result.get(
+                    "candle_intelligence", {}
+                ).get("new_candidate_count", 0),
                 "orders_submitted": False,
             }
 
@@ -676,6 +718,7 @@ class AutonomousTrader:
     ) -> dict[str, Any]:
         """Execute every fresh, distinct Strategy Brain trigger that fits the live XAUUSD capacity."""
         from .strategy_brain import CATALOG_BY_ID, SECONDS, SIGNAL_MAX_AGE_SECONDS
+        catalogue = {**CATALOG_BY_ID, **CANDLE_STRATEGY_CATALOG}
 
         max_total_positions = max(1, int(self.settings.max_simultaneous_positions))
         max_symbol_positions = max(
@@ -746,7 +789,7 @@ class AutonomousTrader:
             if str(candidate.get("state", "")).upper() != "TRIGGERED":
                 continue
             strategy_id = str(candidate.get("strategy_id", "")).upper()
-            definition = CATALOG_BY_ID.get(strategy_id)
+            definition = catalogue.get(strategy_id)
             if not definition or definition.get("status") != "active":
                 continue
             timeframe = str(candidate.get("timeframe", "")).upper()
@@ -853,8 +896,9 @@ class AutonomousTrader:
             ranking = candidate.get("performance_evidence", {})
             try:
                 score = (
-                    float(ranking.get("ranking_score", 50.0))
-                    if isinstance(ranking, dict) else 50.0
+                    float(
+                        ranking.get("ranking_score", candidate.get("ranking_score", 50.0))
+                    ) if isinstance(ranking, dict) else float(candidate.get("ranking_score", 50.0))
                 )
             except (TypeError, ValueError):
                 score = 50.0

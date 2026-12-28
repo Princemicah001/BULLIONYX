@@ -973,6 +973,57 @@ async def strategy_radar_history(limit: int = 100):
     }
 
 
+@dashboard_app.get("/api/v1/market/candle-intelligence")
+async def candle_intelligence():
+    """Latest persisted book-based XAUUSD market and candlestick interpretation."""
+    journal = get_journal()
+    report = journal.get_state("xau_candle_intelligence_state", {})
+    if not isinstance(report, dict) or not report:
+        return {
+            "symbol": "XAUUSD",
+            "status": "not_scanned",
+            "message": "Candle Intelligence has not completed an MT5 candle scan yet.",
+            "source": "MT5 broker completed OHLC only",
+        }
+    return report
+
+
+@dashboard_app.get("/api/v1/market/candle-intelligence/outcomes")
+async def candle_intelligence_outcomes():
+    """Shadow outcome statistics for book-based candle candidates, not live P/L."""
+    from .candle_intelligence import CANDLE_STRATEGY_CATALOG
+    state = get_journal().get_state("xau_strategy_outcomes", {})
+    state = state if isinstance(state, dict) else {}
+    closed = [
+        item for item in state.get("closed", [])
+        if isinstance(item, dict) and item.get("strategy_id") in CANDLE_STRATEGY_CATALOG
+    ]
+    opened = [
+        item for item in state.get("open", [])
+        if isinstance(item, dict) and item.get("strategy_id") in CANDLE_STRATEGY_CATALOG
+    ]
+    wins = sum(1 for item in closed if float(item.get("pnl_r") or 0.0) > 0)
+    losses = sum(1 for item in closed if float(item.get("pnl_r") or 0.0) < 0)
+    return {
+        "symbol": "XAUUSD",
+        "model": "quote_side_shadow_simulation",
+        "open_candidates": len(opened),
+        "closed_candidates": len(closed),
+        "wins": wins,
+        "losses": losses,
+        "win_rate": round(wins / len(closed), 4) if closed else None,
+        "expectancy_r": round(sum(float(item.get("pnl_r") or 0.0) for item in closed) / len(closed), 4) if closed else None,
+        "strategy_counts": {
+            strategy_id: sum(1 for item in closed if item.get("strategy_id") == strategy_id)
+            for strategy_id in CANDLE_STRATEGY_CATALOG
+        },
+        "limitations": (
+            "Simulated quote-side outcomes, not executed trades or realised P/L. "
+            "Commission, swap, slippage and outages are not fully modelled."
+        ),
+    }
+
+
 @dashboard_app.post("/api/v1/runner/start")
 async def runner_start(req: RunnerStartRequest):
     settings = get_settings()
@@ -1621,12 +1672,15 @@ async def get_strategy_performance():
         build_strategy_performance,
     )
     from .strategy_outcomes import summarize_shadow_strategy_outcomes
+    from .strategy_brain import CATALOG
+    from .candle_intelligence import CANDLE_STRATEGY_CATALOG
 
     journal = get_journal()
     records = await journal.get_all(limit=5000)
     strategy_rows = build_strategy_performance(
         records,
         min_sample_size=DEFAULT_MIN_SAMPLE_SIZE,
+        catalogue=[*CATALOG, *CANDLE_STRATEGY_CATALOG.values()],
     )
     outcome_state = journal.get_state("xau_strategy_outcomes", {})
     outcome_state = outcome_state if isinstance(outcome_state, dict) else {}
@@ -1647,6 +1701,8 @@ async def get_strategy_performance():
         "minimum_sample_size": DEFAULT_MIN_SAMPLE_SIZE,
         "strategies": strategy_rows,
         "shadow_performance": shadow_rows,
+        "candle_intelligence": journal.get_state("xau_candle_intelligence_state", {}),
+        "candle_strategy_catalogue": list(CANDLE_STRATEGY_CATALOG.values()),
         "shadow_tracking": {
             "open_candidates": len(outcome_state.get("open", [])),
             "closed_candidates": len(outcome_state.get("closed", [])),
@@ -1661,7 +1717,9 @@ async def get_strategy_performance():
         "radar": {
             "updated_at": radar.get("updated_at"),
             "mode": radar.get("mode"),
-            "catalogue_size": radar.get("catalogue_size", 25),
+            "base_catalogue_size": radar.get("catalogue_size", 25),
+            "candle_catalogue_size": len(CANDLE_STRATEGY_CATALOG),
+            "catalogue_size": int(radar.get("catalogue_size", 25)) + len(CANDLE_STRATEGY_CATALOG),
             "active_rule_count": radar.get("active_rule_count", 0),
             "candidates": radar.get("candidates", []),
             "realized_volatility_regime": radar.get("realized_volatility_regime", {}),
