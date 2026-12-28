@@ -137,13 +137,33 @@ PY
 }
 
 http_ready() {
-  "$PYTHON" - "$1" <<'PY'
-import sys, urllib.request
-try:
-    with urllib.request.urlopen(sys.argv[1], timeout=2) as response:
-        raise SystemExit(0 if 200 <= response.status < 400 else 1)
-except Exception:
-    raise SystemExit(1)
+  "$PYTHON" - "$1" "${2:-30}" <<'PY'
+import sys
+import time
+import urllib.error
+import urllib.request
+
+url = sys.argv[1]
+deadline = time.monotonic() + max(1, int(sys.argv[2]))
+last_error = "no response"
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen(url, timeout=3) as response:
+            if 200 <= response.status < 400:
+                raise SystemExit(0)
+            last_error = f"HTTP {response.status}"
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = exc.read(1000).decode("utf-8", errors="replace")
+        except Exception:
+            detail = ""
+        last_error = f"HTTP {exc.code}: {detail}"
+    except Exception as exc:
+        last_error = f"{type(exc).__name__}: {exc}"
+    time.sleep(0.5)
+
+print(f"Health check failed for {url}: {last_error}", file=sys.stderr)
+raise SystemExit(1)
 PY
 }
 
