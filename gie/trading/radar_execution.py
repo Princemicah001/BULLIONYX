@@ -85,7 +85,8 @@ def build_strategy_radar_proposal(
         return None, "SELL candidate stop-loss is not above the live bid."
 
     stop_distance = abs(entry - stop_loss)
-    target_distance = 3.0 * stop_distance
+    minimum_rr = max(3.0, float(getattr(settings, "min_risk_reward_ratio", 3.0)))
+    target_distance = minimum_rr * stop_distance
     raw_target = entry + target_distance if direction == TradeDirection.BUY else entry - target_distance
     take_profit = round(raw_target, digits)
     if direction == TradeDirection.BUY and take_profit < raw_target:
@@ -94,7 +95,6 @@ def build_strategy_radar_proposal(
         take_profit = round(take_profit - point, digits)
 
     actual_rr = abs(take_profit - entry) / stop_distance if stop_distance > 0 else 0.0
-    minimum_rr = max(3.0, float(getattr(settings, "min_risk_reward_ratio", 3.0)))
     if actual_rr + 1e-9 < minimum_rr:
         return None, f"Rounded take-profit produces {actual_rr:.4f}R, below {minimum_rr:.2f}R."
 
