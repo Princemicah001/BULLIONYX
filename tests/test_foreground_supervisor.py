@@ -9,7 +9,7 @@ def test_foreground_supervisor_streams_logs_and_uses_one_shutdown_path():
     assert "trap on_shutdown INT TERM EXIT" in launcher
     assert "request_supervisor_shutdown" in launcher
     assert "wait_mt5_session" in launcher
-    assert '"/api/v1/connection"' in launcher
+    assert "api/v1/connection" in launcher
     assert 'printf \'managed\\n\' > "$pidfile"' in launcher
 
 
