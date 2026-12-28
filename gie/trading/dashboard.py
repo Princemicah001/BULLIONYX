@@ -975,8 +975,12 @@ async def runner_start(req: RunnerStartRequest):
             )
         if settings.allow_live_trading:
             raise HTTPException(status_code=403, detail="ALLOW_LIVE_TRADING must remain false.")
-        if not settings.ai_trader_enabled:
-            raise HTTPException(status_code=403, detail="AI_TRADER_ENABLED must be true for autonomous AI trading.")
+        radar_execution = bool(getattr(settings, "autonomous_strategy_radar_execution", False))
+        if not settings.ai_trader_enabled and not radar_execution:
+            raise HTTPException(
+                status_code=403,
+                detail="Enable AI trading or the deterministic Strategy Brain execution profile."
+            )
         if settings.require_human_approval:
             raise HTTPException(
                 status_code=403,
@@ -986,19 +990,10 @@ async def runner_start(req: RunnerStartRequest):
                 ),
             )
 
-        # Reapply the conservative confirmed profile at the execution boundary.
-        # It only tightens settings and requires a fresh same-direction radar trigger.
+        # Apply the explicit demo-only deterministic radar profile at the
+        # execution boundary: minimum 3R, no daily-loss cutoff, and a separate
+        # 10% peak-to-trough drawdown circuit breaker.
         apply_autonomous_demo_profile(settings)
-        settings.max_risk_per_trade_pct = min(float(settings.max_risk_per_trade_pct), 0.25)
-        settings.max_daily_loss_pct = min(float(settings.max_daily_loss_pct), 1.0)
-        settings.max_drawdown_pct = min(float(settings.max_drawdown_pct), 2.0)
-        settings.max_simultaneous_positions = min(int(settings.max_simultaneous_positions), 1)
-        settings.max_positions_per_symbol = min(int(settings.max_positions_per_symbol), 1)
-        settings.max_total_exposure_pct = min(float(settings.max_total_exposure_pct), 10.0)
-        settings.min_risk_reward_ratio = max(float(settings.min_risk_reward_ratio), 2.5)
-        settings.ai_min_confidence = max(float(settings.ai_min_confidence), 0.70)
-        settings.require_strategy_confirmation = True
-        settings.daily_profit_target_pct = 0.0
 
         if journal.get_state("emergency_shutdown", False) or settings.emergency_shutdown:
             raise HTTPException(status_code=409, detail="Emergency shutdown is active; clear it before starting automation.")
@@ -1092,8 +1087,12 @@ async def runner_start(req: RunnerStartRequest):
                     tracked.append(record.trade_id)
             journal.set_state("ai_session_trade_ids", tracked[-200:])
 
-            ai_preflight: dict[str, Any] = {"status": "not_enabled"}
-            if settings.ai_trader_enabled:
+            ai_preflight: dict[str, Any] = (
+                {"status": "deterministic_strategy_radar", "provider": "none"}
+                if settings.autonomous_strategy_radar_execution
+                else {"status": "not_enabled"}
+            )
+            if settings.ai_trader_enabled and not settings.autonomous_strategy_radar_execution:
                 # Do not make startup depend on a second, network-heavy Groq
                 # schema/browser-search probe. During provider cooldowns this
                 # previously delayed Start for ~65s and then rejected an
