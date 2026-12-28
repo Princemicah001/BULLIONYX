@@ -200,6 +200,11 @@ def test_strategy_radar_scales_volume_to_live_risk_and_margin_capacity():
     assert proposal.position_size_lots <= _spec().max_lot
     assert proposal.risk_amount_usd <= account.balance * 0.03
     assert proposal.position_size_lots * proposal.entry_price * 100.0 / account.leverage <= account.free_margin * 0.80
+    risk_result = RiskEngine(_settings()).check_proposal(
+        proposal, account, spec=_spec(), spread_points=15.0
+    )
+    assert risk_result.passed, risk_result.violations
+    assert risk_result.adjusted_position_size_lots == proposal.position_size_lots
 
 
 def test_strategy_radar_never_executes_armed_watch_candidate():
