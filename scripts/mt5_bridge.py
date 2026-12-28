@@ -134,11 +134,12 @@ def status():
     print("Terminal log:",TERMINAL_LOG_FILE)
     return 0 if listening else 1
 
-def _managed_process_matches(pid: int, expected_fragment: str) -> bool:
+def _managed_process_matches(pid: int, expected_fragment: str | tuple[str, ...]) -> bool:
     """Reject stale PID files rather than signalling a reused process group."""
     try:
-        command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\\0", b" ").decode(errors="ignore")
-        return expected_fragment.lower() in command.lower() and os.getpgid(pid) == pid
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(bytes([0]), b" ").decode(errors="ignore").lower()
+        fragments = (expected_fragment,) if isinstance(expected_fragment, str) else expected_fragment
+        return any(fragment.lower() in command for fragment in fragments) and os.getpgid(pid) == pid
     except (OSError, ProcessLookupError):
         return False
 
@@ -193,9 +194,7 @@ def stop():
     # Stop the bridge first so no client can submit new requests, then the
     # terminal started by this manager. Leave externally launched MT5 alone.
     _stop_process_group(PID_FILE,"MT5 bridge","mt5server.exe")
-    terminal_stopped = _stop_process_group(TERMINAL_PID_FILE,"MT5 terminal","terminal64.exe")
-    if not terminal_stopped:
-        terminal_stopped = _stop_process_group(TERMINAL_PID_FILE,"MT5 terminal","terminal.exe")
+    terminal_stopped = _stop_process_group(TERMINAL_PID_FILE,"MT5 terminal",("terminal64.exe", "terminal.exe"))
     # Close the Wine server only when this manager actually owned the terminal.
     # This keeps a separately managed Wine prefix out of the shutdown path.
     wineserver = shutil.which("wineserver")
