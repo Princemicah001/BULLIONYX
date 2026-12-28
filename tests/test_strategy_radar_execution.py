@@ -567,3 +567,42 @@ def test_runner_retries_same_fresh_radar_event_after_history_sync_recovers(monke
         "xau_strategy_brain_execution_events:account:8139"
     )
     assert event_state[candidate["event_key"]]["status"] == "waiting_for_mt5_history_sync"
+
+
+
+def test_dedicated_radar_poller_repeats_until_stop_requested():
+    trader = object.__new__(AutonomousTrader)
+    trader.poll_seconds = 0.1
+    trader._stop_event = asyncio.Event()
+    calls = []
+
+    async def fake_scan():
+        calls.append(len(calls) + 1)
+        if len(calls) >= 2:
+            trader._stop_event.set()
+
+    trader._scan_strategy_brain = fake_scan
+
+    asyncio.run(trader._strategy_radar_poll_loop())
+
+    assert calls == [1, 2]
+
+
+def test_runner_status_exposes_observed_scan_and_cycle_timing():
+    status = RunnerStatus(
+        scan_interval_seconds=1.0,
+        actual_scan_interval_seconds=1.02,
+        last_scan_duration_seconds=0.18,
+        radar_scan_count=24,
+        actual_cycle_interval_seconds=3.1,
+        last_cycle_duration_seconds=2.9,
+    )
+
+    payload = status.to_dict()
+
+    assert payload["scan_interval_seconds"] == 1.0
+    assert payload["actual_scan_interval_seconds"] == 1.02
+    assert payload["last_scan_duration_seconds"] == 0.18
+    assert payload["radar_scan_count"] == 24
+    assert payload["actual_cycle_interval_seconds"] == 3.1
+    assert payload["last_cycle_duration_seconds"] == 2.9
