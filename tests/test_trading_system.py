@@ -137,6 +137,59 @@ def _make_proposal(
     )
 
 
+def test_fresh_degraded_mt5_history_does_not_block_new_demo_entries(tmp_path):
+    settings = _make_settings(
+        broker_type="mt5_demo",
+        mt5_server="MetaQuotes-Demo",
+        mt5_sync_interval_seconds=15.0,
+    )
+    journal = TradeJournal(
+        backend="sqlite",
+        sqlite_path=tmp_path / "degraded-history-does-not-freeze-execution.db",
+    )
+    journal.set_state("mt5_sync_status", {
+        "status": "degraded",
+        "last_success_at": datetime.now(timezone.utc).isoformat(),
+        "open_positions": 0,
+        "open_position_ids": [],
+        "positions_missing_history": ["tr-old-unmatched-record"],
+    })
+
+    engine = object.__new__(ExecutionEngine)
+    engine.settings = settings
+    engine.broker = object.__new__(MT5Broker)
+    engine.journal = journal
+
+    assert engine._mt5_sync_block_reason() is None
+
+
+def test_mt5_demo_execution_still_requires_a_recent_history_sync(tmp_path):
+    settings = _make_settings(
+        broker_type="mt5_demo",
+        mt5_server="MetaQuotes-Demo",
+        mt5_sync_interval_seconds=15.0,
+    )
+    journal = TradeJournal(
+        backend="sqlite",
+        sqlite_path=tmp_path / "stale-history-still-blocks-execution.db",
+    )
+    engine = object.__new__(ExecutionEngine)
+    engine.settings = settings
+    engine.broker = object.__new__(MT5Broker)
+    engine.journal = journal
+
+    assert "has not completed" in engine._mt5_sync_block_reason()
+
+    journal.set_state("mt5_sync_status", {
+        "status": "degraded",
+        "last_success_at": (
+            datetime.now(timezone.utc) - timedelta(minutes=3)
+        ).isoformat(),
+        "positions_missing_history": ["tr-old-unmatched-record"],
+    })
+    assert "stale" in engine._mt5_sync_block_reason()
+
+
 # ---------------------------------------------------------------------------
 # Types & Broker tests
 # ---------------------------------------------------------------------------
