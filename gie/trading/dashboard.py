@@ -868,6 +868,14 @@ async def runner_start(req: RunnerStartRequest):
             raise HTTPException(status_code=403, detail="ALLOW_LIVE_TRADING must remain false.")
         if not settings.ai_trader_enabled:
             raise HTTPException(status_code=403, detail="AI_TRADER_ENABLED must be true for autonomous AI trading.")
+        if settings.require_human_approval:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Unattended autonomous execution requires REQUIRE_HUMAN_APPROVAL=false. "
+                    "The current settings still require per-order human approval."
+                ),
+            )
 
         # Persistent autonomous operation keeps the conservative limits used
         # in the successful five-hour demo validation, as hard upper bounds.
