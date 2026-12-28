@@ -768,6 +768,160 @@ input[type=number] { font-variant-numeric: tabular-nums; }
     scroll-behavior: auto !important; transition: none !important; animation: none !important;
   }
 }
+/* ══════════════════════════ RESPONSIVE TERMINAL + CINEMA LAYOUT ══════════════════════════ */
+#appShell {
+  width: 100%;
+  max-width: 1680px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+#market { align-items: start; }
+#market > .account-card,
+#market > #chartPanel { align-self: start; min-width: 0; }
+
+/* The chart keeps a landscape frame instead of stretching to the tallest
+   neighbouring card in the CSS grid. */
+#chartPanel:not(:fullscreen):not(.is-cinema) {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  max-height: calc(100svh - 96px);
+  aspect-ratio: 1.48 / 1;
+}
+#chartPanel:not(:fullscreen):not(.is-cinema) .chart-surface {
+  min-height: 230px;
+  height: auto;
+  flex: 1 1 0;
+}
+#chartPanel:fullscreen,
+#chartPanel.is-cinema {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  width: 100vw !important;
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  min-height: 0;
+  margin: 0;
+  padding: clamp(12px, 2vw, 28px);
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  aspect-ratio: auto;
+  background: var(--app-bg);
+  overflow: hidden;
+}
+#chartPanel:fullscreen .chart-surface,
+#chartPanel.is-cinema .chart-surface {
+  height: auto;
+  min-height: 0;
+  flex: 1 1 0;
+}
+#chartPanel:fullscreen .chart-head,
+#chartPanel.is-cinema .chart-head,
+#chartPanel:fullscreen .price-row,
+#chartPanel.is-cinema .price-row,
+#chartPanel:fullscreen .chart-footer,
+#chartPanel.is-cinema .chart-footer { flex-shrink: 0; }
+.chart-cinema-active { overflow: hidden !important; }
+
+/* Compact desktop/tablet: give the chart the full first row while keeping
+   account and engine controls side-by-side underneath. */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  #market > .account-card { grid-column: span 4; order: 1; }
+  #market > #chartPanel { grid-column: span 8; order: 0; aspect-ratio: 1.5 / 1; }
+  #market > :nth-child(3) { grid-column: 1 / -1; order: 2; }
+}
+
+/* Tablet and phone: chart first, with no fixed desktop column assumptions. */
+@media (max-width: 1023px) {
+  #market { display: grid; grid-template-columns: minmax(0, 1fr); }
+  #market > #chartPanel { order: 0; }
+  #market > .account-card { order: 1; }
+  #market > :nth-child(3) { order: 2; }
+  #chartPanel:not(:fullscreen):not(.is-cinema) { aspect-ratio: 1.68 / 1; max-height: none; }
+  .chart-card { width: 100%; }
+  .topbar { align-items: flex-start; }
+  .topbar-actions { min-width: 0; }
+  .card, .table-card { min-width: 0; }
+}
+@media (max-width: 640px) {
+  #appShell {
+    padding-left: max(10px, env(safe-area-inset-left));
+    padding-right: max(10px, env(safe-area-inset-right));
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+  .topbar { gap: 8px; }
+  .topbar > .flex:first-child { flex: 1 1 100%; }
+  #navLinks.flex { width: 100%; min-width: 0; max-width: 100%; }
+  #navLinks.flex a, #navLinks.flex button { flex: 0 0 auto; }
+  .topbar-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 7px;
+  }
+  .topbar-actions > * { min-width: 0; max-width: 100%; }
+  .topbar-actions .appearance,
+  .topbar-actions .status { min-height: 34px; }
+  .topbar-actions .appearance { justify-content: flex-start; }
+  .topbar-actions .status { justify-content: flex-end; }
+  .topbar-actions #runnerBadge,
+  .topbar-actions #killBtn { width: 100%; justify-content: center; text-align: center; }
+  .topbar-actions .ai-link { grid-column: 1 / -1; justify-content: center; }
+  #chartPanel:not(:fullscreen):not(.is-cinema) {
+    aspect-ratio: auto;
+    height: clamp(420px, 66svh, 560px);
+    min-height: 420px;
+    max-height: none;
+  }
+  .chart-head { align-items: flex-start; }
+  .chart-head > .flex { flex: 1 1 100%; }
+  .chart-tools { width: 100%; justify-content: space-between; gap: 6px; }
+  .chart-tools .segmented { min-width: 0; }
+  .chart-tools .segmented.tf { flex: 1 1 auto; justify-content: space-between; }
+  .chart-tools .segmented.tf button { flex: 1 1 0; padding-inline: 7px; }
+  .price-row { align-items: flex-start; }
+  .price-meta { width: 100%; justify-content: space-between; }
+  .chart-surface { min-height: 0 !important; height: auto; flex: 1 1 0; }
+  .account-card { min-height: 0; padding-bottom: 14px; }
+  .account-card .bars { display: none; }
+  .account-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .engine-buttons, .scan-buttons { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cycle-row { flex-wrap: wrap; }
+  .cycle-row label { flex: 1 1 auto; }
+  .engine-system-log { max-height: 180px; }
+  .card-head, .chart-footer { min-width: 0; }
+  .bt-actions { flex-wrap: wrap; }
+  .bt-actions button { min-width: 0; }
+  table { min-width: 680px; }
+  #positions table { min-width: 520px; }
+}
+@media (max-width: 380px) {
+  .topbar-actions { grid-template-columns: minmax(0, 1fr); }
+  .topbar-actions .status { justify-content: flex-start; }
+  .topbar-actions .ai-link { grid-column: auto; }
+  .chart-tools { align-items: stretch; }
+  .chart-tools .segmented.tf button { padding-inline: 5px; font-size: 11px; }
+  #chartPanel:not(:fullscreen):not(.is-cinema) { height: 430px; min-height: 430px; }
+  .account-balance .amount { font-size: 27px; }
+  .engine-buttons button, .scan-buttons button { padding-inline: 5px; font-size: 10px; }
+}
+@media (orientation: landscape) and (max-height: 560px) and (max-width: 1023px) {
+  #chartPanel:not(:fullscreen):not(.is-cinema) {
+    height: 88svh;
+    min-height: 0;
+    aspect-ratio: auto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #chartPanel, #chartPanel * { scroll-behavior: auto; }
+}
+
 </style>
 </head>
 <body class="min-h-screen antialiased">
@@ -900,7 +1054,7 @@ input[type=number] { font-variant-numeric: tabular-nums; }
             <option value="H4">H4</option>
           </select>
           <span class="badge" id="spreadBadge">Spread —</span>
-          <button class="icon-btn" id="chartFullscreenBtn" type="button" aria-pressed="false" title="Full screen" aria-label="Full screen">
+          <button class="icon-btn" id="chartFullscreenBtn" type="button" aria-pressed="false" title="Cinema mode" aria-label="Cinema mode">
             <i class="ph ph-arrows-out"></i>
           </button>
         </div>
@@ -1574,12 +1728,14 @@ async function loadCandles() {
 
 function syncChartFullscreen() {
   const p = document.getElementById('chartPanel'), b = document.getElementById('chartFullscreenBtn');
-  const active = !!p && document.fullscreenElement === p;
+  const active = !!p && (document.fullscreenElement === p || p.classList.contains('is-cinema'));
   if (b) {
     b.setAttribute('aria-pressed', String(active));
+    b.setAttribute('aria-label', active ? 'Exit cinema mode' : 'Cinema mode');
     b.innerHTML = active ? '<i class="ph ph-arrows-in"></i>' : '<i class="ph ph-arrows-out"></i>';
-    b.title = active ? 'Exit full screen' : 'Full screen';
+    b.title = active ? 'Exit cinema mode' : 'Cinema mode';
   }
+  document.body.classList.toggle('chart-cinema-active', active && document.fullscreenElement !== p);
   requestAnimationFrame(() => {
     const host = document.getElementById('tvChart');
     if (tvChart && host) {
@@ -1588,15 +1744,41 @@ function syncChartFullscreen() {
     } else if (latestCandles.length) drawChart(latestCandles);
   });
 }
+function exitChartCinemaFallback() {
+  const p = document.getElementById('chartPanel');
+  if (!p) return;
+  p.classList.remove('is-cinema');
+  document.body.classList.remove('chart-cinema-active');
+  syncChartFullscreen();
+}
 async function toggleChartFullscreen() {
   const p = document.getElementById('chartPanel');
   if (!p) return;
   try {
-    if (document.fullscreenElement === p) await document.exitFullscreen();
-    else if (p.requestFullscreen) await p.requestFullscreen();
-    else toast('Full-screen not supported by this browser.', 'error');
-  } catch (e) { toast('Could not expand chart: ' + e.message, 'error'); }
+    if (document.fullscreenElement === p) {
+      await document.exitFullscreen();
+    } else if (p.classList.contains('is-cinema')) {
+      exitChartCinemaFallback();
+    } else if (p.requestFullscreen) {
+      try {
+        await p.requestFullscreen({navigationUI:'hide'});
+      } catch (nativeError) {
+        p.classList.add('is-cinema');
+        syncChartFullscreen();
+      }
+    } else {
+      p.classList.add('is-cinema');
+      syncChartFullscreen();
+    }
+  } catch (e) {
+    toast('Could not expand chart: ' + e.message, 'error');
+  }
 }
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && document.getElementById('chartPanel')?.classList.contains('is-cinema')) {
+    exitChartCinemaFallback();
+  }
+});
 
 /* ── Runner state ─────────────────────────────────────────────────────────── */
 function renderRunner(r) {
