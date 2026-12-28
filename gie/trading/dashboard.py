@@ -1120,6 +1120,7 @@ async def candle_intelligence_outcomes():
 async def runner_start(req: RunnerStartRequest):
     settings = get_settings()
     journal = get_journal()
+    market_wait_reason: str | None = None
 
     # Apply the demo profile before constructing the runner. get_runner()
     # otherwise creates it with auto_execute=False, which skips the profile
