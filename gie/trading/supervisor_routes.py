@@ -37,9 +37,23 @@ def managed_supervisor_pid() -> int | None:
 
 
 def schedule_supervisor_shutdown(pid: int) -> None:
-    """Signal after the HTTP response has had time to reach the browser."""
+    """Stop the supervisor and its active foreground child after the HTTP response."""
     def stop() -> None:
         try:
+            supervisor_group = os.getpgid(pid)
+            children_path = Path(f"/proc/{pid}/task/{pid}/children")
+            children = children_path.read_text(encoding="ascii").split()
+            # Startup helpers (for example the MT5 login probe) share the
+            # supervisor's foreground process group. Signal only those
+            # children; detached service and Wine process groups are stopped
+            # by launch.sh's orderly cleanup path.
+            for child_text in children:
+                try:
+                    child = int(child_text)
+                    if os.getpgid(child) == supervisor_group:
+                        os.kill(child, signal.SIGTERM)
+                except (OSError, ProcessLookupError, ValueError):
+                    continue
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
