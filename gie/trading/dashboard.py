@@ -509,6 +509,9 @@ async def connection_status():
         "demo_writes_enabled": os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower() in {"1", "true", "yes", "on"},
         "autonomous_demo_enabled": _autonomous_demo_enabled(),
         "ai_trader_enabled": bool(settings.ai_trader_enabled),
+        "autonomous_strategy_radar_execution": bool(
+            getattr(settings, "autonomous_strategy_radar_execution", False)
+        ),
         "emergency_shutdown": bool(settings.emergency_shutdown or get_journal().get_state("emergency_shutdown", False)),
         "trading_ready": False,
         "last_error": _broker_last_error,
