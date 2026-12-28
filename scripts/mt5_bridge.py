@@ -14,6 +14,7 @@ STATE_DIR=Path(os.environ.get("XDG_STATE_HOME",str(Path.home()/".local"/"state")
 PID_FILE=STATE_DIR/"mt5server.pid"
 TERMINAL_PID_FILE=STATE_DIR/"mt5terminal.pid"
 LOG_FILE=STATE_DIR/"mt5server.log"
+TERMINAL_LOG_FILE=Path(os.environ.get("MT5_TERMINAL_LOG",str(STATE_DIR/"mt5terminal.log"))).expanduser()
 
 def wine_environment():
     env=os.environ.copy(); env["WINEPREFIX"]=str(PREFIX); return env
@@ -79,9 +80,21 @@ def start():
     env=wine_environment()
     STATE_DIR.mkdir(parents=True,exist_ok=True)
     if not process_running(terminal.name):
-        terminal_proc=subprocess.Popen([wine,str(terminal)],cwd=str(terminal.parent),env=env,
-                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+        TERMINAL_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with TERMINAL_LOG_FILE.open("ab") as terminal_log:
+            terminal_proc=subprocess.Popen(
+                [wine,str(terminal)],
+                cwd=str(terminal.parent),
+                env=env,
+                stdout=terminal_log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+            )
         TERMINAL_PID_FILE.write_text(str(terminal_proc.pid),encoding="ascii")
+        print(f"MT5 terminal process started (PID {terminal_proc.pid}); diagnostics: {TERMINAL_LOG_FILE}", flush=True)
+    else:
+        print("MT5 terminal process already exists; preserving its existing ownership.", flush=True)
     if port_open():
         print("MT5 bridge already listening on 127.0.0.1:"+str(PORT)); return
     STATE_DIR.mkdir(parents=True,exist_ok=True)
@@ -99,40 +112,109 @@ def start():
 def status():
     terminal=process_running("terminal64.exe") or process_running("terminal.exe")
     server=process_running("mt5server.exe"); listening=port_open()
+    terminal_owned = False
+    bridge_owned = False
+    if TERMINAL_PID_FILE.is_file():
+        try:
+            terminal_pid = int(TERMINAL_PID_FILE.read_text().strip())
+            terminal_owned = any(_managed_process_matches(terminal_pid, name) for name in ("terminal64.exe", "terminal.exe"))
+        except (OSError, ValueError):
+            pass
+    if PID_FILE.is_file():
+        try:
+            bridge_owned = _managed_process_matches(int(PID_FILE.read_text().strip()), "mt5server.exe")
+        except (OSError, ValueError):
+            pass
     print("WINEPREFIX:",PREFIX)
     print("MT5 terminal:", "running" if terminal else "not detected")
     print("MT5 bridge:", "running" if server else "not detected")
     print(f"Bridge TCP 127.0.0.1:{PORT}:", "open" if listening else "closed")
+    print("Manager-owned processes:", int(terminal_owned) + int(bridge_owned))
     print("Bridge log:",LOG_FILE)
+    print("Terminal log:",TERMINAL_LOG_FILE)
     return 0 if listening else 1
 
-def _stop_process_group(pid_file: Path, label: str) -> None:
+def _managed_process_matches(pid: int, expected_fragment: str) -> bool:
+    """Reject stale PID files rather than signalling a reused process group."""
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\\0", b" ").decode(errors="ignore")
+        return expected_fragment.lower() in command.lower() and os.getpgid(pid) == pid
+    except (OSError, ProcessLookupError):
+        return False
+
+
+def _process_group_exists(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _stop_process_group(pid_file: Path, label: str, expected_fragment: str) -> bool:
     if not pid_file.is_file():
-        print(f"No manager-owned {label} PID file; leaving externally started process untouched.")
-        return
+        print(f"No manager-owned {label} PID file; leaving externally started process untouched.", flush=True)
+        return False
     try:
         pid=int(pid_file.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        pid_file.unlink(missing_ok=True)
+        print(f"Removed invalid {label} PID file.", flush=True)
+        return False
+    try:
+        if not _managed_process_matches(pid, expected_fragment):
+            print(f"{label} PID file is stale or no longer identifies the managed executable; not signalling PID {pid}.", flush=True)
+            return False
         os.killpg(pid,signal.SIGTERM)
-        deadline=time.monotonic()+8
-        while time.monotonic()<deadline:
-            try: os.kill(pid,0)
-            except ProcessLookupError: break
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline and _process_group_exists(pid):
             time.sleep(0.2)
-        else:
-            try: os.killpg(pid,signal.SIGKILL)
-            except ProcessLookupError: pass
-        print(f"Stopped manager-owned {label} process group",pid)
+        if _process_group_exists(pid):
+            print(f"{label} process group did not exit after SIGTERM; sending SIGKILL.", flush=True)
+            try:
+                os.killpg(pid,signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            deadline=time.monotonic()+3
+            while time.monotonic()<deadline and _process_group_exists(pid):
+                time.sleep(0.1)
+        print(f"Stopped manager-owned {label} process group {pid}.", flush=True)
+        return True
     except ProcessLookupError:
-        print(f"{label} process already stopped.")
+        print(f"{label} process already stopped.", flush=True)
+        return False
     finally:
         pid_file.unlink(missing_ok=True)
 
+
 def stop():
     # Stop the bridge first so no client can submit new requests, then the
-    # terminal that this manager itself launched. Externally launched MT5
-    # instances are deliberately not killed.
-    _stop_process_group(PID_FILE,"MT5 bridge")
-    _stop_process_group(TERMINAL_PID_FILE,"MT5 terminal")
+    # terminal started by this manager. Leave externally launched MT5 alone.
+    _stop_process_group(PID_FILE,"MT5 bridge","mt5server.exe")
+    terminal_stopped = _stop_process_group(TERMINAL_PID_FILE,"MT5 terminal","terminal64.exe")
+    if not terminal_stopped:
+        terminal_stopped = _stop_process_group(TERMINAL_PID_FILE,"MT5 terminal","terminal.exe")
+    # Close the Wine server only when this manager actually owned the terminal.
+    # This keeps a separately managed Wine prefix out of the shutdown path.
+    wineserver = shutil.which("wineserver")
+    if terminal_stopped and wineserver:
+        try:
+            result = subprocess.run(
+                [wineserver, "-k"],
+                env=wine_environment(),
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            if result.returncode == 0:
+                print(f"Stopped Wine server for manager-owned prefix {PREFIX}.", flush=True)
+            elif result.stderr.strip():
+                print("Wine server cleanup:", result.stderr.strip(), flush=True)
+        except Exception as exc:
+            print(f"Wine server cleanup warning: {type(exc).__name__}: {exc}", flush=True)
 
 def main():
     parser=argparse.ArgumentParser(description="BULLIONYX MT5 Wine bridge manager")
