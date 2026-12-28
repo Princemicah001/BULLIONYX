@@ -302,8 +302,13 @@ start_mt5_stack() {
   fi
 
   # Reuse an already running bridge instead of creating a second RPyC server.
+  # Preserve the managed marker when this launcher started the bridge during
+  # an earlier partially successful startup; otherwise stop/Ctrl+C would
+  # incorrectly treat its own bridge as externally owned.
   if port_open "$MT5_HOST" "$MT5_PORT"; then
-    printf 'external\n' > "$pidfile"
+    if [[ ! -f "$pidfile" || "$(cat "$pidfile" 2>/dev/null || true)" != "managed" ]]; then
+      printf 'external\n' > "$pidfile"
+    fi
     echo "  MT5 bridge: already listening at $MT5_HOST:$MT5_PORT"
     return 0
   fi
