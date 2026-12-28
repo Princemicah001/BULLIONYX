@@ -13,7 +13,7 @@ import logging
 import math
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..config import apply_autonomous_demo_profile, get_settings
@@ -721,7 +721,7 @@ class AutonomousTrader:
                 ),
                 "attempted_at": now.isoformat(),
                 "retry_after_at": (
-                    (now + __import__("datetime").timedelta(seconds=60)).isoformat()
+                    (now + timedelta(seconds=60)).isoformat()
                     if sync_retryable else None
                 ),
                 "strategy_id": candidate.get("strategy_id"),
