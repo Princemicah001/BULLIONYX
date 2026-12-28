@@ -117,12 +117,12 @@ def status():
     if TERMINAL_PID_FILE.is_file():
         try:
             terminal_pid = int(TERMINAL_PID_FILE.read_text().strip())
-            terminal_owned = any(_managed_process_matches(terminal_pid, name) for name in ("terminal64.exe", "terminal.exe"))
+            terminal_owned = _managed_process_group_matches(terminal_pid, ("terminal64.exe", "terminal.exe"))
         except (OSError, ValueError):
             pass
     if PID_FILE.is_file():
         try:
-            bridge_owned = _managed_process_matches(int(PID_FILE.read_text().strip()), "mt5server.exe")
+            bridge_owned = _managed_process_group_matches(int(PID_FILE.read_text().strip()), "mt5server.exe")
         except (OSError, ValueError):
             pass
     print("WINEPREFIX:",PREFIX)
@@ -134,14 +134,29 @@ def status():
     print("Terminal log:",TERMINAL_LOG_FILE)
     return 0 if listening else 1
 
-def _managed_process_matches(pid: int, expected_fragment: str | tuple[str, ...]) -> bool:
-    """Reject stale PID files rather than signalling a reused process group."""
-    try:
-        command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(bytes([0]), b" ").decode(errors="ignore").lower()
-        fragments = (expected_fragment,) if isinstance(expected_fragment, str) else expected_fragment
-        return any(fragment.lower() in command for fragment in fragments) and os.getpgid(pid) == pid
-    except (OSError, ProcessLookupError):
+def _managed_process_group_matches(pgid: int, expected_fragment: str | tuple[str, ...]) -> bool:
+    """Verify a recorded session's process group still contains its MT5 executable.
+
+    Wine may exit its original wrapper PID after spawning the terminal while
+    the terminal remains in the same process group. Checking only /proc/<pgid>
+    would incorrectly call that live, manager-owned terminal stale. We scan
+    group members and require an expected executable match before signalling.
+    """
+    fragments = (expected_fragment,) if isinstance(expected_fragment, str) else expected_fragment
+    fragments = tuple(fragment.lower() for fragment in fragments)
+    if not fragments or pgid <= 1:
         return False
+    for cmdline_path in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            process_pid = int(cmdline_path.parent.name)
+            if process_pid == os.getpid() or os.getpgid(process_pid) != pgid:
+                continue
+            command = cmdline_path.read_bytes().replace(bytes([0]), b" ").decode(errors="ignore").lower()
+            if any(fragment in command for fragment in fragments):
+                return True
+        except (OSError, ProcessLookupError, ValueError):
+            continue
+    return False
 
 
 def _process_group_exists(pgid: int) -> bool:
@@ -165,8 +180,12 @@ def _stop_process_group(pid_file: Path, label: str, expected_fragment: str | tup
         print(f"Removed invalid {label} PID file.", flush=True)
         return False
     try:
-        if not _managed_process_matches(pid, expected_fragment):
-            print(f"{label} PID file is stale or no longer identifies the managed executable; not signalling PID {pid}.", flush=True)
+        if not _managed_process_group_matches(pid, expected_fragment):
+            print(
+                f"{label} process group {pid} no longer contains the managed executable; "
+                "leaving it untouched.",
+                flush=True,
+            )
             return False
         os.killpg(pid,signal.SIGTERM)
         deadline=time.monotonic()+10
