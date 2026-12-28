@@ -792,6 +792,27 @@ case "$ACTION" in
     if truthy "$LEGACY_HOURS_ARG"; then
       echo "NOTE: --hours is retired. Dashboard automation now runs continuously until explicitly stopped."
     fi
+
+    # A failed/aborted earlier startup can leave project-owned detached
+    # services behind after its foreground supervisor has exited. Never
+    # silently reuse those services: first reject a live supervisor, then
+    # clean the abandoned stack and launch a completely fresh instance.
+    if [[ -f "$SUPERVISOR_PID_FILE" ]]; then
+      existing_supervisor_pid="$(cat "$SUPERVISOR_PID_FILE" 2>/dev/null || true)"
+      if supervisor_pid_is_valid "$existing_supervisor_pid"; then
+        echo "BULLIONYX is already running under foreground supervisor PID $existing_supervisor_pid." >&2
+        echo "Use ./launch.sh status or ./launch.sh stop; do not start a second supervisor." >&2
+        exit 1
+      fi
+      rm -f "$SUPERVISOR_PID_FILE"
+    fi
+
+    echo "BULLIONYX: cleaning up any project-owned services left by an earlier launch..."
+    if ! stop_stack; then
+      echo "Could not acquire the launcher lock; refusing to start a second platform instance." >&2
+      exit 1
+    fi
+
     SHUTTING_DOWN=false
     LOG_FOLLOWER_PID=""
     on_shutdown() {
