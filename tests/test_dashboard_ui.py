@@ -153,6 +153,9 @@ def test_dashboard_exposes_full_platform_terminate_and_mt5_session_feedback():
     assert "api('/connection')" in html
     assert 'id="engineSystemLog"' in html
     assert "logEngineEvent(" in html
+    assert "mt5TradingReady" in html
+    assert "|| !mt5TradingReady" in html
+    assert "setInterval(refreshMT5Connection, 15000)" in html
     assert "window.confirm(" not in html.split("async function startRunner()", 1)[1].split(
         "async function pauseRunner()", 1
     )[0]
