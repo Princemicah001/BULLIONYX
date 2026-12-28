@@ -186,7 +186,7 @@ class Settings(BaseSettings):
     breakeven_trigger_r: float = 1.0             # move SL to BE once profit reaches +1.0R
     trailing_stop_atr_multiplier: float = 1.5    # trailing stop distance in ATR
     enable_trailing_stop: bool = True
-    autonomous_poll_seconds: float = 1.0
+    autonomous_poll_seconds: float = 10.0
 
     # Journal persistence backend
     journal_backend: str = "auto"                # "auto" | "postgres" | "sqlite"
