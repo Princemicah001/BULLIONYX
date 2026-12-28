@@ -103,6 +103,7 @@ async def test_connection_endpoint_keeps_terminal_identity_when_xauusd_quote_is_
     assert result["login_verified"] is True
     assert result["account_server_verified"] is True
     assert result["terminal_connected"] is True
+    assert result["system_linked"] is True
     assert result["terminal_trade_allowed"] is True
     assert result["market_data_verified"] is False
     assert result["session_ready"] is False

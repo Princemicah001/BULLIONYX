@@ -1488,6 +1488,19 @@ function renderMT5Session(connection) {
       ' · terminal online · XAUUSD ' + (market.bid ?? '—') + '/' + (market.ask ?? '—') + ' ' + mode;
     return;
   }
+  if (connection.system_linked && !connection.session_ready) {
+    const account = connection.account || {};
+    const market = connection.market || {};
+    const quoteAge = market.quote_age_seconds;
+    const age = quoteAge !== null && quoteAge !== undefined && Number.isFinite(Number(quoteAge))
+      ? ' · last quote ' + Math.round(Number(quoteAge)) + 's ago'
+      : '';
+    node.textContent = 'MT5 terminal online · ' + (account.server || 'demo server') +
+      ' · login ****' + (account.login_suffix || '????') +
+      ' · XAUUSD feed unavailable' + age +
+      ' · execution disabled: ' + (connection.last_error || 'waiting for fresh market data');
+    return;
+  }
   node.textContent = 'MT5 synchronization pending · ' +
     (connection.last_error || 'waiting for terminal login, server verification and fresh XAUUSD data');
 }

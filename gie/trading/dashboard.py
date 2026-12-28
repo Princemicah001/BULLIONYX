@@ -583,10 +583,7 @@ async def connection_status():
         try:
             quote = await broker.get_price(settings.mt5_symbol)
             quote_age_seconds = (datetime.now(timezone.utc) - quote.timestamp).total_seconds()
-            quote_fresh = (
-                quote_age_seconds >= -5.0
-                and quote_age_seconds <= float(settings.max_tick_age_seconds)
-            )
+            quote_fresh = not quote.is_stale(settings.max_tick_age_seconds)
             if not quote_fresh:
                 quote_error = (
                     f"XAUUSD quote is not fresh ({quote_age_seconds:.1f}s old; "
@@ -691,7 +688,18 @@ async def connection_status():
                 else "degraded"
             ),
             "session_ready": session_ready,
-            "system_linked": session_ready,
+            "system_linked": bool(
+                connected
+                and (
+                    (settings.broker_type == "mock" and not is_real_mt5)
+                    or (
+                        is_real_mt5
+                        and account_server_verified
+                        and login_verified
+                        and terminal_connected
+                    )
+                )
+            ),
             "market_data_verified": market_data_verified,
             "trading_ready": trading_ready,
             "market": {

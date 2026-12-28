@@ -152,6 +152,9 @@ def test_dashboard_exposes_full_platform_terminate_and_mt5_session_feedback():
     assert 'id="mt5SessionStatus"' in html
     assert 'id="startAutoBtn" onclick="startRunner()" disabled' in html
     assert "api('/connection')" in html
+    assert "connection.system_linked && !connection.session_ready" in html
+    assert "MT5 terminal online" in html
+    assert "XAUUSD feed unavailable" in html
     assert 'id="engineSystemLog"' in html
     assert "logEngineEvent(" in html
     assert "mt5TradingReady" in html
