@@ -376,18 +376,23 @@ async def dashboard_root():
 
 @dashboard_app.get("/health")
 async def health():
+    """Cheap process-liveness probe; never opens MT5 or touches the journal.
+
+    Broker/account readiness is checked separately by /api/v1/connection and
+    by the autonomous runner's start preflight. Keeping this endpoint local and
+    dependency-free prevents slow MT5/RPyC startup from looking like a dead
+    dashboard process to the service supervisor.
+    """
     settings = get_settings()
-    broker = await get_broker()
-    journal = get_journal()
-    connected = await broker.is_connected()
     return {
         "status": "ok",
-        "broker_connected": connected,
+        "service": "bullionyx-dashboard",
+        "broker_connected": bool(getattr(_broker, "_connected", False)),
         "broker_type": settings.broker_type,
         "symbol": settings.mt5_symbol,
         "last_error": _broker_last_error,
-        "journal_backend": journal.backend,
-        "emergency_shutdown": bool(settings.emergency_shutdown or journal.get_state("emergency_shutdown", False)),
+        "journal_backend": settings.journal_backend,
+        "emergency_shutdown": bool(settings.emergency_shutdown),
     }
 
 
