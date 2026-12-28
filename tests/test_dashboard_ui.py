@@ -137,3 +137,35 @@ def test_start_autotrading_uses_accessible_slide_to_confirm_dialog():
     assert "requestStartConfirmation()" in start_action
     assert "window.confirm(" not in start_action
     assert "symbols:['XAUUSD']" in start_action
+
+def test_dashboard_exposes_full_platform_terminate_and_mt5_session_feedback():
+    html = (
+        Path(__file__).resolve().parents[1]
+        / "gie"
+        / "trading"
+        / "dashboard.html"
+    ).read_text(encoding="utf-8")
+
+    assert 'id="terminateEngineBtn"' in html
+    assert "async function terminateEngine()" in html
+    assert "api('/engine/terminate'" in html
+    assert 'id="mt5SessionStatus"' in html
+    assert "api('/connection')" in html
+    assert 'id="engineSystemLog"' in html
+    assert "logEngineEvent(" in html
+    assert "window.confirm(" in html.split("async function startRunner()", 1)[1].split(
+        "async function pauseRunner()", 1
+    )[0]
+
+
+def test_dashboard_logs_server_side_control_latency():
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "gie"
+        / "trading"
+        / "dashboard.py"
+    ).read_text(encoding="utf-8")
+
+    assert "async def log_dashboard_control_latency" in source
+    assert "DASHBOARD CONTROL %s %s -> %s in %.1fms" in source
+    assert "time.perf_counter()" in source
