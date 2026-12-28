@@ -313,6 +313,7 @@ class AutonomousTrader:
                 now=now,
                 spread_price=float(price.spread_price),
                 max_scalp_spread_price=scalp_cap,
+                server_utc_offset_hours=server_offset,
             )
             evaluations = result.get("strategy_evaluations", {})
             prior_evaluation_keys = self.journal.get_state(
