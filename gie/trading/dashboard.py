@@ -1192,6 +1192,10 @@ async def runner_start(req: RunnerStartRequest):
     )
     runner.status.scan_interval_seconds = runner.poll_seconds
     runner.status.auto_execute = runner.auto_execute
+    runner.status.max_concurrent_positions = min(
+        max(1, int(settings.max_simultaneous_positions)),
+        max(1, int(getattr(settings, "max_positions_per_symbol", 1))),
+    )
 
     previous_session = journal.get_state("ai_session_status", {})
     if isinstance(previous_session, dict) and previous_session.get("active"):
