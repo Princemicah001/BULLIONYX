@@ -390,7 +390,9 @@ def _detect(
         a=_atr(d1)
         if monday and a and z_server_time.weekday() in (1,2):
             previous=d1[-2]
-            previous_is_same_week=previous["time"].isocalendar()[:2]==week
+            previous_is_same_week=(
+                (previous["time"]+server_offset).isocalendar()[:2] == week
+            )
             already_expanded_up=previous_is_same_week and previous["close"]>monday["high"]
             already_expanded_down=previous_is_same_week and previous["close"]<monday["low"]
             if z["close"]>monday["high"] and z["close"]>z["open"] and not already_expanded_up:
@@ -548,8 +550,10 @@ def scan_strategy_brain(
     if not math.isfinite(server_offset) or not -14.0<=server_offset<=14.0:
         raise ValueError("MT5 server UTC offset must be finite and between -14 and +14 hours")
     bars={tf:_bars(candles.get(tf),tf,now) for tf in SECONDS if tf in candles}
+    spread_value=max(0.0,float(spread_price))
+    scalp_spread_ceiling=max(0.0,float(max_scalp_spread_price))
     raw,detail=_detect(
-        bars,now,max(0,float(spread_price)),max(0,float(max_scalp_spread_price)),
+        bars,now,spread_value,scalp_spread_ceiling,
         server_utc_offset_hours=server_offset,
     )
     old=previous_state.get("strategy_states",{}) if isinstance(previous_state.get("strategy_states"),dict) else {}
@@ -629,11 +633,11 @@ def scan_strategy_brain(
         elif candidate:
             state=str(candidate.get("state","IDLE"))
             reason=str(candidate.get("rationale") or "Candidate state reported by the strategy rule.")
-        elif sid in SPREAD_GATED_STRATEGY_IDS and spread > max_scalp_spread:
+        elif sid in SPREAD_GATED_STRATEGY_IDS and spread_value > scalp_spread_ceiling:
             state="BLOCKED_SPREAD"
             reason=(
-                f"Current XAUUSD spread {spread:.3f} exceeds this strategy's "
-                f"configured radar ceiling {max_scalp_spread:.3f}; the entry pattern "
+                f"Current XAUUSD spread {spread_value:.3f} exceeds this strategy's "
+                f"configured radar ceiling {scalp_spread_ceiling:.3f}; the entry pattern "
                 "was not evaluated for a new executable trigger on this scan."
             )
         else:
