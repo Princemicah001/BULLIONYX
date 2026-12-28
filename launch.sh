@@ -23,6 +23,9 @@ export PATH="$ROOT/.venv/bin:$PATH"
 RUNTIME="$ROOT/data/runtime"
 PID_DIR="$RUNTIME/pids"
 LOG_DIR="$RUNTIME/logs"
+SUPERVISOR_PID_FILE="$PID_DIR/supervisor.pid"
+export BULLIONYX_SUPERVISOR_PID_FILE="$SUPERVISOR_PID_FILE"
+export PYTHONUNBUFFERED=1
 mkdir -p "$PID_DIR" "$LOG_DIR" "$ROOT/data/overnight"
 
 # Read only the requested key from .env. Never source .env as shell code.
@@ -163,6 +166,86 @@ while time.monotonic() < deadline:
     time.sleep(0.5)
 
 print(f"Health check failed for {url}: {last_error}", file=sys.stderr)
+raise SystemExit(1)
+PY
+}
+
+wait_mt5_session() {
+  local url="$1" expected_server="$2" timeout_seconds="${3:-240}"
+  "$PYTHON" - "$ROOT/.env" "$url" "$expected_server" "$timeout_seconds" <<'PY'
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+env_path, url, expected_server, timeout_seconds = sys.argv[1:]
+try:
+    from dotenv import dotenv_values
+    values = dotenv_values(env_path)
+except Exception:
+    values = {}
+token = os.environ.get("API_AUTH_TOKEN") or values.get("API_AUTH_TOKEN") or os.environ.get("API_READ_TOKEN") or values.get("API_READ_TOKEN")
+headers = {"Authorization": f"Bearer {token}"} if token else {}
+deadline = time.monotonic() + max(30, int(timeout_seconds))
+last_signature = None
+last_body = {}
+while time.monotonic() < deadline:
+    try:
+        request = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(request, timeout=42) as response:
+            body = json.loads(response.read().decode("utf-8"))
+        last_body = body if isinstance(body, dict) else {}
+        signature = (
+            last_body.get("status"),
+            last_body.get("session_ready"),
+            last_body.get("terminal_connected"),
+            last_body.get("account_server_verified"),
+            last_body.get("market_data_verified"),
+            last_body.get("last_error"),
+        )
+        if signature != last_signature:
+            print(
+                "MT5 synchronization: "
+                f"status={signature[0]} session_ready={signature[1]} "
+                f"terminal={signature[2]} server_verified={signature[3]} "
+                f"XAUUSD_feed={signature[4]} "
+                f"detail={signature[5] or 'waiting for login/data'}",
+                flush=True,
+            )
+            last_signature = signature
+        account = last_body.get("account") or {}
+        actual_server = str(account.get("server") or "").strip()
+        if (
+            last_body.get("session_ready") is True
+            and last_body.get("login_verified") is True
+            and last_body.get("terminal_connected") is True
+            and last_body.get("account_server_verified") is True
+            and last_body.get("market_data_verified") is True
+            and actual_server.casefold() == expected_server.strip().casefold()
+        ):
+            market = last_body.get("market") or {}
+            print(
+                "MT5 LOGIN CONFIRMED — account ****"
+                f"{account.get('login_suffix', '????')} | {actual_server} | "
+                f"{market.get('symbol', 'XAUUSD')} bid={market.get('bid')} ask={market.get('ask')} | "
+                f"terminal={((last_body.get('terminal') or {}).get('name') or 'MetaTrader 5')}",
+                flush=True,
+            )
+            print("MT5 terminal, demo account and live XAUUSD data are linked to the dashboard.", flush=True)
+            if not last_body.get("trading_ready"):
+                print("MT5 session is synchronized, but dashboard Start AutoTrading will remain blocked until all Algo Trading/demo execution permissions pass.", flush=True)
+            raise SystemExit(0)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(500).decode("utf-8", errors="replace")
+        print(f"MT5 synchronization API HTTP {exc.code}: {detail}", flush=True)
+    except Exception as exc:
+        print(f"MT5 synchronization waiting: {type(exc).__name__}: {exc}", flush=True)
+    time.sleep(2)
+
+print("MT5 did not reach verified login + terminal + XAUUSD-feed readiness before timeout.", file=sys.stderr)
+print("Last connection response:", json.dumps(last_body, ensure_ascii=False)[:2000], file=sys.stderr)
 raise SystemExit(1)
 PY
 }
