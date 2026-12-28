@@ -1266,7 +1266,9 @@ function renderMT5Session(connection) {
   if (connection.session_ready) {
     const account = connection.account || {};
     const market = connection.market || {};
-    const mode = connection.trading_ready ? '· demo execution ready' : '· order execution blocked by a safety/permission check';
+    const mode = connection.trading_ready
+      ? '· demo execution ready'
+      : '· not trade-ready: ' + (connection.last_error || 'safety/permission check');
     node.textContent = 'MT5 linked · ' + (account.server || 'demo server') +
       ' · login ****' + (account.login_suffix || '????') +
       ' · terminal online · XAUUSD ' + (market.bid ?? '—') + '/' + (market.ask ?? '—') + ' ' + mode;
