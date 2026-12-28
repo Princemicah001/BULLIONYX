@@ -238,6 +238,12 @@ class RiskEngine:
             lot_step=lot_step,
             spec_max=spec_max,
         )
+        if autonomous_balance_profile:
+            configured_lot_ceiling = float(
+                getattr(settings, "autonomous_demo_max_lot_per_trade", 0.50)
+            )
+            if math.isfinite(configured_lot_ceiling) and configured_lot_ceiling > 0:
+                max_lot = min(max_lot, configured_lot_ceiling)
         adjusted_size = proposal.position_size_lots
         if max_lot <= 0:
             violations.append("Insufficient account equity or invalid stop distance for any position")
@@ -278,12 +284,8 @@ class RiskEngine:
         elif symbol_open > 0:
             warnings.append(f"{symbol_open} position(s) already open for {proposal.symbol}")
 
-        # --- Maximum total exposure (margin-based by default for leveraged CFDs) ---
+        # --- Broker-margin allocation for autonomous demo orders ---
         exposure_mode = str(getattr(settings, "exposure_mode", "margin")).lower()
-        exposure_limit_usd = (
-            risk_capital * (settings.max_total_exposure_pct / 100.0)
-            if risk_capital > 0 else 0.0
-        )
         if exposure_mode == "notional":
             existing_exposure = sum(
                 float(p.volume) * float(p.price_current or p.price_open) * usd_per_unit
@@ -297,11 +299,41 @@ class RiskEngine:
             )
             new_exposure = (adjusted_size * proposal.entry_price * usd_per_unit) / leverage
 
-        if exposure_limit_usd > 0 and (existing_exposure + new_exposure) > exposure_limit_usd:
-            violations.append(
-                f"Total {exposure_mode} exposure ({existing_exposure + new_exposure:.2f} USD) "
-                f"would exceed {settings.max_total_exposure_pct}% of risk balance ({exposure_limit_usd:.2f} USD)"
+        if autonomous_balance_profile and exposure_mode == "margin":
+            # MT5 free_margin is already net of existing positions and pending
+            # broker reservations. Allocate at most 80% of that live amount to
+            # this order, preserving the remainder as a margin buffer.
+            free_margin = float(account.free_margin)
+            utilization_pct = float(
+                getattr(settings, "autonomous_demo_max_free_margin_utilization_pct", 80.0)
             )
+            utilization_pct = min(max(utilization_pct, 0.0), 80.0)
+            margin_budget = (
+                free_margin * utilization_pct / 100.0
+                if math.isfinite(free_margin) and free_margin > 0 else 0.0
+            )
+            used_margin = max(float(account.margin or 0.0), existing_exposure)
+            exposure_limit_usd = used_margin + margin_budget
+            total_exposure_usd = used_margin + new_exposure
+            if margin_budget <= 0 or new_exposure > margin_budget + 0.01:
+                violations.append(
+                    f"New XAUUSD margin requirement {new_exposure:.2f} USD exceeds "
+                    f"{utilization_pct:.1f}% of available MT5 free margin "
+                    f"({margin_budget:.2f} USD); at least "
+                    f"{100.0 - utilization_pct:.1f}% is reserved."
+                )
+        else:
+            exposure_limit_usd = (
+                risk_capital * (settings.max_total_exposure_pct / 100.0)
+                if risk_capital > 0 else 0.0
+            )
+            total_exposure_usd = existing_exposure + new_exposure
+            if exposure_limit_usd > 0 and total_exposure_usd > exposure_limit_usd:
+                violations.append(
+                    f"Total {exposure_mode} exposure ({total_exposure_usd:.2f} USD) "
+                    f"would exceed {settings.max_total_exposure_pct}% of risk balance "
+                    f"({exposure_limit_usd:.2f} USD)"
+                )
 
         # --- Maximum risk per trade ---
         risk_pct = (actual_risk_usd / risk_capital * 100.0) if risk_capital > 0 else 0.0
@@ -379,7 +411,7 @@ class RiskEngine:
             risk_amount_usd=round(final_risk, 2),
             daily_loss_usd=round(daily_loss_mag, 2),
             daily_loss_limit_usd=round(daily_loss_limit_usd, 2),
-            total_exposure_usd=round(existing_exposure + new_exposure, 2),
+            total_exposure_usd=round(total_exposure_usd, 2),
             exposure_limit_usd=round(exposure_limit_usd, 2),
             open_positions_count=total_open,
             max_positions=max_positions,
