@@ -114,18 +114,21 @@ class ExecutionEngine:
         return None
 
     def _mt5_sync_block_reason(self) -> str | None:
-        """Block new MT5 demo entries when broker-history reconciliation is stale."""
+        """Require a recent MT5 sync; historical journal gaps do not freeze execution.
+
+        Every proposal still receives a fresh broker positions/orders snapshot and
+        the full risk, exposure, quote, spread, news, and demo-only checks below.
+        Unmatched CLOSED journal rows affect historical reporting, not present
+        broker exposure, so their presence alone must not block new entries.
+        """
         if self.settings.broker_type != "mt5_demo" or not isinstance(self.broker, MT5Broker):
             return None
         state = self.journal.get_state("mt5_sync_status", {}) or {}
         if not isinstance(state, dict) or not state.get("last_success_at"):
             return "MT5 history sync has not completed successfully; new entries are blocked."
-        if state.get("status") != "healthy" or state.get("positions_missing_history"):
-            missing = state.get("positions_missing_history") or []
-            return (
-                "MT5 history reconciliation is degraded; new entries are blocked "
-                f"until unresolved positions are reconciled ({len(missing)} unresolved)."
-            )
+        # Deliberately do not block on state.status == "degraded" or
+        # positions_missing_history. These describe unresolved historical rows;
+        # the fresh broker snapshot and risk engine below govern current exposure.
         try:
             last_success = datetime.fromisoformat(
                 str(state["last_success_at"]).replace("Z", "+00:00")
