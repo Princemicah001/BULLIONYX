@@ -104,3 +104,88 @@ def test_daily_sma_50_100_crossover_emits_reference_candidate():
     assert s01[0]["reference_stop"] < s01[0]["reference_entry"]
     assert s01[0]["reference_target"] > s01[0]["reference_entry"]
     assert s01[0]["is_order"] is False
+
+
+
+def test_daily_candles_survive_four_day_weekend_holiday_gap():
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    start = now - timedelta(days=213)
+    candles = [
+        _bar(start + timedelta(days=index))
+        for index in range(210)
+    ]
+
+    result = brain.scan_strategy_brain({"D1": candles}, now=now)
+
+    assert result["data_coverage"]["D1"]["closed_bars"] == 210
+    assert result["strategy_evaluations"]["S14"]["data_ready"] is True
+    assert result["strategy_evaluations"]["S01"]["data_ready"] is True
+
+
+def test_daily_candles_older_than_holiday_grace_are_rejected():
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    old = _bar(now - timedelta(days=6))
+
+    result = brain.scan_strategy_brain({"D1": [old]}, now=now)
+
+    assert result["data_coverage"]["D1"]["closed_bars"] == 0
+    assert result["strategy_evaluations"]["S14"]["state"] == "DATA_UNAVAILABLE"
+
+
+def test_strategy_evaluations_report_per_rule_data_gaps_and_inactive_rules():
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+
+    result = brain.scan_strategy_brain({}, now=now)
+
+    assert result["strategy_evaluations"]["S04"]["state"] == "DATA_UNAVAILABLE"
+    assert result["strategy_evaluations"]["S04"]["missing_data"]["H1"] == {
+        "required": 205,
+        "available": 0,
+    }
+    assert result["strategy_evaluations"]["S13"]["state"] == "RESEARCH_ONLY"
+    assert result["strategy_evaluations"]["S15"]["state"] == "DATA_DEPENDENT"
+
+
+def test_s04_only_triggers_when_ema_alignment_is_newly_established():
+    now = datetime(2026, 12, 28, 15, 0, tzinfo=timezone.utc)
+    candles = [
+        _bar(now - timedelta(hours=240 - index))
+        for index in range(239)
+    ]
+    candles.append(_bar(
+        now - timedelta(hours=1),
+        open_price=3000.0,
+        high=3001.0,
+        low=2989.0,
+        close=2990.0,
+    ))
+
+    first = brain.scan_strategy_brain({"H1": candles}, now=now)
+    first_s04 = next(
+        item for item in first["candidates"] if item["strategy_id"] == "S04"
+    )
+    assert first_s04["direction"] == "sell"
+    assert first_s04["rationale"].startswith("H1 price and EMAs have newly aligned")
+
+    next_bar = _bar(
+        now,
+        open_price=2990.0,
+        high=2991.0,
+        low=2988.0,
+        close=2989.0,
+    )
+    second = brain.scan_strategy_brain(
+        {"H1": candles + [next_bar]},
+        previous_state=first,
+        now=now + timedelta(hours=1),
+    )
+    second_s04 = next(
+        item for item in second["candidates"] if item["strategy_id"] == "S04"
+    )
+
+    assert second_s04["event_key"] == first_s04["event_key"]
+    assert not any(
+        item["strategy_id"] == "S04"
+        and item["transition"].endswith("->TRIGGERED")
+        for item in second["transitions"]
+    )
