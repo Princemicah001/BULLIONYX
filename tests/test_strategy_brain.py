@@ -307,3 +307,131 @@ def test_timeframe_refresh_bucket_uses_mt5_server_utc_offset():
     assert brain.timeframe_bucket(d1_before, "D1", 2.0) != brain.timeframe_bucket(
         d1_after, "D1", 2.0
     )
+
+
+    
+def test_s11_only_triggers_on_first_m15_close_through_asian_range(monkeypatch):
+    now = datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 28, 0, 0, tzinfo=timezone.utc)
+    m15 = [
+        _bar(
+            start + timedelta(minutes=15 * index),
+            open_price=3000.0,
+            high=3005.0,
+            low=2995.0,
+            close=3000.0,
+            volume=100.0,
+        )
+        for index in range(40)
+    ]
+    m15[-2] = _bar(
+        m15[-2].timestamp, open_price=3004.0, high=3007.0,
+        low=3003.0, close=3006.0, volume=100.0,
+    )
+    m15[-1] = _bar(
+        m15[-1].timestamp, open_price=3004.0, high=3008.0,
+        low=3003.0, close=3007.0, volume=200.0,
+    )
+    monkeypatch.setattr(brain, "_atr", lambda bars: 1.0)
+
+    repeated_close, _ = brain._detect(
+        {"M15": m15}, now, spread=0.10, max_scalp_spread=0.20
+    )
+    assert not any(item["strategy_id"] == "S11" for item in repeated_close)
+
+    m15[-2] = _bar(
+        m15[-2].timestamp, open_price=3000.0, high=3005.0,
+        low=2995.0, close=3004.0, volume=100.0,
+    )
+    first_cross, _ = brain._detect(
+        {"M15": m15}, now, spread=0.10, max_scalp_spread=0.20
+    )
+    assert any(
+        item["strategy_id"] == "S11" and item["direction"] == "buy"
+        for item in first_cross
+    )
+
+
+def test_s14_does_not_repeat_daily_entry_while_breakout_persists(monkeypatch):
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    d1 = [
+        _bar(
+            now - timedelta(days=205 - index),
+            open_price=3000.0, high=3001.0, low=2999.0, close=3000.0,
+        )
+        for index in range(205)
+    ]
+    d1[-1] = _bar(
+        now - timedelta(days=1),
+        open_price=3000.0, high=3003.0, low=2999.0, close=3002.0,
+    )
+    monkeypatch.setattr(brain, "_ema", lambda values, period: 3000.0)
+    monkeypatch.setattr(brain, "_rsi", lambda values: 60.0)
+    monkeypatch.setattr(brain, "_atr", lambda bars: 1.0)
+
+    first, _ = brain._detect({"D1": d1}, now, 0.0, 0.20)
+    assert any(item["strategy_id"] == "S14" for item in first)
+
+    d1.append(_bar(
+        now,
+        open_price=3002.0, high=3005.0, low=3001.0, close=3004.0,
+    ))
+    continued, _ = brain._detect({"D1": d1}, now + timedelta(days=1), 0.0, 0.20)
+    assert not any(item["strategy_id"] == "S14" for item in continued)
+
+
+def test_s20_first_touch_event_is_deduplicated_for_the_daily_session(monkeypatch):
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    h1 = [
+        _bar(now - timedelta(hours=35 - index))
+        for index in range(35)
+    ]
+    d1 = [
+        _bar(now - timedelta(days=12 - index))
+        for index in range(12)
+    ]
+    detail = {
+        "coverage": {},
+        "regime": {"label": "normal_realized_volatility", "risk_multiplier": 1.0},
+        "notes": [],
+    }
+    calls = {"count": 0}
+
+    def detect(bars, current, spread, max_spread):
+        calls["count"] += 1
+        direction = "buy" if calls["count"] == 1 else "sell"
+        return ([{
+            "strategy_id": "S20",
+            "strategy": "First-touch round-number rejection",
+            "direction": direction,
+            "timeframe": "H1",
+            "state": "TRIGGERED",
+            "source_bar_at": bars["H1"][-1]["time"].isoformat(),
+            "reference_entry": 3000.0,
+            "reference_stop": 2990.0 if direction == "buy" else 3010.0,
+            "reference_target": 3025.0 if direction == "buy" else 2975.0,
+            "reference_risk_reward": 2.5,
+            "trigger_level": 3000.0,
+            "rationale": "First-touch test.",
+            "invalidation": "Beyond structural stop.",
+            "data_source": "MT5 broker XAUUSD completed OHLC",
+            "is_order": False,
+        }], detail)
+
+    monkeypatch.setattr(brain, "_detect", detect)
+    first = brain.scan_strategy_brain({"H1": h1, "D1": d1}, now=now)
+    next_h1 = _bar(now, open_price=3000.0, high=3002.0, low=2998.0, close=3001.0)
+    second = brain.scan_strategy_brain(
+        {"H1": h1 + [next_h1], "D1": d1},
+        previous_state=first,
+        now=now + timedelta(hours=1),
+    )
+
+    first_candidate = next(x for x in first["candidates"] if x["strategy_id"] == "S20")
+    second_candidate = next(x for x in second["candidates"] if x["strategy_id"] == "S20")
+    assert first_candidate["event_key"] == second_candidate["event_key"]
+    assert not any(
+        item["strategy_id"] == "S20"
+        and item["transition"].endswith("->TRIGGERED")
+        for item in second["transitions"]
+    )
