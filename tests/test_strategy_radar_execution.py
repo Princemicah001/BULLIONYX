@@ -256,6 +256,9 @@ def test_runner_submits_fresh_triggered_candidate_without_calling_groq(monkeypat
         async def get_orders(self, symbol=None):
             return []
 
+        async def get_account(self):
+            return _demo_account()
+
         async def get_price(self, symbol):
             return BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now)
 
@@ -309,6 +312,139 @@ def test_runner_submits_fresh_triggered_candidate_without_calling_groq(monkeypat
     assert trader.execution.calls[0].risk_reward_ratio >= 3.0
     assert trader.status.trades_executed == 1
     assert trader.journal.get_state("ai_session_trade_ids") == ["demo-trade-001"]
+
+
+def test_runner_executes_multiple_distinct_triggered_strategies_up_to_capacity(monkeypatch):
+    now = datetime.now(timezone.utc)
+    first = _candidate()
+    first["source_bar_at"] = now.isoformat()
+    first["event_key"] = "S04|sell|H1|multi-1|TRIGGERED"
+
+    second = _candidate()
+    second["strategy_id"] = "S07"
+    second["strategy"] = "Order-block retest + structure break proxy"
+    second["source_bar_at"] = now.isoformat()
+    second["event_key"] = "S07|sell|H1|multi-2|TRIGGERED"
+
+    brain = {
+        "candidates": [first, second],
+        "data_coverage": {"H1": {"ready": True}},
+        "scanner_health": {
+            "status": "healthy",
+            "last_scan_at": now.isoformat(),
+            "last_fetch_at": {"H1": now.isoformat()},
+        },
+    }
+
+    class MemoryJournal:
+        def __init__(self):
+            self.state = {"xau_strategy_brain_state": brain}
+
+        def get_state(self, key, default=None):
+            return self.state.get(key, default)
+
+        def set_state(self, key, value):
+            self.state[key] = value
+
+        def account_state_key(self, prefix, account):
+            return f"{prefix}:account:{account.login}"
+
+        def save_proposal(self, proposal):
+            self.state[f"proposal:{proposal.proposal_id}"] = proposal
+
+    class FakeBroker:
+        def __init__(self):
+            self.positions = []
+
+        async def get_positions(self, symbol=None):
+            return list(self.positions)
+
+        async def get_orders(self, symbol=None):
+            return []
+
+        async def get_account(self):
+            return _demo_account()
+
+        async def get_price(self, symbol):
+            return BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now)
+
+        async def get_instrument_spec(self, symbol):
+            return _spec()
+
+    class FakeExecution:
+        def __init__(self, broker):
+            self.broker = broker
+            self.calls = []
+
+        async def execute_proposal(self, proposal, account, daily_loss_usd):
+            self.calls.append(proposal)
+            ticket = f"multi-{len(self.calls)}"
+            self.broker.positions.append(
+                SimpleNamespace(symbol="XAUUSD", ticket=ticket)
+            )
+            return SimpleNamespace(
+                trade_id=f"demo-{ticket}",
+                symbol="XAUUSD",
+                direction=proposal.direction,
+                status=TradeStatus.OPEN,
+                entry_price=proposal.entry_price,
+                stop_loss=proposal.stop_loss,
+                take_profit=proposal.take_profit,
+                position_size_lots=proposal.position_size_lots,
+                risk_amount_usd=proposal.risk_amount_usd,
+                broker_order_id=ticket,
+                rejection_reason=None,
+            )
+
+    monkeypatch.setattr("gie.trading.runner.record_activity", lambda *args, **kwargs: None)
+    trader = object.__new__(AutonomousTrader)
+    trader.settings = _settings()
+    trader.journal = MemoryJournal()
+    trader.broker = FakeBroker()
+    trader.execution = FakeExecution(trader.broker)
+    trader.status = RunnerStatus()
+    trader.poll_seconds = 1.0
+
+    cycle = {"proposals": [], "executions": []}
+    result = asyncio.run(
+        trader._execute_strategy_radar_candidates(
+            account=_demo_account(),
+            daily_loss_usd=0.0,
+            now=now,
+            cycle_summary=cycle,
+        )
+    )
+
+    assert result["status"] == "multiple_opened"
+    assert result["opened_count"] == 2
+    assert result["orders_submitted"] is True
+    assert result["open_positions_after_scan"] == 2
+    assert len(trader.execution.calls) == 2
+    assert {p.technical_signal.source for p in trader.execution.calls} == {"strategy_brain"}
+    assert all(p.risk_reward_ratio >= 3.0 for p in trader.execution.calls)
+    events = trader.journal.get_state("xau_strategy_brain_execution_events:account:8139")
+    assert events[first["event_key"]]["status"] == "opened"
+    assert events[second["event_key"]]["status"] == "opened"
+
+
+def test_autonomous_strategy_radar_uses_one_second_poll_interval(monkeypatch, tmp_path):
+    monkeypatch.setenv("BULLIONYX_ENABLE_AUTONOMOUS_DEMO", "true")
+    settings = _settings(autonomous_poll_seconds=10.0)
+    settings.data_dir = tmp_path
+
+    class MinimalJournal:
+        def get_state(self, key, default=None):
+            return default
+
+    trader = AutonomousTrader(
+        broker=object(),
+        journal=MinimalJournal(),
+        auto_execute=True,
+        settings=settings,
+    )
+    assert trader.poll_seconds == 1.0
+    assert trader.status.scan_interval_seconds == 1.0
+    assert trader.status.max_concurrent_positions == 2
 
 
 def test_runner_retries_same_fresh_radar_event_after_history_sync_recovers(monkeypatch):
