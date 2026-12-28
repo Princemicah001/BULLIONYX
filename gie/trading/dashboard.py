@@ -45,15 +45,13 @@ def _autonomous_demo_enabled() -> bool:
 
 @asynccontextmanager
 async def _dashboard_lifespan(_app: FastAPI):
-    sync_task = None
-    if get_settings().broker_type == "mt5_demo":
-        # Read-only sync starts immediately and repeats at the configured
-        # interval. It never submits or modifies a broker order.
-        sync_task = asyncio.create_task(
-            _dashboard_mt5_sync_loop(),
-            name="bullionyx-mt5-history-sync",
-        )
+    # MT5 history synchronisation is started lazily after /api/v1/connection
+    # has verified the real terminal and expected demo server. Health probes
+    # must not initialise MT5 or touch the journal.
+    global _mt5_sync_task
     yield
+    sync_task = _mt5_sync_task
+    _mt5_sync_task = None
     if sync_task is not None:
         sync_task.cancel()
         await asyncio.gather(sync_task, return_exceptions=True)
@@ -124,7 +122,11 @@ _journal: TradeJournal | None = None
 _execution: ExecutionEngine | None = None
 _runner: AutonomousTrader | None = None
 _mt5_synchronizer: MT5TradeSynchronizer | None = None
+_mt5_sync_task: asyncio.Task | None = None
 _broker_last_error: str | None = None
+# Volatile mirror for the liveness endpoint. The durable journal remains the
+# authority for execution guards and /api/v1/connection.
+_emergency_shutdown_runtime: bool | None = None
 _state_lock = asyncio.Lock()
 _ai_chat_lock = asyncio.Lock()
 
@@ -272,9 +274,21 @@ async def _dashboard_mt5_sync_loop() -> None:
         await asyncio.sleep(interval)
 
 
+def _ensure_dashboard_mt5_sync_task() -> None:
+    """Start read-only history sync only after the intended MT5 demo is verified."""
+    global _mt5_sync_task
+    if _mt5_sync_task is None or _mt5_sync_task.done():
+        _mt5_sync_task = asyncio.create_task(
+            _dashboard_mt5_sync_loop(),
+            name="bullionyx-mt5-history-sync",
+        )
+
+
 def reset_dashboard_state(broker: Broker | None = None, journal: TradeJournal | None = None) -> None:
     """Helper used by tests to inject isolated broker/journal instances."""
     global _broker, _journal, _execution, _runner, _mt5_synchronizer, _broker_last_error
+    global _emergency_shutdown_runtime
+    _emergency_shutdown_runtime = None
     _broker = broker
     _journal = journal
     _mt5_synchronizer = None
@@ -418,8 +432,7 @@ async def health():
         "last_error": _broker_last_error,
         "journal_backend": settings.journal_backend,
         "emergency_shutdown": bool(
-            settings.emergency_shutdown
-            or get_journal().get_state("emergency_shutdown", False)
+            settings.emergency_shutdown or _emergency_shutdown_runtime is True
         ),
     }
 
@@ -467,6 +480,8 @@ async def connection_status():
 
     try:
         await _require_expected_demo_server(broker)
+        if isinstance(broker, MT5Broker):
+            _ensure_dashboard_mt5_sync_task()
         account = await broker.get_account()
         # MockBroker supports read-only dashboard telemetry in tests and local
         # previews. It must never be represented as a verified MT5 session or
@@ -1142,6 +1157,8 @@ async def monitor_positions():
 
 @dashboard_app.post("/api/v1/kill-switch")
 async def toggle_kill_switch(req: KillSwitchRequest):
+    global _emergency_shutdown_runtime
+    _emergency_shutdown_runtime = bool(req.enabled)
     journal = get_journal()
     journal.set_state("emergency_shutdown", bool(req.enabled))
     if req.enabled and _runner is not None:
