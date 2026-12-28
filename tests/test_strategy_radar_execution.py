@@ -1,12 +1,21 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from gie.config import Settings, apply_autonomous_demo_profile
 from gie.trading.news_guard import news_blackout_reason
 from gie.trading.radar_execution import build_strategy_radar_proposal
 from gie.trading.risk import RiskEngine
-from gie.trading.types import BrokerAccount, BrokerPrice, InstrumentSpec, TradeDirection
+from gie.trading.runner import AutonomousTrader, RunnerStatus
+from gie.trading.types import (
+    BrokerAccount,
+    BrokerPrice,
+    InstrumentSpec,
+    TradeDirection,
+    TradeStatus,
+)
 
 
 def _demo_account() -> BrokerAccount:
@@ -207,3 +216,96 @@ def test_manual_news_blackout_still_blocks_strategy_brain_entry():
         settings=_settings(),
         now=now,
     ) is not None
+
+
+def test_runner_submits_fresh_triggered_candidate_without_calling_groq(monkeypatch):
+    now = datetime.now(timezone.utc)
+    candidate = _candidate()
+    candidate["source_bar_at"] = now.isoformat()
+    candidate["event_key"] = "S04|sell|H1|integration|TRIGGERED"
+    brain = {
+        "candidates": [candidate],
+        "data_coverage": {"H1": {"ready": True}},
+        "scanner_health": {
+            "status": "healthy",
+            "last_scan_at": now.isoformat(),
+            "last_fetch_at": {"H1": now.isoformat()},
+        },
+    }
+
+    class MemoryJournal:
+        def __init__(self):
+            self.state = {"xau_strategy_brain_state": brain}
+
+        def get_state(self, key, default=None):
+            return self.state.get(key, default)
+
+        def set_state(self, key, value):
+            self.state[key] = value
+
+        def account_state_key(self, prefix, account):
+            return f"{prefix}:account:{account.login}"
+
+        def save_proposal(self, proposal):
+            self.state[f"proposal:{proposal.proposal_id}"] = proposal
+
+    class FakeBroker:
+        async def get_positions(self, symbol=None):
+            return []
+
+        async def get_orders(self, symbol=None):
+            return []
+
+        async def get_price(self, symbol):
+            return BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now)
+
+        async def get_instrument_spec(self, symbol):
+            return _spec()
+
+    class FakeExecution:
+        def __init__(self):
+            self.calls = []
+
+        async def execute_proposal(self, proposal, account, daily_loss_usd):
+            self.calls.append(proposal)
+            return SimpleNamespace(
+                trade_id="demo-trade-001",
+                symbol="XAUUSD",
+                direction=TradeDirection.SELL,
+                status=TradeStatus.OPEN,
+                entry_price=3601.00,
+                stop_loss=3626.16,
+                take_profit=3525.52,
+                position_size_lots=0.01,
+                risk_amount_usd=25.16,
+                broker_order_id="99001",
+                rejection_reason=None,
+            )
+
+    monkeypatch.setattr("gie.trading.runner.record_activity", lambda *args, **kwargs: None)
+    trader = object.__new__(AutonomousTrader)
+    trader.settings = _settings()
+    trader.journal = MemoryJournal()
+    trader.broker = FakeBroker()
+    trader.execution = FakeExecution()
+    trader.status = RunnerStatus()
+    trader.poll_seconds = 10.0
+
+    cycle = {"proposals": [], "executions": []}
+    result = asyncio.run(
+        trader._execute_strategy_radar_candidates(
+            account=_demo_account(),
+            daily_loss_usd=0.0,
+            now=now,
+            cycle_summary=cycle,
+        )
+    )
+
+    assert result["status"] == "opened"
+    assert result["orders_submitted"] is True
+    assert result["groq_required"] is False
+    assert len(trader.execution.calls) == 1
+    assert trader.execution.calls[0].approved_by == "autonomous_strategy_brain"
+    assert trader.execution.calls[0].risk_reward_ratio >= 3.0
+    assert trader.status.trades_executed == 1
+    assert trader.journal.get_state("ai_session_trade_ids") == ["demo-trade-001"]
