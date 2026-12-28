@@ -309,3 +309,64 @@ def test_get_broker_does_not_hold_lifecycle_lock_for_healthy_terminal():
     assert "existing = _broker" in function
     assert "if await existing.is_connected():" in function
     assert function.index("return existing") < function.index("_state_lock.acquire()")
+
+
+def test_runner_status_reports_calendar_pause_and_zero_ai_cycles(monkeypatch, tmp_path):
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from gie.config import Settings
+    from gie.trading.broker import MockBroker
+    from gie.trading.dashboard import dashboard_app, reset_dashboard_state
+    from gie.trading.journal import TradeJournal
+
+    settings = Settings(
+        _env_file=None,
+        broker_type="mock",
+        journal_backend="sqlite",
+        journal_sqlite_path=tmp_path / "runner-status.db",
+        api_read_token="unit-test-read-token",
+    )
+    monkeypatch.setattr("gie.trading.dashboard.get_settings", lambda: settings)
+    journal = TradeJournal(
+        backend="sqlite",
+        sqlite_path=tmp_path / "runner-status-journal.db",
+    )
+    journal.set_state("ai_pause_entries", False)
+    journal.set_state("ai_news_calendar_pause", {
+        "active": True,
+        "reason": "Official economic calendar unavailable; new entries paused.",
+    })
+    journal.set_state("xau_news_calendar_status", {
+        "status": "degraded",
+        "last_attempt_at": "2026-12-28T09:55:00+00:00",
+        "last_success_at": None,
+        "event_count": 0,
+        "provider_results": {
+            "bls": {"status": "ok"},
+            "bea_full": {"status": "error", "http_status": 503},
+        },
+        "error": "Official calendar providers unavailable: bea_full",
+    })
+    journal.set_state("ai_session_status", {
+        "active": True,
+        "analysis_cycles": 0,
+        "trades_executed": 0,
+    })
+    reset_dashboard_state(broker=MockBroker(), journal=journal)
+    try:
+        with TestClient(
+            dashboard_app,
+            headers={"Authorization": "Bearer unit-test-read-token"},
+        ) as client:
+            response = client.get("/api/v1/runner/status")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["entry_scanning_paused"] is True
+        assert "calendar unavailable" in body["entry_scanning_pause_reason"].lower()
+        assert body["economic_calendar"]["status"] == "degraded"
+        assert body["economic_calendar"]["provider_results"]["bea_full"]["http_status"] == 503
+        assert body["analysis_cycles"] == 0
+    finally:
+        reset_dashboard_state()
