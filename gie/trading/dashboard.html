@@ -768,6 +768,7 @@ input[type=number] { font-variant-numeric: tabular-nums; }
     scroll-behavior: auto !important; transition: none !important; animation: none !important;
   }
 }
+
 /* ══════════════════════════ RESPONSIVE TERMINAL + CINEMA LAYOUT ══════════════════════════ */
 #appShell {
   width: 100%;
@@ -779,20 +780,80 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 #market > .account-card,
 #market > #chartPanel { align-self: start; min-width: 0; }
 
-/* The chart keeps a landscape frame instead of stretching to the tallest
-   neighbouring card in the CSS grid. */
-#chartPanel:not(:fullscreen):not(.is-cinema) {
-  width: 100%;
-  height: auto;
-  min-height: 0;
-  max-height: calc(100svh - 96px);
-  aspect-ratio: 1.48 / 1;
+/* ── FIX: Match the hero row heights so the engine container does not
+   create a tall empty band below the chart and account cards. ── */
+@media (min-width: 1024px) {
+  #market {
+    align-items: stretch;
+  }
+
+  /* Cap the autonomous engine container to the viewport height and let
+     its own content scroll internally instead of stretching the grid row. */
+  #market > .lg\:col-span-3:last-child {
+    max-height: calc(100svh - 110px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Compact the engine card internals slightly to reduce total height. */
+  #market > .lg\:col-span-3:last-child .engine-desc {
+    margin-bottom: 8px;
+  }
+  #market > .lg\:col-span-3:last-child .cycle-row {
+    margin-bottom: 8px;
+  }
+  #market > .lg\:col-span-3:last-child .runner-stats {
+    margin-top: 8px;
+    padding: 8px 10px;
+  }
+  #market > .lg\:col-span-3:last-child .protection-note {
+    margin-top: 4px;
+  }
+  #market > .lg\:col-span-3:last-child .engine-system-log {
+    max-height: 110px;
+    margin-top: 7px;
+    padding: 7px 9px;
+  }
+  #market > .lg\:col-span-3:last-child .last-eval {
+    min-height: 48px;
+    padding: 10px;
+  }
+  #market > .lg\:col-span-3:last-child .scan-buttons {
+    margin-top: 8px;
+  }
+  #market > .lg\:col-span-3:last-child hr {
+    margin: 10px 0;
+  }
+
+  /* Make the chart and account cards match the capped engine height so
+     no empty grey area is left under them. */
+  #market > #chartPanel,
+  #market > .account-card {
+    height: calc(100svh - 110px);
+    min-height: 0;
+    max-height: calc(100svh - 110px);
+    align-self: stretch;
+  }
+
+  /* Remove the fixed aspect-ratio lock on desktop that fought the
+     engine card's height. */
+  #chartPanel:not(:fullscreen):not(.is-cinema) {
+    width: 100%;
+    height: calc(100svh - 110px);
+    min-height: 0;
+    max-height: calc(100svh - 110px);
+    aspect-ratio: auto;
+  }
+  #chartPanel:not(:fullscreen):not(.is-cinema) .chart-surface {
+    min-height: 0;
+    height: auto;
+    flex: 1 1 0;
+  }
 }
-#chartPanel:not(:fullscreen):not(.is-cinema) .chart-surface {
-  min-height: 230px;
-  height: auto;
-  flex: 1 1 0;
-}
+
 #chartPanel:fullscreen,
 #chartPanel.is-cinema {
   position: fixed;
@@ -2382,105 +2443,94 @@ function connectWS() {
   };
   ws.onmessage = ev => {
     let m;
-    try { m = JSON.parse(ev.data); } catch (e) { console.warn('Ignored malformed market-stream message:', e); return; }
-    if (m.type === 'error') {
-      // A stale quote is a market-data problem, not proof that the broker
-      // heartbeat or dashboard API has disconnected. /health owns that badge.
-      document.getElementById('chartTitle').textContent = 'XAUUSD · No fresh quote';
-      const feed = document.getElementById('chartFeedStatus');
-      const hasHistoricalChart = Array.isArray(latestCandles) && latestCandles.length >= 2;
-      if (feed) {
-        feed.innerHTML = hasHistoricalChart
-          ? '<span class="dot off"></span> Live quote unavailable · historical chart retained'
-          : '<span class="dot off"></span> Quote unavailable · ' + esc(m.message || 'waiting for fresh quote');
-      }
+    try {
+      m = JSON.parse(ev.data);
+    } catch (err) {
       return;
     }
-    if (m.type === 'tick' && m.price && m.account) {
-      mt5SessionLinked = true;
-      setConnected(true);
-      document.getElementById('chartTitle').textContent = 'XAUUSD · Live market';
-      document.getElementById('priceDisplay').textContent = m.price.mid.toFixed(2);
-      document.getElementById('bidAsk').textContent = `Bid ${m.price.bid.toFixed(2)} / Ask ${m.price.ask.toFixed(2)}`;
-      document.getElementById('spreadBadge').textContent = `Spread: ${m.price.spread_points.toFixed(1)} pts ($${m.price.spread_price.toFixed(2)})`;
-      document.getElementById('balance').textContent = m.account.balance.toFixed(2);
-      document.getElementById('equity').textContent = m.account.equity.toFixed(2);
-      updateLiveCandle(m.price);
+    if (m.type === 'price' && m.data) {
+      const px = m.data;
+      const priceDisplay = document.getElementById('priceDisplay');
+      if (priceDisplay && px.mid != null) priceDisplay.textContent = Number(px.mid).toFixed(2);
+      const bidAsk = document.getElementById('bidAsk');
+      if (bidAsk && px.bid != null && px.ask != null) {
+        bidAsk.textContent = `Bid ${Number(px.bid).toFixed(2)} / Ask ${Number(px.ask).toFixed(2)}`;
+      }
+      const spreadBadge = document.getElementById('spreadBadge');
+      if (spreadBadge && px.spread_points != null) {
+        spreadBadge.textContent = `Spread: ${Number(px.spread_points).toFixed(1)} pts (${Number(px.spread_price).toFixed(2)})`;
+      }
       const feed = document.getElementById('chartFeedStatus');
-      if (feed) { feed.innerHTML = '<span class="dot"></span> Live · MT5 quote stream'; }
-      renderRunner(m.runner);
+      if (feed) {
+        feed.innerHTML = '<span class="dot"></span> Live · MT5 quote stream';
+      }
+      updateLiveCandle(px);
+    } else if (m.type === 'runner' && m.data) {
+      renderRunner(m.data);
+    } else if (m.type === 'log' && m.data) {
+      logEngineEvent(m.data.message || '', m.data.level || 'info');
     }
   };
-  ws.onerror = () => { try { ws.close(); } catch (_) { scheduleWSReconnect(); } };
   ws.onclose = () => {
-    // The stream can close independently of the broker heartbeat. The
-    // /health poll remains the source of truth for the header connection badge.
-    const f = document.getElementById('chartFeedStatus');
-    if (f) { f.innerHTML = '<span class="dot off"></span> Market stream disconnected · reconnecting'; }
+    setConnected(false);
     scheduleWSReconnect();
+  };
+  ws.onerror = () => {
+    try { ws.close(); } catch (_) {}
   };
 }
 function scheduleWSReconnect() {
   if (wsReconnectTimer) return;
-  const delay = wsReconnectDelay;
-  wsReconnectTimer = setTimeout(() => { wsReconnectTimer = null; connectWS(); }, delay);
-  wsReconnectDelay = Math.min(30000, Math.round(wsReconnectDelay * 1.8));
+  wsReconnectTimer = setTimeout(() => {
+    wsReconnectTimer = null;
+    connectWS();
+  }, wsReconnectDelay);
+  wsReconnectDelay = Math.min(15000, Math.round(wsReconnectDelay * 1.5));
 }
 
 /* ── Boot ─────────────────────────────────────────────────────────────────── */
-document.addEventListener('DOMContentLoaded', () => {
-  let savedTheme = 'dark';
-  try { savedTheme = localStorage.getItem('bullionyx-theme') || 'dark'; } catch (e) { /* storage may be unavailable */ }
-  applyTheme(savedTheme, false);
-  const themeSelect = document.getElementById('themeSelect');
-  if (themeSelect) themeSelect.addEventListener('change', event => applyTheme(event.target.value));
+function boot() {
+  const savedTheme = (() => {
+    try { return localStorage.getItem('bullionyx-theme'); } catch (_) { return null; }
+  })();
+  applyTheme(savedTheme || 'dark', false);
 
-  // Chart fullscreen
-  const fb = document.getElementById('chartFullscreenBtn');
-  if (fb) fb.addEventListener('click', toggleChartFullscreen);
+  document.getElementById('themeSelect').addEventListener('change', e => {
+    applyTheme(e.target.value, true);
+  });
+
+  document.querySelectorAll('.tf-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tf-pill').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const tf = btn.dataset.tf;
+      const sel = document.getElementById('tfSelect');
+      if (sel) {
+        sel.value = tf;
+        loadCandles();
+      }
+    });
+  });
+
+  const fullscreenBtn = document.getElementById('chartFullscreenBtn');
+  if (fullscreenBtn) fullscreenBtn.addEventListener('click', toggleChartFullscreen);
   document.addEventListener('fullscreenchange', syncChartFullscreen);
 
-  // Mobile menu (keeps hidden/flex toggle)
-  const mobileMenuBtn = document.getElementById('mobileMenuBtn');
-  const navLinks = document.getElementById('navLinks');
-  if (mobileMenuBtn) {
-    mobileMenuBtn.addEventListener('click', () => {
-      navLinks.classList.toggle('hidden');
-      navLinks.classList.toggle('flex');
-    });
-  }
-
-  // Nav pill active state
-  document.querySelectorAll('.nav-pill').forEach(pill => {
-    pill.addEventListener('click', () => {
-      document.querySelectorAll('.nav-pill').forEach(p => p.classList.remove('active'));
-      pill.classList.add('active');
-    });
-  });
-
-  // Timeframe pills → drive original #tfSelect + loadCandles
-  document.querySelectorAll('.tf-pill').forEach(pill => {
-    pill.addEventListener('click', () => {
-      document.querySelectorAll('.tf-pill').forEach(p => p.classList.remove('active'));
-      pill.classList.add('active');
-      const tf = pill.dataset.tf;
-      const sel = document.getElementById('tfSelect');
-      sel.value = tf;
-      loadCandles();
-    });
-  });
-
-  window.addEventListener('resize', () => {
-    if (!tvCandleSeries && latestCandles.length) drawChart(latestCandles);
-  }, { passive: true });
-
   initTradingViewChart();
+  loadCandles();
   refreshMT5Connection();
-  refreshAll(); loadCandles(); connectWS();
-  setInterval(refreshAll, 5000);
+  refreshAll();
+  connectWS();
+
   setInterval(refreshMT5Connection, 15000);
-  setInterval(loadCandles, 60000);
-});
+  setInterval(refreshAll, 10000);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
+}
 </script>
 </body>
 </html>
