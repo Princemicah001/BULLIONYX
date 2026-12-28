@@ -490,7 +490,7 @@ class AutonomousTrader:
         except (TypeError, ValueError):
             result["status"] = "scanner_timestamp_invalid"
             return result
-        if scan_age < -10 or scan_age > max(45.0, self.poll_seconds * 4.0):
+        if scan_age < -10 or scan_age > max(180.0, self.poll_seconds * 6.0):
             result["status"] = "scanner_snapshot_stale"
             result["reason"] = f"Last Strategy Brain scan is {scan_age:.1f}s old."
             return result
