@@ -941,3 +941,49 @@ def test_auto_journal_backend_is_pinned_across_process_restarts(monkeypatch, tmp
     second = TradeJournal(backend="auto", sqlite_path=path)
     assert second.backend == "sqlite"
     assert path.with_name(path.name + ".backend").read_text().strip() == "sqlite"
+
+
+
+def test_news_guard_blocks_high_risk_and_official_calendar_window(tmp_path):
+    from gie.trading.news_guard import news_blackout_reason
+
+    settings = _make_settings(
+        broker_type="mt5_demo",
+        news_blackout_minutes_before=30,
+        news_blackout_minutes_after=30,
+        ai_news_refresh_seconds=1800,
+    )
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "news.db")
+    proposal = _make_proposal()
+    proposal.fundamental_assessment = SimpleNamespace(
+        news_risk="medium",
+        timestamp=datetime.now(timezone.utc),
+    )
+    assert news_blackout_reason(proposal=proposal, journal=journal, settings=settings) is None
+
+    proposal.fundamental_assessment.news_risk = "high"
+    assert "High news risk" in news_blackout_reason(
+        proposal=proposal, journal=journal, settings=settings
+    )
+
+    proposal.fundamental_assessment.news_risk = "medium"
+    journal.set_state("xau_news_blackout_events", [{
+        "event_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+        "impact": "high", "currency": "USD", "title": "CPI release",
+        "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+    }])
+    assert "CPI release" in news_blackout_reason(
+        proposal=proposal, journal=journal, settings=settings
+    )
+
+
+def test_news_guard_fails_closed_when_demo_assessment_missing(tmp_path):
+    from gie.trading.news_guard import news_blackout_reason
+
+    settings = _make_settings(broker_type="mt5_demo")
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "no-news.db")
+    proposal = _make_proposal()
+    proposal.fundamental_assessment = None
+    assert "missing" in news_blackout_reason(
+        proposal=proposal, journal=journal, settings=settings
+    ).lower()

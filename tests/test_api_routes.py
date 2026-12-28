@@ -100,3 +100,57 @@ def test_api_health_reports_rag_modes_without_exposing_credentials(monkeypatch):
     ]
     assert result["rag_ready_documents"] == 42
     assert "api_key" not in result
+
+
+
+def test_remote_api_middleware_requires_valid_bearer_token():
+    import asyncio
+    from gie.security import LocalOrTokenAuthMiddleware
+
+    async def downstream(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    middleware = LocalOrTokenAuthMiddleware(downstream, token_getter=lambda: "secret-token")
+
+    async def request(client_host, headers):
+        messages = []
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+        async def send(message):
+            messages.append(message)
+        await middleware({
+            "type": "http", "path": "/api/v1/search",
+            "client": (client_host, 1234), "headers": headers,
+        }, receive, send)
+        return messages[0]["status"]
+
+    assert asyncio.run(request("203.0.113.10", [])) == 401
+    assert asyncio.run(request("203.0.113.10", [(b"authorization", b"Bearer wrong")])) == 403
+    assert asyncio.run(request("203.0.113.10", [(b"authorization", b"Bearer secret-token")])) == 200
+    assert asyncio.run(request("127.0.0.1", [])) == 200
+
+
+def test_remote_websocket_auth_accepts_bearer_subprotocol():
+    import asyncio
+    from gie.security import LocalOrTokenAuthMiddleware
+
+    async def downstream(scope, receive, send):
+        await send({"type": "websocket.accept"})
+
+    middleware = LocalOrTokenAuthMiddleware(downstream, token_getter=lambda: "secret-token")
+    messages = []
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        messages.append(message)
+
+    asyncio.run(middleware({
+        "type": "websocket",
+        "path": "/api/v1/stream",
+        "client": ("203.0.113.10", 1234),
+        "headers": [(b"sec-websocket-protocol", b"bullionyx-auth.secret-token")],
+    }, receive, send))
+    assert messages == [{"type": "websocket.accept"}]
