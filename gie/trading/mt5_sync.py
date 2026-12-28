@@ -717,9 +717,8 @@ class MT5TradeSynchronizer:
         self.journal.set_state("mt5_sync_status", status)
         # Free slots for broker-confirmed closed trades even while other
         # XAUUSD positions remain open. Also reconcile aged unfilled claims.
-        latest_records = await self.journal.get_all(limit=50000)
         self._reconcile_unfilled_symbol_reservations(
-            positions, pending_orders, history, now, records=latest_records
+            positions, pending_orders, history, now, records=all_records
         )
         log.info(
             "MT5 sync complete: received=%d (bulk=%d targeted=%d) upserted=%d "
