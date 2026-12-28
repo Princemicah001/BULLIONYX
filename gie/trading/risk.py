@@ -431,7 +431,7 @@ class RiskEngine:
             else float(account.equity)
         )
         daily_loss_limit = loss_reference_equity * (settings.max_daily_loss_pct / 100.0)
-        if loss_mag >= daily_loss_limit:
+        if daily_loss_limit > 0 and loss_mag >= daily_loss_limit:
             return False, f"Daily loss limit reached ({loss_mag:.2f} >= {daily_loss_limit:.2f} USD)"
         ref_peak = max(float(peak_equity or account.equity), account.equity)
         dd_pct = ((ref_peak - account.equity) / ref_peak * 100.0) if ref_peak > 0 else 0.0
