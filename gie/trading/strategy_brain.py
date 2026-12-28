@@ -43,6 +43,33 @@ CATALOG = (
 )
 CATALOG_BY_ID = {x["id"]: x for x in CATALOG}
 
+# Minimum *completed* broker candles required by each active rule. A rule can
+# be data-ready even when another rule sharing its timeframe needs more history.
+STRATEGY_MINIMUM_BARS = {
+    "S01": {"D1": 105},
+    "S02": {"H4": 215},
+    "S03": {"H4": 30},
+    "S04": {"H1": 205},
+    "S05": {"H4": 210},
+    "S06": {"M5": 20, "D1": 2},
+    "S07": {"H1": 30},
+    "S08": {"M5": 25},
+    "S09": {"H4": 55},
+    "S10": {"D1": 8},
+    "S11": {"M15": 40},
+    "S12": {"H1": 45},
+    "S14": {"D1": 205},
+    "S19": {"M5": 65},
+    "S20": {"H1": 35, "D1": 12},
+    "S21": {"D1": 60},
+    "S23": {"D1": 8, "M15": 30},
+}
+
+# Gold normally has a weekend closure and occasional multi-day holidays.
+# Intraday bars remain strictly fresh; D1 history gets a five-calendar-day
+# grace period so a valid Friday close is not erased on Monday/holiday sessions.
+D1_HISTORY_MAX_AGE_SECONDS = 5 * SECONDS["D1"] + 90
+
 
 def _utc(value: datetime | None) -> datetime:
     if value is None: return datetime.now(timezone.utc)
@@ -72,7 +99,12 @@ def _bars(rows: list[Any] | None, tf: str, now: datetime) -> list[dict[str, Any]
     if any(b["time"]<=a["time"] for a,b in zip(result,result[1:])):
         raise ValueError(f"Duplicate/non-monotonic {tf} candle timestamps")
     # A stale cached series must not create a fresh trigger after a terminal gap.
-    if result and (now - result[-1]["time"]).total_seconds() > 2 * SECONDS[tf] + 90:
+    # Daily candles need a wider grace period for weekends and public holidays.
+    maximum_age = (
+        D1_HISTORY_MAX_AGE_SECONDS if tf == "D1"
+        else 2 * SECONDS[tf] + 90
+    )
+    if result and (now - result[-1]["time"]).total_seconds() > maximum_age:
         return []
     return result
 
@@ -169,15 +201,24 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
             elif f0>=e0 and f1<e1 and z["close"]<min(f1,e1):
                 q=_signal("S03","sell","H4",z,z["close"],z["close"]+2*a,"H4 9 SMA crossed below 20 EMA; confirmation closed below both.",2.5)
                 if q:out.append(q)
-    # S04: 20/50/190 EMA alignment.
+    # S04: 20/50/190 EMA alignment. Trigger only when the alignment is newly
+    # established; do not create another trade on every H1 close while the
+    # same trend stack remains in place.
     if len(h1)>=205:
-        c=[x["close"] for x in h1];e20,e50,e190=(_ema(c,n) for n in (20,50,190));a=_atr(h1);z=h1[-1]
-        if a and None not in (e20,e50,e190):
-            if z["close"]>e20>e50>e190:
-                q=_signal("S04","buy","H1",z,z["close"],min(e50,z["low"])-.5*a,"H1 price and EMAs are stacked 20 > 50 > 190.",2.5)
+        c=[x["close"] for x in h1]
+        e20,e50,e190=(_ema(c,n) for n in (20,50,190))
+        p20,p50,p190=(_ema(c[:-1],n) for n in (20,50,190))
+        a=_atr(h1);z=h1[-1];previous_close=c[-2]
+        if a and None not in (e20,e50,e190,p20,p50,p190):
+            bullish_now=z["close"]>e20>e50>e190
+            bearish_now=z["close"]<e20<e50<e190
+            bullish_before=previous_close>p20>p50>p190
+            bearish_before=previous_close<p20<p50<p190
+            if bullish_now and not bullish_before:
+                q=_signal("S04","buy","H1",z,z["close"],min(e50,z["low"])-.5*a,"H1 price and EMAs have newly aligned 20 > 50 > 190.",2.5)
                 if q:out.append(q)
-            elif z["close"]<e20<e50<e190:
-                q=_signal("S04","sell","H1",z,z["close"],max(e50,z["high"])+.5*a,"H1 price and EMAs are stacked 20 < 50 < 190.",2.5)
+            elif bearish_now and not bearish_before:
+                q=_signal("S04","sell","H1",z,z["close"],max(e50,z["high"])+.5*a,"H1 price and EMAs have newly aligned 20 < 50 < 190.",2.5)
                 if q:out.append(q)
     # S05: RSI reclaim of 50 in direction of H4 EMA200.
     if len(h4)>=210:
@@ -409,8 +450,56 @@ def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]
             states[sid]=prior;visible.append(prior)
         else:
             states[sid]={"strategy_id":sid,"strategy":definition["name"],"state":"IDLE","timeframe":definition["tf"]}
-    return {"version":"1.0.0","symbol":"XAUUSD","updated_at":now.isoformat(),"mode":"shadow_strategy_radar",
+    visible_by_id={item["strategy_id"]:item for item in visible}
+    evaluations={}
+    for definition in CATALOG:
+        sid=definition["id"]
+        rule_status=definition["status"]
+        requirements=STRATEGY_MINIMUM_BARS.get(sid,{})
+        missing={
+            tf: {
+                "required": minimum,
+                "available": len(bars.get(tf,[])),
+            }
+            for tf,minimum in requirements.items()
+            if len(bars.get(tf,[])) < minimum
+        }
+        candidate=visible_by_id.get(sid)
+        if rule_status != "active":
+            state=rule_status.upper()
+            reason={
+                "research_only":"Rule is not implemented for deterministic entry detection.",
+                "data_dependent":"Required external reference data is not configured and validated.",
+                "context_only":"Contextual regime input only; not an independent entry trigger.",
+            }.get(rule_status,"Rule is not enabled for autonomous entry detection.")
+        elif missing:
+            state="DATA_UNAVAILABLE"
+            reason="Insufficient fresh completed candles: " + ", ".join(
+                f"{tf} needs {item['required']}, has {item['available']}"
+                for tf,item in missing.items()
+            )
+        elif candidate:
+            state=str(candidate.get("state","IDLE"))
+            reason=str(candidate.get("rationale") or "Candidate state reported by the strategy rule.")
+        else:
+            state="NO_SETUP"
+            reason="Required candle history is available, but no complete trigger or armed condition matched the latest completed bars."
+        evaluations[sid]={
+            "strategy_id":sid,
+            "strategy":definition["name"],
+            "catalogue_status":rule_status,
+            "state":state,
+            "timeframe":definition["tf"],
+            "data_ready":rule_status=="active" and not missing,
+            "missing_data":missing,
+            "direction":candidate.get("direction") if candidate else None,
+            "source_bar_at":candidate.get("source_bar_at") if candidate else None,
+            "event_key":candidate.get("event_key") if candidate else None,
+            "reason":reason,
+        }
+    return {"version":"1.1.0","symbol":"XAUUSD","updated_at":now.isoformat(),"mode":"shadow_strategy_radar",
             "orders_submitted":False,"catalogue_size":len(CATALOG),
             "active_rule_count":sum(x["status"]=="active" for x in CATALOG),
-            "strategy_states":states,"candidates":visible,"transitions":transitions,
+            "strategy_states":states,"strategy_evaluations":evaluations,
+            "candidates":visible,"transitions":transitions,
             "realized_volatility_regime":detail["regime"],"data_coverage":detail["coverage"],"notes":detail["notes"]}
