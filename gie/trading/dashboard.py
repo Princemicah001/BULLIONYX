@@ -225,9 +225,22 @@ async def _require_safe_demo_writes() -> Broker:
     broker = await get_broker()
     if not isinstance(broker, MT5Broker) or not bool(getattr(broker, "demo_only", False)):
         raise HTTPException(status_code=403, detail="Execution blocked: active broker is not demo-only.")
-    if not await broker.is_connected():
-        raise HTTPException(status_code=503, detail="Execution blocked: MT5 heartbeat failed.")
-    account = await broker.get_account()
+    try:
+        # A dashboard process restart creates a fresh isolated MT5 worker.
+        # Start/recover that supervised worker before declaring its heartbeat
+        # failed; connect() remains responsible for the actual MT5/RPyC checks.
+        if not await broker.is_connected():
+            await broker.connect()
+        if not await broker.is_connected():
+            raise HTTPException(status_code=503, detail="Execution blocked: MT5 heartbeat failed after reconnect.")
+        account = await broker.get_account()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Execution blocked: supervised MT5 agent could not start or reconnect: {type(exc).__name__}: {exc}",
+        ) from exc
     actual_server = str(account.server or "").strip()
     if actual_server.casefold() != expected_server.casefold():
         raise HTTPException(
