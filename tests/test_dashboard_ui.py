@@ -87,6 +87,7 @@ def test_dashboard_health_is_liveness_only_and_does_not_connect_to_mt5_or_journa
         mt5_server="MetaQuotes-Demo",
         journal_backend="sqlite",
         journal_sqlite_path=tmp_path / "health.db",
+        api_read_token="unit-test-read-token",
     )
     monkeypatch.setattr("gie.trading.dashboard.get_settings", lambda: settings)
 
@@ -97,7 +98,10 @@ def test_dashboard_health_is_liveness_only_and_does_not_connect_to_mt5_or_journa
     monkeypatch.setattr("gie.trading.dashboard.get_journal", must_not_be_called)
     reset_dashboard_state()
     try:
-        with TestClient(dashboard_app) as client:
+        with TestClient(
+            dashboard_app,
+            headers={"Authorization": "Bearer unit-test-read-token"},
+        ) as client:
             response = client.get("/health")
         assert response.status_code == 200
         body = response.json()
