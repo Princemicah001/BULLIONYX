@@ -175,6 +175,21 @@ def _patterns(bars: list[dict[str, Any]], atr: float | None) -> list[dict[str, A
                       "strength": 1.0 - total / max(previous["high"] - previous["low"], 1e-12),
                       "description": "Current range is contained inside the preceding mother bar."})
 
+    # Inside-bar false-breakout: the middle candle is the inside bar and the
+    # latest completed candle sweeps a mother-bar boundary before closing back
+    # within that boundary. This is different from merely spotting compression.
+    previous_is_inside = (
+        previous["high"] < older["high"] and previous["low"] > older["low"]
+    )
+    if previous_is_inside and current["low"] < older["low"] and current["close"] > older["low"]:
+        found.append({"name": "inside_bar_false_break_down", "family": "inside_false_break",
+                      "direction": "bullish", "strength": 0.9,
+                      "description": "The inside-bar setup swept below the mother-bar low and closed back inside."})
+    if previous_is_inside and current["high"] > older["high"] and current["close"] < older["high"]:
+        found.append({"name": "inside_bar_false_break_up", "family": "inside_false_break",
+                      "direction": "bearish", "strength": 0.9,
+                      "description": "The inside-bar setup swept above the mother-bar high and closed back inside."})
+
     tolerance = max((atr or total) * 0.12, total * 0.04)
     if abs(current["high"] - previous["high"]) <= tolerance and bearish and previous_bull:
         found.append({"name": "tweezer_top", "family": "two_candle_reversal", "direction": "bearish",
