@@ -173,3 +173,24 @@ def test_dashboard_logs_server_side_control_latency():
     assert "async def log_dashboard_control_latency" in source
     assert "DASHBOARD CONTROL %s %s -> %s in %.1fms" in source
     assert "time.perf_counter()" in source
+
+def test_mt5_connection_endpoint_requires_login_terminal_and_fresh_gold_data():
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "gie"
+        / "trading"
+        / "dashboard.py"
+    ).read_text(encoding="utf-8")
+    start = source.index('async def connection_status()')
+    end = source.index('\n@dashboard_app.get("/api/v1/account")', start)
+    route = source[start:end]
+
+    assert "await broker.get_account()" in route
+    assert "await broker.get_terminal_status()" in route
+    assert "account_server_verified" in route
+    assert "terminal_connected" in route
+    assert "market_data_verified" in route
+    assert "quote.is_stale(settings.max_tick_age_seconds)" in route
+    assert 'result["autonomous_demo_enabled"]' in route
+    assert 'result["ai_trader_enabled"]' in route
+    assert 'and not settings.allow_live_trading' in route
