@@ -115,7 +115,7 @@ The current autonomous MT5 demo profile applies these values:
 | Minimum reward/risk | 3.00R |
 | Stop-loss | Mandatory |
 
-The two-position limit is a maximum concurrent exposure setting, not a target trade count. A new position is eligible only when a fresh qualifying trigger exists and all capacity and risk checks pass. With the current 3% per-trade setting, two full-risk positions represent up to 6% combined planned stop risk before costs and execution slippage. The daily-loss cutoff is explicitly disabled by this profile; the 10% drawdown, margin, spread, slippage, quote freshness, broker permissions and emergency-stop gates remain active. These settings are demo configuration, not evidence of profitability.
+The two-position limit is a maximum concurrent exposure setting, not a target trade count. When both slots are occupied, fresh triggers are recorded as waiting for capacity and retried when a slot frees, provided the completed-bar source is still fresh. Waiting events appear in runner status and the activity feed. A new position is eligible only when a fresh qualifying trigger exists and all capacity and risk checks pass. With the current 3% per-trade setting, two full-risk positions represent up to 6% combined planned stop risk before costs and execution slippage. The daily-loss cutoff is explicitly disabled by this profile; the 10% drawdown, margin, spread, slippage, quote freshness, broker permissions and emergency-stop gates remain active. These settings are demo configuration, not evidence of profitability.
 
 ## 7. Dashboard controls
 
