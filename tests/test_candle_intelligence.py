@@ -16,10 +16,11 @@ def _bar(stamp, open_price=3000.0, high=3002.0, low=2998.0, close=3001.0, volume
 
 
 def test_candle_catalogue_has_timeframe_specific_executable_rules():
-    assert len(ci.CANDLE_STRATEGY_CATALOG) == 9
+    assert len(ci.CANDLE_STRATEGY_CATALOG) == 12
     assert "CB01_PIN_BAR_M5" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB02_ENGULFING_H1" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB03_INSIDE_FALSE_BREAK_M15" in ci.CANDLE_STRATEGY_CATALOG
+    assert "CB04_INSIDE_BREAKOUT_H1" in ci.CANDLE_STRATEGY_CATALOG
     assert set(ci.CANDLE_STRATEGY_CATALOG).issubset(ACTIVE_IDS)
 
 
@@ -63,6 +64,20 @@ def test_inside_bar_false_break_requires_sweep_and_close_back_inside():
         and item["direction"] == "bullish"
         for item in patterns
     )
+
+
+def test_inside_bar_breakout_requires_completed_close_outside_mother_bar():
+    mother = _bar(datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc),
+                  open_price=3000.0, high=3010.0, low=2990.0, close=3005.0)
+    inside = _bar(datetime(2026, 12, 29, 10, 5, tzinfo=timezone.utc),
+                   open_price=3003.0, high=3008.0, low=2992.0, close=3004.0)
+    breakout = _bar(datetime(2026, 12, 29, 10, 10, tzinfo=timezone.utc),
+                    open_price=3007.0, high=3014.0, low=3006.0, close=3012.0)
+    patterns = ci._patterns([mother, inside, breakout], atr=6.0)
+    signal = next(item for item in patterns if item["family"] == "inside_bar_breakout")
+    assert signal["direction"] == "bullish"
+    assert signal["mother_low"] == 2990.0
+    assert signal["mother_high"] == 3010.0
 
 
 def test_forming_candle_is_excluded_from_market_context():
