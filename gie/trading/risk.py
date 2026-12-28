@@ -98,9 +98,13 @@ class RiskEngine:
             max_dd_pct = float(getattr(settings, "max_drawdown_pct", 10.0))
             risk_capital = equity
         loss_reference_equity = (
-            float(daily_loss_reference_equity)
-            if daily_loss_reference_equity is not None and float(daily_loss_reference_equity) > 0
-            else risk_capital
+            balance_capital
+            if autonomous_balance_profile
+            else (
+                float(daily_loss_reference_equity)
+                if daily_loss_reference_equity is not None and float(daily_loss_reference_equity) > 0
+                else risk_capital
+            )
         )
         daily_loss_limit_usd = (
             loss_reference_equity * (settings.max_daily_loss_pct / 100.0)
@@ -463,9 +467,13 @@ class RiskEngine:
         if autonomous_balance_profile and balance_capital <= 0:
             return False, "Current MT5 account balance is unavailable for autonomous risk sizing."
         loss_reference_equity = (
-            float(daily_loss_reference_equity)
-            if daily_loss_reference_equity is not None and float(daily_loss_reference_equity) > 0
-            else (balance_capital if autonomous_balance_profile else float(account.equity))
+            balance_capital
+            if autonomous_balance_profile
+            else (
+                float(daily_loss_reference_equity)
+                if daily_loss_reference_equity is not None and float(daily_loss_reference_equity) > 0
+                else float(account.equity)
+            )
         )
         daily_loss_limit = loss_reference_equity * (settings.max_daily_loss_pct / 100.0)
         if daily_loss_limit > 0 and loss_mag >= daily_loss_limit:
