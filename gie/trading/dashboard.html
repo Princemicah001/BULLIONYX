@@ -1890,6 +1890,8 @@ async function refreshMT5Connection() {
       connection.demo_mode_verified &&
       connection.terminal_connected &&
       connection.terminal_trade_allowed &&
+      !connection.terminal_tradeapi_disabled &&
+      !!(connection.account && connection.account.trade_allowed) &&
       connection.execution_safety_verified &&
       connection.demo_writes_enabled &&
       connection.autonomous_demo_enabled &&
