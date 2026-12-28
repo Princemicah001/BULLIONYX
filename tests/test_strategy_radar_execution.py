@@ -436,6 +436,10 @@ def test_runner_executes_multiple_distinct_triggered_strategies_up_to_capacity(m
     events = trader.journal.get_state("xau_strategy_brain_execution_events:account:8139")
     assert events[first["event_key"]]["status"] == "opened"
     assert events[second["event_key"]]["status"] == "opened"
+    assert events[third["event_key"]]["status"] == "waiting_for_position_capacity"
+    assert result["capacity_waiting_count"] == 1
+    assert result["capacity_waiting"][0]["strategy_id"] == "S02"
+    assert events[third["event_key"]]["retry_after_at"]
 
 
 def test_autonomous_strategy_radar_uses_one_second_poll_interval(monkeypatch, tmp_path):
