@@ -279,20 +279,34 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
     if len(m5)>=20 and len(d1)>=2 and spread<=max_scalp_spread:
         pdh,pdl=d1[-2]["high"],d1[-2]["low"];a,b0,c=m5[-3:];atr=_atr(m5)
         if atr:
-            swept_low=min(x["low"] for x in m5[-8:-1])<pdl and c["close"]>pdl
-            swept_high=max(x["high"] for x in m5[-8:-1])>pdh and c["close"]<pdh
+            low_sweep_bar=next(
+                (x for x in reversed(m5[-8:-1]) if x["low"]<pdl),None
+            )
+            high_sweep_bar=next(
+                (x for x in reversed(m5[-8:-1]) if x["high"]>pdh),None
+            )
+            swept_low=low_sweep_bar is not None and c["close"]>pdl
+            swept_high=high_sweep_bar is not None and c["close"]<pdh
             bull_gap=c["low"]>a["high"] and b0["close"]>b0["open"] and abs(b0["close"]-b0["open"])>=.65*atr
             bear_gap=c["high"]<a["low"] and b0["close"]<b0["open"] and abs(b0["close"]-b0["open"])>=.65*atr
             if swept_low and bull_gap:
                 entry=(c["low"]+a["high"])/2;sl=min(x["low"] for x in m5[-8:])-.15*atr
                 if abs(c["close"]-entry)<=1.25*atr:
                     q=_signal("S06","buy","M5",c,entry,sl,"PDL swept/reclaimed; bullish displacement left a three-candle FVG. Entry reference is its midpoint.",3.0)
-                    if q:out.append(q)
+                    if q:
+                        q["event_identity"]=(
+                            f"{low_sweep_bar['time'].isoformat()}|PDL:{pdl:.2f}"
+                        )
+                        out.append(q)
             elif swept_high and bear_gap:
                 entry=(c["high"]+a["low"])/2;sl=max(x["high"] for x in m5[-8:])+.15*atr
                 if abs(c["close"]-entry)<=1.25*atr:
                     q=_signal("S06","sell","M5",c,entry,sl,"PDH swept/rejected; bearish displacement left a three-candle FVG. Entry reference is its midpoint.",3.0)
-                    if q:out.append(q)
+                    if q:
+                        q["event_identity"]=(
+                            f"{high_sweep_bar['time'].isoformat()}|PDH:{pdh:.2f}"
+                        )
+                        out.append(q)
             elif swept_low:
                 out.append(_armed("S06","buy","M5",c,pdl,"PDL has been swept and reclaimed; waiting for bullish displacement and a three-candle FVG before the setup triggers."))
             elif swept_high:
@@ -305,13 +319,21 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
         if a and bear:
             broken=max(x["high"] for x in prior)<z["close"] and z["close"]-z["open"]>=1.2*a
             if broken and z["low"]<=bear["high"] and z["close"]>bear["high"]:
-                q=_signal("S07","buy","H1",z,z["close"],bear["low"]-.25*a,"Bullish range displacement followed by reclaim of last bearish candle zone (mechanical OB proxy).",2.5)
-                if q:out.append(q)
+                q=_signal("S07","buy","H1",z,z["close"],bear["low"]-.25*a,"Bullish range displacement followed by reclaim of last bearish candle zone (mechanical OB proxy).",2.5,bear["high"])
+                if q:
+                    q["event_identity"]=(
+                        f"{bear['time'].isoformat()}|bear-zone:{bear['low']:.2f}:{bear['high']:.2f}"
+                    )
+                    out.append(q)
         if a and bull:
             broken=min(x["low"] for x in prior)>z["close"] and z["open"]-z["close"]>=1.2*a
             if broken and z["high"]>=bull["low"] and z["close"]<bull["low"]:
-                q=_signal("S07","sell","H1",z,z["close"],bull["high"]+.25*a,"Bearish range displacement followed by rejection of last bullish candle zone (mechanical OB proxy).",2.5)
-                if q:out.append(q)
+                q=_signal("S07","sell","H1",z,z["close"],bull["high"]+.25*a,"Bearish range displacement followed by rejection of last bullish candle zone (mechanical OB proxy).",2.5,bull["low"])
+                if q:
+                    q["event_identity"]=(
+                        f"{bull['time'].isoformat()}|bull-zone:{bull['low']:.2f}:{bull['high']:.2f}"
+                    )
+                    out.append(q)
     # S08: stop-run reversal only inside NY-local kill zones (DST-aware).
     if len(m5)>=25 and spread<=max_scalp_spread:
         z=m5[-1];local=now.astimezone(ZoneInfo("America/New_York"));t=local.time()
@@ -333,12 +355,20 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
                 level=hb["high"]-(hb["high"]-lb["low"])*.786
                 if abs(z["low"]-level)<=.25*a and _reject(z,"buy"):
                     q=_signal("S09","buy","H4",z,z["close"],lb["low"]-.25*a,"Aligned H4 uptrend rejected its 78.6% impulse retracement.",2.5,level)
-                    if q:out.append(q)
+                    if q:
+                        q["event_identity"]=(
+                            f"{lb['time'].isoformat()}|{hb['time'].isoformat()}|{level:.2f}"
+                        )
+                        out.append(q)
             elif hb["time"]<lb["time"] and e20<e50:
                 level=lb["low"]+(hb["high"]-lb["low"])*.786
                 if abs(z["high"]-level)<=.25*a and _reject(z,"sell"):
                     q=_signal("S09","sell","H4",z,z["close"],hb["high"]+.25*a,"Aligned H4 downtrend rejected its 78.6% impulse retracement.",2.5,level)
-                    if q:out.append(q)
+                    if q:
+                        q["event_identity"]=(
+                            f"{lb['time'].isoformat()}|{hb['time'].isoformat()}|{level:.2f}"
+                        )
+                        out.append(q)
     # S10: Tuesday/Wednesday close beyond Monday's range.
     if len(d1)>=8:
         z=d1[-1];week=z["time"].isocalendar()[:2];monday=next((x for x in d1[:-1] if x["time"].isocalendar()[:2]==week and x["time"].weekday()==0),None);a=_atr(d1)
@@ -377,11 +407,15 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
         vol=[x["volume"] for x in h1[-21:-1] if x["volume"]>0];vr=z["volume"]/mean(vol) if vol and z["volume"]>0 else 0
         if a and sd is not None and mid and 2*sd<1.5*a and vr>=1.2:
             hi=max(x["high"] for x in h1[-21:-1]);lo=min(x["low"] for x in h1[-21:-1])
-            if z["close"]>hi:
-                q=_signal("S12","buy","H1",z,z["close"],z["close"]-1.5*a,"H1 Bollinger-width/ATR compression preceded a close above the 20-bar range with volume confirmation.",2.5)
+            previous_window=h1[-22:-2]
+            previous_hi=max(x["high"] for x in previous_window)
+            previous_lo=min(x["low"] for x in previous_window)
+            previous_close=h1[-2]["close"]
+            if z["close"]>hi and previous_close<=previous_hi:
+                q=_signal("S12","buy","H1",z,z["close"],z["close"]-1.5*a,"First H1 close through the 20-bar range after a Bollinger-width/ATR squeeze, with volume confirmation.",2.5)
                 if q:out.append(q)
-            elif z["close"]<lo:
-                q=_signal("S12","sell","H1",z,z["close"],z["close"]+1.5*a,"H1 Bollinger-width/ATR compression preceded a close below the 20-bar range with volume confirmation.",2.5)
+            elif z["close"]<lo and previous_close>=previous_lo:
+                q=_signal("S12","sell","H1",z,z["close"],z["close"]+1.5*a,"First H1 close through the 20-bar range after a Bollinger-width/ATR squeeze, with volume confirmation.",2.5)
                 if q:out.append(q)
     notes.append("S13 diagonal trendline logic remains research-only until pivot/line-fit parameters are frozen and validated.")
     # S14: 190 EMA + D1 20-day level breakout + RSI band.
@@ -497,6 +531,11 @@ def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]
                 key="|".join((
                     sid,candidate["timeframe"],str(candidate.get("trigger_level")),
                     daily_session,"FIRST_TOUCH",
+                ))
+            elif candidate.get("event_identity"):
+                key="|".join((
+                    sid,candidate["direction"],candidate["timeframe"],
+                    str(candidate["event_identity"]),"TRIGGERED",
                 ))
             elif candidate.get("state") == "ARMED":
                 key="|".join((sid,candidate["direction"],candidate["timeframe"],str(candidate.get("trigger_level")),"ARMED"))
