@@ -26,6 +26,7 @@ CANDLE_STRATEGY_CATALOG: dict[str, dict[str, str]] = {
         ("CB01_PIN_BAR", "Book method: pin-bar rejection at support/resistance"),
         ("CB02_ENGULFING", "Book method: engulfing reversal/continuation at a key level"),
         ("CB03_INSIDE_FALSE_BREAK", "Book method: inside-bar false-breakout rejection"),
+        ("CB04_INSIDE_BREAKOUT", "Book method: inside-bar directional breakout"),
     )
     for timeframe in ENTRY_TIMEFRAMES
 }
@@ -181,6 +182,16 @@ def _patterns(bars: list[dict[str, Any]], atr: float | None) -> list[dict[str, A
     previous_is_inside = (
         previous["high"] < older["high"] and previous["low"] > older["low"]
     )
+    if previous_is_inside and current["close"] > older["high"]:
+        found.append({"name": "inside_bar_breakout_up", "family": "inside_bar_breakout",
+                      "direction": "bullish", "strength": 0.9,
+                      "mother_high": older["high"], "mother_low": older["low"],
+                      "description": "Completed candle closed above the mother-bar high after an inside-bar compression."})
+    if previous_is_inside and current["close"] < older["low"]:
+        found.append({"name": "inside_bar_breakout_down", "family": "inside_bar_breakout",
+                      "direction": "bearish", "strength": 0.9,
+                      "mother_high": older["high"], "mother_low": older["low"],
+                      "description": "Completed candle closed below the mother-bar low after an inside-bar compression."})
     if previous_is_inside and current["low"] < older["low"] and current["close"] > older["low"]:
         found.append({"name": "inside_bar_false_break_down", "family": "inside_false_break",
                       "direction": "bullish", "strength": 0.9,
@@ -392,7 +403,8 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
                         and context.get("trend") == direction
                         and context.get("pullback_fraction") is not None
                         and 0.15 <= float(context["pullback_fraction"]) <= 0.70)
-        if not at_level and not continuation:
+        inside_breakout = family == "inside_bar_breakout" and context.get("trend") == direction
+        if not at_level and not continuation and not inside_breakout:
             continue
         aligned, alignment_reason = _aligned_context(contexts, timeframe, direction)
         reversal = at_level and context.get("trend") not in (direction, "neutral")
@@ -404,7 +416,8 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
             continue
         prefix = ("CB01_PIN_BAR" if family == "pin_bar" else
                   "CB02_ENGULFING" if family == "engulfing" else
-                  "CB03_INSIDE_FALSE_BREAK" if family in {"inside_false_break", "false_breakout"} else None)
+                  "CB03_INSIDE_FALSE_BREAK" if family == "inside_false_break" else
+                  "CB04_INSIDE_BREAKOUT" if family == "inside_bar_breakout" else None)
         if prefix is None:
             continue
         strategy_id = f"{prefix}_{timeframe}"
@@ -412,7 +425,16 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
         shape = context.get("candle", {})
         lower, upper = float(shape.get("lower_wick", 0.0)), float(shape.get("upper_wick", 0.0))
         buffer = max(0.12 * atr, 0.02)
-        if direction == "bullish":
+        if family == "inside_bar_breakout":
+            mother_low = float(pattern["mother_low"])
+            mother_high = float(pattern["mother_high"])
+            if direction == "bullish":
+                stop = mother_low - buffer
+                risk = close - stop
+            else:
+                stop = mother_high + buffer
+                risk = stop - close
+        elif direction == "bullish":
             structural = float(support["price"]) if at_level and support else close - lower
             stop, risk = min(structural, close - lower) - buffer, close - (min(structural, close - lower) - buffer)
         else:
