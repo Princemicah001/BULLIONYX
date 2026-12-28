@@ -1076,7 +1076,7 @@ def test_autonomous_demo_sizes_position_from_live_balance_risk_and_margin():
     margin_per_lot = entry * contract_size / account.leverage
     margin_lot_ceiling = margin_budget / margin_per_lot
     calculated_lots = (
-        math.floor(min(risk_lot_ceiling, margin_lot_ceiling) / lot_step)
+        math.floor(min(risk_lot_ceiling, margin_lot_ceiling) / lot_step + 1e-12)
         * lot_step
     )
 
@@ -1091,7 +1091,7 @@ def test_autonomous_demo_sizes_position_from_live_balance_risk_and_margin():
 
     result = RiskEngine(demo).check_proposal(proposal, account)
     assert result.passed, result.violations
-    expected_risk_ceiling = math.floor(risk_lot_ceiling / lot_step) * lot_step
+    expected_risk_ceiling = math.floor(risk_lot_ceiling / lot_step + 1e-12) * lot_step
     assert result.max_position_size_lots == pytest.approx(expected_risk_ceiling)
     assert result.adjusted_position_size_lots == pytest.approx(calculated_lots)
     assert calculated_lots > 1.0
