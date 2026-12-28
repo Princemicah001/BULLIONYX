@@ -763,7 +763,7 @@ async def get_account():
     acc = await broker.get_account()
     journal = get_journal()
     daily_loss = await journal.get_daily_loss_usd()
-    peak = journal.update_peak_equity(acc.equity, account=acc)
+    risk_reference_balance = float(acc.balance)
     return {
         "login": acc.login,
         "balance": acc.balance,
@@ -778,7 +778,9 @@ async def get_account():
         "server": acc.server,
         "trade_allowed": acc.trade_allowed,
         "daily_loss_usd": daily_loss,
-        "peak_equity": peak,
+        "risk_reference": "current_mt5_balance",
+        "risk_reference_balance": round(risk_reference_balance, 2),
+        "peak_equity": None,  # Deprecated: autonomous risk no longer uses a historical peak.
         "updated_at": acc.updated_at.isoformat() if acc.updated_at else None,
     }
 
@@ -2030,6 +2032,13 @@ async def _ai_operational_context() -> dict[str, Any]:
             "daily_loss_limit_pct": float(settings.max_daily_loss_pct),
             "daily_loss_cutoff_enabled": float(settings.max_daily_loss_pct) > 0,
             "max_drawdown_pct": float(settings.max_drawdown_pct),
+            "peak_drawdown_pause_enabled": float(settings.max_drawdown_pct) > 0,
+            "risk_reference": (
+                "current_mt5_balance"
+                if settings.broker_type == "mt5_demo"
+                and getattr(settings, "autonomous_strategy_radar_execution", False)
+                else "current_equity"
+            ),
             "strategy_radar_execution": bool(getattr(settings, "autonomous_strategy_radar_execution", False)),
             "autonomous_demo_risk_profile": str(settings.autonomous_demo_risk_profile),
             "groq_required_for_entries": not bool(getattr(settings, "autonomous_strategy_radar_execution", False)),
