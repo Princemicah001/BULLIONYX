@@ -718,6 +718,8 @@ class AutonomousTrader:
     ) -> dict[str, Any]:
         """Execute every fresh, distinct Strategy Brain trigger that fits the live XAUUSD capacity."""
         from .strategy_brain import CATALOG_BY_ID, SECONDS, SIGNAL_MAX_AGE_SECONDS
+        from .candle_intelligence import CANDLE_STRATEGY_CATALOG
+
         catalogue = {**CATALOG_BY_ID, **CANDLE_STRATEGY_CATALOG}
 
         max_total_positions = max(1, int(self.settings.max_simultaneous_positions))
