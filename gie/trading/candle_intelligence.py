@@ -590,7 +590,7 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
                 risk = stop - close
         elif direction == "bullish":
             structural_levels = [close - lower]
-            if at_level and support:
+            if context.get("location") == "support" and support:
                 structural_levels.append(float(support["price"]))
             if trendline_rejection:
                 structural_levels.append(float(trendline["price"]))
@@ -601,7 +601,7 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
             risk = close - stop
         else:
             structural_levels = [close + upper]
-            if at_level and resistance:
+            if context.get("location") == "resistance" and resistance:
                 structural_levels.append(float(resistance["price"]))
             if trendline_rejection:
                 structural_levels.append(float(trendline["price"]))
