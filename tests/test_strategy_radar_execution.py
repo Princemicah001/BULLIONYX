@@ -118,7 +118,31 @@ def test_strategy_radar_creates_three_r_sell_proposal_without_ai():
     assert abs(proposal.entry_price - proposal.take_profit) >= (
         3.0 * abs(proposal.entry_price - proposal.stop_loss)
     )
-    assert proposal.risk_amount_usd <= _demo_account().equity * 0.03
+    assert proposal.risk_amount_usd <= _demo_account().balance * 0.03
+
+
+
+
+def test_strategy_radar_position_budget_uses_balance_not_higher_equity():
+    now = datetime.now(timezone.utc)
+    account = _demo_account()
+    account.balance = 1000.0
+    account.equity = 4000.0
+    price = BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now)
+
+    proposal, reason = build_strategy_radar_proposal(
+        candidate=_candidate(),
+        account=account,
+        spec=_spec(),
+        price=price,
+        settings=_settings(),
+        now=now,
+    )
+
+    assert reason is None
+    assert proposal is not None
+    assert proposal.position_size_lots == 0.01
+    assert proposal.risk_amount_usd <= account.balance * 0.03
 
 
 def test_strategy_radar_never_executes_armed_watch_candidate():
