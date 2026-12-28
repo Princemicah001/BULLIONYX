@@ -232,7 +232,7 @@ class AutonomousTrader:
         reviewed = set(monitor.get("strategy_event_keys", [])) if isinstance(monitor, dict) else set()
         fresh_keys: list[str] = []
         try:
-            from .strategy_brain import SECONDS
+            from .strategy_brain import SECONDS, SIGNAL_MAX_AGE_SECONDS
             for item in candidates:
                 if not isinstance(item, dict) or item.get("state") != "TRIGGERED":
                     continue
@@ -243,7 +243,9 @@ class AutonomousTrader:
                 if source_at.tzinfo is None:
                     source_at = source_at.replace(tzinfo=timezone.utc)
                 timeframe = str(item.get("timeframe") or "M15")
-                ttl = 2 * SECONDS.get(timeframe, 900)
+                ttl = SIGNAL_MAX_AGE_SECONDS.get(
+                    timeframe, 2 * SECONDS.get(timeframe, 900)
+                )
                 if (now - source_at.astimezone(timezone.utc)).total_seconds() <= ttl:
                     fresh_keys.append(key)
         except Exception as exc:
@@ -310,6 +312,74 @@ class AutonomousTrader:
                 max_scalp_spread_price=scalp_cap,
             )
             evaluations = result.get("strategy_evaluations", {})
+            prior_evaluation_keys = self.journal.get_state(
+                "xau_strategy_brain_evaluation_keys", {}
+            )
+            if not isinstance(prior_evaluation_keys, dict):
+                prior_evaluation_keys = {}
+            evaluation_history = self.journal.get_state(
+                "xau_strategy_brain_evaluation_history", []
+            )
+            if not isinstance(evaluation_history, list):
+                evaluation_history = []
+            new_evaluation_events: list[dict[str, Any]] = []
+            for strategy_id, evaluation in evaluations.items() if isinstance(evaluations, dict) else []:
+                if not isinstance(evaluation, dict):
+                    continue
+                evaluation_key = str(evaluation.get("evaluation_key") or "")
+                if not evaluation_key or prior_evaluation_keys.get(strategy_id) == evaluation_key:
+                    continue
+                event = {
+                    "evaluated_at": now.isoformat(),
+                    "strategy_id": str(strategy_id),
+                    "strategy": evaluation.get("strategy"),
+                    "catalogue_status": evaluation.get("catalogue_status"),
+                    "state": evaluation.get("state"),
+                    "timeframe": evaluation.get("timeframe"),
+                    "data_ready": evaluation.get("data_ready"),
+                    "missing_data": evaluation.get("missing_data", {}),
+                    "source_bars": evaluation.get("source_bars", {}),
+                    "event_key": evaluation.get("event_key"),
+                    "evaluation_key": evaluation_key,
+                    "direction": evaluation.get("direction"),
+                    "reason": evaluation.get("reason"),
+                }
+                new_evaluation_events.append(event)
+                evaluation_history.append(event)
+                prior_evaluation_keys[str(strategy_id)] = evaluation_key
+
+            evaluation_history = evaluation_history[-1500:]
+            if new_evaluation_events:
+                self.journal.set_state(
+                    "xau_strategy_brain_evaluation_keys", prior_evaluation_keys
+                )
+                self.journal.set_state(
+                    "xau_strategy_brain_evaluation_history", evaluation_history
+                )
+            evaluation_history_state_counts: dict[str, int] = {}
+            evaluation_history_strategy_counts: dict[str, int] = {}
+            for event in evaluation_history:
+                if not isinstance(event, dict):
+                    continue
+                state_name = str(event.get("state") or "UNKNOWN")
+                strategy_name = str(event.get("strategy_id") or "unknown")
+                evaluation_history_state_counts[state_name] = (
+                    evaluation_history_state_counts.get(state_name, 0) + 1
+                )
+                evaluation_history_strategy_counts[strategy_name] = (
+                    evaluation_history_strategy_counts.get(strategy_name, 0) + 1
+                )
+            result["evaluation_events"] = new_evaluation_events
+            result["evaluation_history"] = {
+                "retained_events": len(evaluation_history),
+                "retention_limit": 1500,
+                "state_counts": evaluation_history_state_counts,
+                "strategy_counts": evaluation_history_strategy_counts,
+                "last_event_at": (
+                    evaluation_history[-1].get("evaluated_at")
+                    if evaluation_history else None
+                ),
+            }
             data_gaps = {
                 sid: item.get("reason", "Strategy input data is unavailable.")
                 for sid, item in evaluations.items()
@@ -341,6 +411,8 @@ class AutonomousTrader:
                 "actual_scan_interval_seconds": self.status.actual_scan_interval_seconds,
                 "strategy_evaluation_counts": evaluation_counts,
                 "strategy_data_gaps": data_gaps,
+                "evaluation_events_added": len(new_evaluation_events),
+                "evaluation_history": result.get("evaluation_history", {}),
                 "last_quote_at": price.timestamp.isoformat(),
                 "quote_age_seconds": round(max(0.0, (now - price.timestamp).total_seconds()), 2),
                 "spread_price": float(price.spread_price),
@@ -391,6 +463,8 @@ class AutonomousTrader:
                 "strategy_evaluations": evaluations,
                 "strategy_evaluation_counts": evaluation_counts,
                 "strategy_data_gaps": data_gaps,
+                "evaluation_events": new_evaluation_events,
+                "evaluation_history": result.get("evaluation_history", {}),
                 "armed_count": sum(1 for item in result.get("candidates", []) if item.get("state") == "ARMED"),
                 "triggered_count": sum(1 for item in result.get("candidates", []) if item.get("state") == "TRIGGERED"),
                 "realized_volatility_regime": result.get("realized_volatility_regime", {}),
@@ -574,7 +648,7 @@ class AutonomousTrader:
         cycle_summary: dict[str, Any],
     ) -> dict[str, Any]:
         """Execute every fresh, distinct Strategy Brain trigger that fits the live XAUUSD capacity."""
-        from .strategy_brain import CATALOG_BY_ID, SECONDS
+        from .strategy_brain import CATALOG_BY_ID, SECONDS, SIGNAL_MAX_AGE_SECONDS
 
         max_total_positions = max(1, int(self.settings.max_simultaneous_positions))
         max_symbol_positions = max(
@@ -683,7 +757,7 @@ class AutonomousTrader:
                 age = (now - source_at.astimezone(timezone.utc)).total_seconds()
             except (TypeError, ValueError):
                 continue
-            ttl = 2 * SECONDS[timeframe]
+            ttl = SIGNAL_MAX_AGE_SECONDS.get(timeframe, 2 * SECONDS[timeframe])
             if age < -30 or age > ttl:
                 continue
 
