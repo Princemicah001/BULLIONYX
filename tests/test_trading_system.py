@@ -1101,6 +1101,87 @@ def test_symbol_execution_claim_blocks_distinct_proposals_until_close(tmp_path):
     assert journal.claim_execution("proposal-two", "XAUUSD") is True
 
 
+def test_mt5_sync_releases_aged_symbol_lock_when_broker_is_flat(tmp_path):
+    from gie.trading.mt5_sync import MT5TradeSynchronizer
+
+    now = datetime.now(timezone.utc)
+
+    class MemoryJournal:
+        def __init__(self):
+            self.released = []
+            self.finished = []
+
+        def list_active_symbol_claims(self):
+            return [{
+                "proposal_id": "old-gold-proposal",
+                "symbol": "XAUUSD",
+                "created_at": now - timedelta(minutes=3),
+            }]
+
+        def release_execution_symbol(self, proposal_id):
+            self.released.append(proposal_id)
+
+        def finish_execution_claim(self, proposal_id, status, detail):
+            self.finished.append((proposal_id, status, detail))
+
+    journal = MemoryJournal()
+    synchronizer = object.__new__(MT5TradeSynchronizer)
+    synchronizer.journal = journal
+
+    # Even when the history result contains an old entry, a fresh flat
+    # positions/orders snapshot means the symbol-wide live-exposure lock
+    # must not remain stuck.
+    old_entry = SimpleNamespace(
+        symbol="XAUUSD",
+        entry="in",
+        magic=202601,
+        time=now - timedelta(days=3),
+        comment="BYX-ST-old",
+    )
+    synchronizer._reconcile_unfilled_symbol_reservations([], [], [old_entry], now)
+
+    assert journal.released == ["old-gold-proposal"]
+    assert journal.finished[0][0:2] == (
+        "old-gold-proposal",
+        "reconciled_no_broker_exposure",
+    )
+
+
+def test_mt5_sync_keeps_symbol_lock_while_broker_reports_live_gold_exposure(tmp_path):
+    from gie.trading.mt5_sync import MT5TradeSynchronizer
+
+    now = datetime.now(timezone.utc)
+
+    class MemoryJournal:
+        def __init__(self):
+            self.released = []
+
+        def list_active_symbol_claims(self):
+            return [{
+                "proposal_id": "old-gold-proposal",
+                "symbol": "XAUUSD",
+                "created_at": now - timedelta(minutes=3),
+            }]
+
+        def release_execution_symbol(self, proposal_id):
+            self.released.append(proposal_id)
+
+        def finish_execution_claim(self, *args, **kwargs):
+            raise AssertionError("A live broker exposure must retain the symbol lock.")
+
+    journal = MemoryJournal()
+    synchronizer = object.__new__(MT5TradeSynchronizer)
+    synchronizer.journal = journal
+
+    synchronizer._reconcile_unfilled_symbol_reservations(
+        [SimpleNamespace(symbol="XAUUSD")],
+        [],
+        [],
+        now,
+    )
+    assert journal.released == []
+
+
 def test_official_calendar_parsers_handle_bls_bea_and_fomc():
     from gie.trading.news_guard import (
         _high_impact_bls_events,
