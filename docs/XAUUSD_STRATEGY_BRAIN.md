@@ -59,7 +59,9 @@ The radar and market-intelligence refresh run separately from the LLM's schedule
 - ARMED candidates are visible before a completed trigger. TRIGGERED candidates include source timestamp, reference entry, stop, target, reward-to-risk and rationale.
 - A candidate expires when its source bar is no longer fresh. An old candidate is not reused as a new trade signal.
 - Missing or stale market data is a scanner-health problem, not a reason to manufacture a price or substitute an unrelated external feed.
-- Each of the 25 catalogue entries exposes an evaluation state and reason: TRIGGERED, ARMED, NO_SETUP, DATA_UNAVAILABLE, RESEARCH_ONLY, DATA_DEPENDENT or CONTEXT_ONLY. Readiness is evaluated against the minimum candle history required by that specific rule, not only a shared timeframe threshold.
+- Each of the 25 catalogue entries exposes an evaluation state and reason: TRIGGERED, ARMED, NO_SETUP, BLOCKED_SPREAD, DATA_UNAVAILABLE, RESEARCH_ONLY, DATA_DEPENDENT or CONTEXT_ONLY. Readiness is evaluated against the minimum candle history required by that specific rule, not only a shared timeframe threshold.
+- Every evaluation has an idempotent key based on its strategy state and source candle/event. The runner persists up to 1,500 changed evaluations in `xau_strategy_brain_evaluation_history`, including timestamps, data gaps, source bars and reasons. Unchanged polling of the same event does not create duplicate history rows.
+- D1 signal expiry uses the same five-calendar-day grace period as D1 history validation, so a Friday daily signal is not discarded solely because the market was closed over a weekend.
 
 ## Strategy catalogue and implementation status
 
@@ -112,6 +114,8 @@ No strategy may:
 In the current deterministic MT5 demo profile, fresh TRIGGERED candidates are proposed and executed without a Groq call. The candidate evidence includes strategy ID, timeframe, direction, source-bar time, reference levels and rationale. ARMED states remain watches and are never orders. Candidates must be fresh, match their catalogue timeframe, have strategy-specific data readiness and remain within one reference R of the live quote.
 
 Every proposal is still subject to the deterministic execution and risk pipeline. The proposal builder requires a USD account, a tradeable XAUUSD contract, fresh quote, valid structural stop, minimum 3R reward/risk and a lot size that does not exceed the configured per-trade risk budget. ExecutionEngine performs the final broker, synchronization, exposure, spread, slippage, news, margin, duplicate and demo-only checks. Groq availability is not required for this entry path, although it may affect the chat and other AI-assisted functions.
+
+The radar reports a distinct `BLOCKED_SPREAD` state for the spread-sensitive M5/M15 rules when the current bid/ask spread exceeds the configured radar ceiling. Such a rule is not reported as an ordinary NO_SETUP while its entry logic is gated by spread.
 
 S04 emits a trigger only when its 20/50/190 EMA alignment is newly established. It does not create a new entry on every H1 close while the same EMA stack persists.
 
