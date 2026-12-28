@@ -1,0 +1,188 @@
+"""Deterministic conversion of Strategy Brain triggers into MT5 demo proposals.
+
+Only fresh TRIGGERED radar candidates are converted. The returned proposal is
+still passed through ExecutionEngine and the independent RiskEngine before any
+broker order is submitted.
+"""
+from __future__ import annotations
+
+import math
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from .broker import normalize_volume
+from .types import (
+    BrokerAccount,
+    BrokerPrice,
+    InstrumentSpec,
+    SetupType,
+    TradeDirection,
+    TradeProposal,
+    TradeSignal,
+    TradeStatus,
+)
+
+
+def build_strategy_radar_proposal(
+    *,
+    candidate: dict[str, Any],
+    account: BrokerAccount,
+    spec: InstrumentSpec,
+    price: BrokerPrice,
+    settings,
+    now: datetime | None = None,
+) -> tuple[TradeProposal | None, str | None]:
+    """Build a live-quote, 3R proposal from one deterministic radar trigger."""
+    now = now or datetime.now(timezone.utc)
+    if str(candidate.get("state", "")).upper() != "TRIGGERED":
+        return None, "Only a completed-bar TRIGGERED candidate is executable."
+    if str(candidate.get("data_source", "")).strip() != "MT5 broker XAUUSD completed OHLC":
+        return None, "Candidate does not identify MT5 broker candles as its data source."
+    if str(getattr(account, "currency", "")).upper() != "USD":
+        return None, "Deterministic XAUUSD execution currently requires a USD-denominated account."
+    if not account.trade_allowed or float(account.equity) <= 0:
+        return None, "MT5 account trading permission or positive equity is unavailable."
+    if str(getattr(spec, "symbol", "")).upper() != "XAUUSD" or not spec.trade_allowed:
+        return None, "Broker instrument is not the permitted XAUUSD contract."
+    if price.symbol.upper() != "XAUUSD" or price.is_stale(float(settings.max_tick_age_seconds), now=now):
+        return None, "Current MT5 XAUUSD quote is stale or does not match the traded symbol."
+
+    direction_text = str(candidate.get("direction", "")).strip().lower()
+    if direction_text == "buy":
+        direction = TradeDirection.BUY
+        live_entry = float(price.ask)
+    elif direction_text == "sell":
+        direction = TradeDirection.SELL
+        live_entry = float(price.bid)
+    else:
+        return None, "Candidate direction must be BUY or SELL."
+
+    try:
+        reference_entry = float(candidate["reference_entry"])
+        stop_loss = float(candidate["reference_stop"])
+    except (KeyError, TypeError, ValueError):
+        return None, "Candidate is missing a numeric reference entry or stop-loss."
+    if not all(math.isfinite(value) and value > 0 for value in (reference_entry, stop_loss, live_entry)):
+        return None, "Candidate contains an invalid or non-finite price."
+
+    reference_risk = abs(reference_entry - stop_loss)
+    if reference_risk <= 0:
+        return None, "Candidate stop distance is zero."
+    if abs(live_entry - reference_entry) > reference_risk:
+        return None, (
+            f"Live price drifted more than 1R from the radar reference "
+            f"({abs(live_entry - reference_entry):.2f} > {reference_risk:.2f}); candidate expired."
+        )
+
+    digits = max(0, int(spec.digits))
+    point = float(spec.point or spec.tick_size or 0.01)
+    entry = round(live_entry, digits)
+    stop_loss = round(stop_loss, digits)
+    if direction == TradeDirection.BUY and stop_loss >= entry:
+        return None, "BUY candidate stop-loss is not below the live ask."
+    if direction == TradeDirection.SELL and stop_loss <= entry:
+        return None, "SELL candidate stop-loss is not above the live bid."
+
+    stop_distance = abs(entry - stop_loss)
+    target_distance = 3.0 * stop_distance
+    raw_target = entry + target_distance if direction == TradeDirection.BUY else entry - target_distance
+    take_profit = round(raw_target, digits)
+    if direction == TradeDirection.BUY and take_profit < raw_target:
+        take_profit = round(take_profit + point, digits)
+    elif direction == TradeDirection.SELL and take_profit > raw_target:
+        take_profit = round(take_profit - point, digits)
+
+    actual_rr = abs(take_profit - entry) / stop_distance if stop_distance > 0 else 0.0
+    minimum_rr = max(3.0, float(getattr(settings, "min_risk_reward_ratio", 3.0)))
+    if actual_rr + 1e-9 < minimum_rr:
+        return None, f"Rounded take-profit produces {actual_rr:.4f}R, below {minimum_rr:.2f}R."
+
+    unit_value = (
+        float(spec.tick_value) / float(spec.tick_size)
+        if float(spec.tick_value) > 0 and float(spec.tick_size) > 0
+        else float(spec.contract_size or 100.0)
+    )
+    if not math.isfinite(unit_value) or unit_value <= 0:
+        return None, "Broker XAUUSD tick value/size is invalid; position risk cannot be priced."
+
+    risk_cap_pct = float(settings.max_risk_per_trade_pct)
+    risk_budget = float(account.equity) * risk_cap_pct / 100.0
+    risk_per_lot = stop_distance * unit_value
+    if risk_cap_pct <= 0 or risk_budget <= 0 or risk_per_lot <= 0:
+        return None, "Configured per-trade risk budget is zero or invalid."
+    raw_lots = risk_budget / risk_per_lot
+    lots = normalize_volume(raw_lots, spec)
+    if lots < float(spec.min_lot):
+        minimum_lot_risk = risk_per_lot * float(spec.min_lot)
+        return None, (
+            f"Broker minimum volume {float(spec.min_lot):.2f} lots would risk "
+            f"{minimum_lot_risk:.2f} USD, above the configured {risk_cap_pct:.2f}% "
+            f"per-trade budget ({risk_budget:.2f} USD)."
+        )
+    risk_amount = round(lots * risk_per_lot, 2)
+    if risk_amount > risk_budget + 0.01:
+        return None, "Normalized broker volume would exceed the configured per-trade risk budget."
+
+    timeframe = str(candidate.get("timeframe", "H1")).upper()
+    setup_type = SetupType.SCALP if timeframe in {"M1", "M5"} else SetupType.SETUP
+    strategy_id = str(candidate.get("strategy_id", "unknown")).upper()
+    strategy_name = str(candidate.get("strategy", strategy_id))
+    event_key = str(candidate.get("event_key", ""))
+    rationale = str(candidate.get("rationale", "")).strip()
+    reasoning = (
+        f"Deterministic Strategy Brain {strategy_id} ({strategy_name}) {direction.value.upper()} "
+        f"from a completed {timeframe} XAUUSD bar. {rationale} "
+        f"Entry uses the current executable broker quote; stop retains the candidate's structural level; "
+        f"target is recalculated at {minimum_rr:.2f}R. No Groq/LLM decision was used."
+    )
+    evidence = [
+        f"strategy_id={strategy_id}",
+        f"event_key={event_key}",
+        f"source_bar_at={candidate.get('source_bar_at')}",
+        f"radar_reference_entry={reference_entry}",
+        f"radar_reference_stop={stop_loss}",
+        f"live_executable_entry={entry}",
+        f"deterministic_reward_risk={actual_rr:.4f}R",
+        "source=MT5 broker XAUUSD completed OHLC",
+    ]
+    signal = TradeSignal(
+        signal_id=f"radar-{uuid.uuid4().hex[:12]}",
+        symbol="XAUUSD",
+        direction=direction,
+        entry_price=entry,
+        stop_loss=stop_loss,
+        take_profit=take_profit,
+        confidence=0.0,
+        reasoning=reasoning,
+        evidence=evidence,
+        technical_score=0.0,
+        setup_type=setup_type,
+        timeframe=timeframe,
+        invalidation=str(candidate.get("invalidation") or "Structural stop-loss invalidates the candidate."),
+        timestamp=now,
+        source="strategy_brain",
+    )
+    proposal = TradeProposal(
+        proposal_id=f"radar-prop-{uuid.uuid4().hex[:12]}",
+        symbol="XAUUSD",
+        direction=direction,
+        entry_price=entry,
+        stop_loss=stop_loss,
+        take_profit=take_profit,
+        position_size_lots=lots,
+        risk_amount_usd=risk_amount,
+        risk_reward_ratio=actual_rr,
+        confidence=0.0,
+        reasoning=reasoning,
+        evidence=evidence,
+        technical_signal=signal,
+        fundamental_assessment=None,
+        status=TradeStatus.PENDING_APPROVAL,
+        setup_type=setup_type,
+        timeframe=timeframe,
+        invalidation=signal.invalidation,
+        contract_size=float(spec.contract_size or 100.0),
+        timestamp=now,
+    )
+    return proposal, None
