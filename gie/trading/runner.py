@@ -1131,6 +1131,22 @@ class AutonomousTrader:
                 log.exception("Could not verify remaining broker positions during autonomous shutdown")
 
             try:
+                if await self.broker.is_connected():
+                    await self.broker.disconnect()
+            except Exception:
+                log.exception("Broker disconnect failed during runner shutdown")
+            finally:
+                self.status.running = False
+                self.status.broker_connected = False
+                try:
+                    self.release_session_lock()
+                except Exception:
+                    log.exception("Autonomous session lock release failed")
+
+            # Persist the final snapshot only after the runtime flags and broker
+            # lifecycle have reached their stopped state. Otherwise the durable
+            # session can say active=false while last_runner_status says running=true.
+            try:
                 prior_session = self.journal.get_state("ai_session_status", {})
                 if isinstance(prior_session, dict):
                     prior_session.update({
@@ -1141,16 +1157,6 @@ class AutonomousTrader:
                     self.journal.set_state("ai_session_status", prior_session)
             except Exception:
                 log.exception("Could not persist final autonomous session status")
-
-            self.status.running = False
-            self.status.broker_connected = False
-            try:
-                if await self.broker.is_connected():
-                    await self.broker.disconnect()
-            except Exception:
-                log.exception("Broker disconnect failed during runner shutdown")
-            finally:
-                self.release_session_lock()
 
         return results
 
