@@ -86,10 +86,10 @@ The start request verifies:
 3. XAUUSD is tradeable and the current broker quote is fresh and within the configured spread limit.
 4. M5, M15, H1 and H4 broker histories contain sufficient candles.
 5. Existing positions are either absent or are already-linked BULLIONYX XAUUSD positions with a broker-side stop-loss. Unmanaged/manual positions and pending orders block startup.
-6. Groq is configured and its structured analysis preflight succeeds.
+6. The deterministic Strategy Brain profile is enabled for MT5 demo. Groq credentials are not required for this entry path; AI chat and other LLM-assisted functions may be unavailable during provider cooldowns.
 7. No emergency shutdown is active and no other BULLIONYX runner holds the session lock.
 
-After these checks, the dashboard starts the continuous runner. There is no time-based auto-stop. The model analyses the market and proposes decisions; deterministic application code validates every trade against the hard execution and risk gates before an order can be sent.
+After these checks, the dashboard starts the continuous runner. There is no time-based auto-stop. The Strategy Brain evaluates completed XAUUSD candles, and the deterministic proposal builder prepares fresh triggers for execution. Every proposal still passes the independent broker and risk gates before an order can be sent.
 
 ## 5. Strategy Brain and free market intelligence
 
