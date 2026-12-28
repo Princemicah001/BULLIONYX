@@ -294,7 +294,10 @@ def summarize_shadow_strategy_outcomes(
     min_sample_size: int = 30,
 ) -> list[dict[str, Any]]:
     """Summarise independently simulated strategy candidates in R units."""
+    from .candle_intelligence import CANDLE_STRATEGY_CATALOG
+
     definitions = {str(item["id"]).upper(): item for item in CATALOG}
+    definitions.update(CANDLE_STRATEGY_CATALOG)
     stats: dict[str, list[dict[str, Any]]] = {key: [] for key in definitions}
     for record in records:
         if not isinstance(record, dict) or record.get("status") != "closed":
