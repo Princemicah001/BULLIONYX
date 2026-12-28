@@ -534,14 +534,28 @@ class AutonomousTrader:
                         "Official BLS/BEA/Federal Reserve calendar unavailable or stale; "
                         "new entries paused until a complete refresh succeeds."
                     )
+                    diagnostic = str(calendar_status.get("error") or "").strip()
+                    if diagnostic:
+                        reason = f"{reason} Provider/parser detail: {diagnostic[:500]}"
+                    provider_results = calendar_status.get("provider_results")
+                    cycle_summary["entry_scanning"] = "paused_by_news_calendar"
+                    cycle_summary["news_calendar_reason"] = reason
+                    cycle_summary["news_calendar_status"] = {
+                        "status": calendar_status.get("status"),
+                        "last_attempt_at": calendar_status.get("last_attempt_at"),
+                        "last_success_at": calendar_status.get("last_success_at"),
+                        "event_count": calendar_status.get("event_count", 0),
+                        "provider_results": provider_results if isinstance(provider_results, dict) else {},
+                        "error": diagnostic or None,
+                    }
+                    cycle_summary["position_management"] = "still_active"
                     self.journal.set_state("ai_news_calendar_pause", {
                         "active": True,
                         "reason": reason,
                         "updated_at": now.isoformat(),
+                        "provider_results": provider_results if isinstance(provider_results, dict) else {},
+                        "calendar_error": diagnostic or None,
                     })
-                    cycle_summary["entry_scanning"] = "paused_by_news_calendar"
-                    cycle_summary["news_calendar_reason"] = reason
-                    cycle_summary["position_management"] = "still_active"
                     self.status.last_error = reason
                     self.status.cycles_completed += 1
                     self.status.last_cycle_at = now.isoformat()
