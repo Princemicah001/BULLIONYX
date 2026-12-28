@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -89,7 +90,7 @@ class AutonomousTrader:
         settings=None,
     ):
         self.settings = settings or get_settings()
-        # Apply the owner-requested aggressive profile only to unattended MT5 demo.
+        # Apply the deterministic Strategy Brain execution profile only to unattended MT5 demo.
         # Live execution remains blocked independently below.
         if auto_execute and self.settings.broker_type == "mt5_demo":
             apply_autonomous_demo_profile(self.settings)
@@ -559,7 +560,12 @@ class AutonomousTrader:
             if event_key in event_history:
                 continue
             ranking = candidate.get("performance_evidence", {})
-            score = float(ranking.get("ranking_score", 50.0)) if isinstance(ranking, dict) else 50.0
+            try:
+                score = float(ranking.get("ranking_score", 50.0)) if isinstance(ranking, dict) else 50.0
+            except (TypeError, ValueError):
+                score = 50.0
+            if not math.isfinite(score):
+                score = 50.0
             eligible.append((score, candidate, event_key))
 
         if not eligible:
@@ -1365,7 +1371,19 @@ class AutonomousTrader:
                 "active": True,
                 "started_at": self.status.started_at,
                 "symbol": "XAUUSD",
-                "mode": "groq_ai_primary" if self.settings.ai_trader_enabled else self.mode,
+                "mode": (
+                    "deterministic_strategy_radar"
+                    if getattr(self.settings, "autonomous_strategy_radar_execution", False)
+                    else ("groq_ai_primary" if self.settings.ai_trader_enabled else self.mode)
+                ),
+                "execution_mode": (
+                    "deterministic_strategy_radar"
+                    if getattr(self.settings, "autonomous_strategy_radar_execution", False)
+                    else "ai_assisted"
+                ),
+                "groq_required_for_entries": not bool(
+                    getattr(self.settings, "autonomous_strategy_radar_execution", False)
+                ),
                 "auto_execute": self.auto_execute,
                 "managed_by": "dashboard_runner",
                 "analysis_cycles": 0,
