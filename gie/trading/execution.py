@@ -419,14 +419,21 @@ class ExecutionEngine:
                 log.warning("Proposal %s rejected by risk engine: %s", proposal.proposal_id, proposal.rejection_reason)
                 return record
 
-            # Atomic per-symbol reservation prevents two distinct proposals from
-            # both passing pre-trade risk against the same empty position snapshot.
-            if not self.journal.claim_execution(proposal.proposal_id, trade_symbol):
+            # Atomic capacity reservation allows the configured number of
+            # simultaneous XAUUSD positions without permitting parallel callers
+            # to exceed the account-wide or per-symbol limit.
+            if not self.journal.claim_execution(
+                proposal.proposal_id,
+                trade_symbol,
+                max_simultaneous_positions=int(self.settings.max_simultaneous_positions),
+                max_positions_per_symbol=int(
+                    getattr(self.settings, "max_positions_per_symbol", 1)
+                ),
+            ):
                 return await self._reject_execution(
                     proposal,
-                    "Duplicate execution blocked: this proposal or another XAUUSD proposal "
-                    "already owns the active symbol reservation. Reconcile the live position "
-                    "before attempting recovery.",
+                    "Execution capacity is already reserved by other XAUUSD proposals; "
+                    "the configured concurrent-position limit has been reached.",
                     status=TradeStatus.CANCELLED,
                 )
 
