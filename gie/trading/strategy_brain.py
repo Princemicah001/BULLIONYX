@@ -65,6 +65,26 @@ STRATEGY_MINIMUM_BARS = {
     "S23": {"D1": 8, "M15": 30},
 }
 
+STRATEGY_NO_SETUP_REASONS = {
+    "S01": "The latest completed D1 bar did not produce a 50/100 SMA directional crossover.",
+    "S02": "No H4 EMA200-slope and EMA50 pullback/rejection condition is currently complete.",
+    "S03": "The latest completed H4 bar did not confirm a 9 SMA / 20 EMA momentum crossover.",
+    "S04": "No new H1 20/50/190 EMA alignment transition occurred. An existing alignment does not retrigger by itself.",
+    "S05": "The latest H4 RSI did not reclaim or lose 50 with the required EMA200 direction and rejection candle.",
+    "S06": "No completed previous-day high/low sweep, displacement and matching three-candle FVG combination was found.",
+    "S07": "No completed structure displacement followed by the required opposite-candle-zone retest was found.",
+    "S08": "No qualifying stop-run reversal was confirmed inside the New York-local kill zone.",
+    "S09": "No aligned H4 78.6% impulse retracement rejection was confirmed.",
+    "S10": "No completed Tuesday/Wednesday close expanded beyond the current Monday range.",
+    "S11": "No Asian-range breakout with the required London window and tick-volume confirmation was completed.",
+    "S12": "No H1 volatility squeeze followed by a volume-confirmed 20-bar range break was found.",
+    "S14": "No D1 swing breakout met the EMA190 and RSI direction filters.",
+    "S19": "No M5 VWAP-proxy extreme beyond 2.5 weighted deviations produced the required rejection candle.",
+    "S20": "No qualifying first-touch psychological handle rejection met the RSI and prior-session filters.",
+    "S21": "The latest completed D1 close did not break either the prior 20-day or 55-day Donchian range.",
+    "S23": "No narrowest-of-seven D1 range was followed by a completed M15 breakout.",
+}
+
 # Gold normally has a weekend closure and occasional multi-day holidays.
 # Intraday bars remain strictly fresh; D1 history gets a five-calendar-day
 # grace period so a valid Friday close is not erased on Monday/holiday sessions.
@@ -483,7 +503,10 @@ def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]
             reason=str(candidate.get("rationale") or "Candidate state reported by the strategy rule.")
         else:
             state="NO_SETUP"
-            reason="Required candle history is available, but no complete trigger or armed condition matched the latest completed bars."
+            reason=STRATEGY_NO_SETUP_REASONS.get(
+                sid,
+                "Required candle history is available, but no complete trigger or armed condition matched the latest completed bars.",
+            )
         evaluations[sid]={
             "strategy_id":sid,
             "strategy":definition["name"],
