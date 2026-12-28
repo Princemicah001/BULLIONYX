@@ -21,7 +21,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from ..config import get_settings
+from ..config import apply_autonomous_demo_profile, get_settings
 from ..security import LocalOrTokenAuthMiddleware
 from .broker import Broker, BrokerError, MT5Broker, create_broker, timeframe_to_minutes
 from .mt5_sync import MT5TradeSynchronizer
@@ -658,7 +658,7 @@ async def get_account():
     acc = await broker.get_account()
     journal = get_journal()
     daily_loss = await journal.get_daily_loss_usd()
-    peak = journal.update_peak_equity(acc.equity)
+    peak = journal.update_peak_equity(acc.equity, account=acc)
     return {
         "login": acc.login,
         "balance": acc.balance,
@@ -941,13 +941,21 @@ async def runner_status():
 async def runner_start(req: RunnerStartRequest):
     settings = get_settings()
     journal = get_journal()
-    runner = await get_runner()
+
+    # Apply the demo profile before constructing the runner. get_runner()
+    # otherwise creates it with auto_execute=False, which skips the profile
+    # even though this route later enables autonomous execution.
+    if req.auto_execute:
+        apply_autonomous_demo_profile(settings)
 
     # The API process owns exactly one continuous runner. Never start a
     # duplicate task or a second process against the same XAUUSD account.
-    current_task = runner._task
+    existing_runner = _runner
+    current_task = existing_runner._task if existing_runner is not None else None
     if current_task is not None and not current_task.done():
         raise HTTPException(status_code=409, detail="Autonomous XAUUSD trading is already running.")
+
+    runner = await get_runner()
 
     if req.symbols:
         requested_symbols = [symbol.strip().upper() for symbol in req.symbols if symbol and symbol.strip()]
@@ -978,14 +986,19 @@ async def runner_start(req: RunnerStartRequest):
                 ),
             )
 
-        # Persistent autonomous operation keeps the conservative limits used
-        # in the successful five-hour demo validation, as hard upper bounds.
+        # Reapply the conservative confirmed profile at the execution boundary.
+        # It only tightens settings and requires a fresh same-direction radar trigger.
+        apply_autonomous_demo_profile(settings)
         settings.max_risk_per_trade_pct = min(float(settings.max_risk_per_trade_pct), 0.25)
         settings.max_daily_loss_pct = min(float(settings.max_daily_loss_pct), 1.0)
         settings.max_drawdown_pct = min(float(settings.max_drawdown_pct), 2.0)
         settings.max_simultaneous_positions = min(int(settings.max_simultaneous_positions), 1)
         settings.max_positions_per_symbol = min(int(settings.max_positions_per_symbol), 1)
         settings.max_total_exposure_pct = min(float(settings.max_total_exposure_pct), 10.0)
+        settings.min_risk_reward_ratio = max(float(settings.min_risk_reward_ratio), 2.5)
+        settings.ai_min_confidence = max(float(settings.ai_min_confidence), 0.70)
+        settings.require_strategy_confirmation = True
+        settings.daily_profit_target_pct = 0.0
 
         if journal.get_state("emergency_shutdown", False) or settings.emergency_shutdown:
             raise HTTPException(status_code=409, detail="Emergency shutdown is active; clear it before starting automation.")
