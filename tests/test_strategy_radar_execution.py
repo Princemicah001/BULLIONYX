@@ -326,13 +326,23 @@ def test_runner_executes_multiple_distinct_triggered_strategies_up_to_capacity(m
     second["source_bar_at"] = now.isoformat()
     second["event_key"] = "S07|sell|H1|multi-2|TRIGGERED"
 
+    third = _candidate()
+    third["strategy_id"] = "S02"
+    third["strategy"] = "200 EMA slope + 50 EMA pullback"
+    third["timeframe"] = "H4"
+    third["source_bar_at"] = now.isoformat()
+    third["event_key"] = "S02|sell|H4|multi-3|TRIGGERED"
+
     brain = {
-        "candidates": [first, second],
-        "data_coverage": {"H1": {"ready": True}},
+        "candidates": [first, second, third],
+        "data_coverage": {
+            "H1": {"ready": True},
+            "H4": {"ready": True},
+        },
         "scanner_health": {
             "status": "healthy",
             "last_scan_at": now.isoformat(),
-            "last_fetch_at": {"H1": now.isoformat()},
+            "last_fetch_at": {"H1": now.isoformat(), "H4": now.isoformat()},
         },
     }
 
@@ -419,6 +429,7 @@ def test_runner_executes_multiple_distinct_triggered_strategies_up_to_capacity(m
     assert result["opened_count"] == 2
     assert result["orders_submitted"] is True
     assert result["open_positions_after_scan"] == 2
+    assert result["capacity_reached"] is True
     assert len(trader.execution.calls) == 2
     assert {p.technical_signal.source for p in trader.execution.calls} == {"strategy_brain"}
     assert all(p.risk_reward_ratio >= 3.0 for p in trader.execution.calls)
