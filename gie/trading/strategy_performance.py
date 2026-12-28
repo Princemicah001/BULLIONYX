@@ -12,7 +12,10 @@ import re
 from collections import defaultdict
 from typing import Any, Iterable
 
-_STRATEGY_ID = re.compile(r"\bS(?:0[1-9]|1[0-9]|2[0-5])\b")
+_STRATEGY_ID = re.compile(
+    r"\b(?:S(?:0[1-9]|1[0-9]|2[0-5])|"
+    r"CB0[1-4]_(?:PIN_BAR|ENGULFING|INSIDE_FALSE_BREAK|INSIDE_BREAKOUT)_(?:M5|M15|H1))\b"
+)
 ATTRIBUTION_MODEL = "strategy_context_co_occurrence"
 DEFAULT_MIN_SAMPLE_SIZE = 30
 
@@ -69,7 +72,8 @@ def build_strategy_performance(
     """
     if catalogue is None:
         from .strategy_brain import CATALOG
-        catalogue = CATALOG
+        from .candle_intelligence import CANDLE_STRATEGY_CATALOG
+        catalogue = [*CATALOG, *CANDLE_STRATEGY_CATALOG.values()]
 
     definitions = list(catalogue)
     known_ids = {str(row.get("id", "")).upper() for row in definitions}
