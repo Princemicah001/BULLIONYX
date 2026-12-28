@@ -226,27 +226,25 @@ class Settings(BaseSettings):
 
 
 def apply_autonomous_demo_profile(settings: Settings) -> Settings:
-    """Apply the explicitly high-risk profile to unattended MT5 DEMO only.
+    """Apply bounded, strategy-confirmed risk limits to unattended MT5 DEMO.
 
-    The 1:2.5 minimum reward/risk means a full target win is 2.5 times the
-    initial stop risk. With risk recalculated on remaining equity, two
-    consecutive 15% stop-outs compound to a 27.75% loss of opening equity.
-    These are demo-only experiments,
-    not forecasts or evidence of a calibrated trading edge.
+    This profile only tightens configured risk limits. A radar trigger must
+    agree with the AI decision, and every proposal still passes the final
+    deterministic risk and broker execution checks.
     """
     if str(settings.broker_type).strip().lower() != "mt5_demo":
         return settings
 
-    settings.autonomous_demo_risk_profile = "aggressive_50pct_daily_target"
-    settings.max_risk_per_trade_pct = 15.0
-    settings.max_daily_loss_pct = 27.75
-    settings.max_drawdown_pct = 90.0
-    settings.max_simultaneous_positions = 1
-    settings.max_positions_per_symbol = 1
-    settings.max_total_exposure_pct = 100.0
+    settings.autonomous_demo_risk_profile = "conservative_confirmed_demo"
+    settings.max_risk_per_trade_pct = min(max(0.0, float(settings.max_risk_per_trade_pct)), 0.25)
+    settings.max_daily_loss_pct = min(max(0.0, float(settings.max_daily_loss_pct)), 1.0)
+    settings.max_drawdown_pct = min(max(0.0, float(settings.max_drawdown_pct)), 2.0)
+    settings.max_simultaneous_positions = min(max(0, int(settings.max_simultaneous_positions)), 1)
+    settings.max_positions_per_symbol = min(max(0, int(settings.max_positions_per_symbol)), 1)
+    settings.max_total_exposure_pct = min(max(0.0, float(settings.max_total_exposure_pct)), 10.0)
     settings.min_risk_reward_ratio = max(float(settings.min_risk_reward_ratio), 2.5)
     settings.ai_min_confidence = max(float(settings.ai_min_confidence), 0.70)
-    settings.daily_profit_target_pct = 50.0
+    settings.daily_profit_target_pct = 0.0
     settings.require_strategy_confirmation = True
     return settings
 
