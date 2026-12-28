@@ -209,8 +209,16 @@ def _signal(sid:str,side:str,tf:str,bar:dict[str,Any],entry:float,stop:float,rea
             "is_order":False}
 
 
-def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_spread:float)->tuple[list[dict[str,Any]],dict[str,Any]]:
+def _detect(
+    b:dict[str,list[dict[str,Any]]],
+    now:datetime,
+    spread:float,
+    max_scalp_spread:float,
+    server_utc_offset_hours:float=0.0,
+)->tuple[list[dict[str,Any]],dict[str,Any]]:
     out=[];notes=[]
+    server_offset=timedelta(hours=float(server_utc_offset_hours))
+    server_now=now+server_offset
     m5,m15,h1,h4,d1=(b.get(x,[]) for x in ("M5","M15","H1","H4","D1"))
     # S01: daily 50/100 SMA directional cross.
     if len(d1)>=105:
@@ -371,8 +379,16 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
                         out.append(q)
     # S10: Tuesday/Wednesday close beyond Monday's range.
     if len(d1)>=8:
-        z=d1[-1];week=z["time"].isocalendar()[:2];monday=next((x for x in d1[:-1] if x["time"].isocalendar()[:2]==week and x["time"].weekday()==0),None);a=_atr(d1)
-        if monday and a and z["time"].weekday() in (1,2):
+        z=d1[-1]
+        z_server_time=z["time"]+server_offset
+        week=z_server_time.isocalendar()[:2]
+        monday=next((
+            x for x in d1[:-1]
+            if (x["time"]+server_offset).isocalendar()[:2]==week
+            and (x["time"]+server_offset).weekday()==0
+        ),None)
+        a=_atr(d1)
+        if monday and a and z_server_time.weekday() in (1,2):
             previous=d1[-2]
             previous_is_same_week=previous["time"].isocalendar()[:2]==week
             already_expanded_up=previous_is_same_week and previous["close"]>monday["high"]
@@ -435,7 +451,11 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
                 if q:out.append(q)
     # S19: M5 session VWAP; broker tick volume is not consolidated exchange volume.
     if len(m5)>=65 and spread<=max_scalp_spread:
-        today=[x for x in m5 if x["time"].date()==now.date()]
+        session_date=server_now.date()
+        today=[
+            x for x in m5
+            if (x["time"]+server_offset).date()==session_date
+        ]
         sample=today[-60:]
         if len(sample)>=25 and all(x["volume"]>0 for x in sample):
             w=[x["volume"] for x in sample];p=[(x["high"]+x["low"]+x["close"])/3 for x in sample];total=sum(w)
@@ -512,11 +532,26 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
     return out,{"coverage":coverage,"regime":{"label":regime[0],"risk_multiplier":regime[1],"atr_percentile":round(pct,3) if pct is not None else None,"source":"XAUUSD H4 ATR percentile; realized-volatility proxy, NOT GVZ"},"notes":notes}
 
 
-def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]|None=None,*,now:datetime|None=None,spread_price:float=0.0,max_scalp_spread_price:float=.20)->dict[str,Any]:
+def scan_strategy_brain(
+    candles:dict[str,list[Any]],
+    previous_state:dict[str,Any]|None=None,
+    *,
+    now:datetime|None=None,
+    spread_price:float=0.0,
+    max_scalp_spread_price:float=.20,
+    server_utc_offset_hours:float=0.0,
+)->dict[str,Any]:
     """Evaluate the catalogue; emit one state transition per source candle."""
-    now=_utc(now);previous_state=previous_state if isinstance(previous_state,dict) else {}
+    now=_utc(now)
+    previous_state=previous_state if isinstance(previous_state,dict) else {}
+    server_offset=float(server_utc_offset_hours)
+    if not math.isfinite(server_offset) or not -14.0<=server_offset<=14.0:
+        raise ValueError("MT5 server UTC offset must be finite and between -14 and +14 hours")
     bars={tf:_bars(candles.get(tf),tf,now) for tf in SECONDS if tf in candles}
-    raw,detail=_detect(bars,now,max(0,float(spread_price)),max(0,float(max_scalp_spread_price)))
+    raw,detail=_detect(
+        bars,now,max(0,float(spread_price)),max(0,float(max_scalp_spread_price)),
+        server_utc_offset_hours=server_offset,
+    )
     old=previous_state.get("strategy_states",{}) if isinstance(previous_state.get("strategy_states"),dict) else {}
     detected={x["strategy_id"]:x for x in raw};states={};transitions=[];visible=[]
     for definition in CATALOG:
@@ -525,8 +560,12 @@ def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]
             if sid=="S20" and candidate.get("state")=="TRIGGERED":
                 daily_bars=bars.get("D1",[])
                 daily_session=(
-                    daily_bars[-1]["time"].date().isoformat()
-                    if daily_bars else str(candidate["source_bar_at"])[:10]
+                    (daily_bars[-1]["time"]+timedelta(hours=server_offset)).date().isoformat()
+                    if daily_bars else (
+                        datetime.fromisoformat(
+                            str(candidate["source_bar_at"]).replace("Z","+00:00")
+                        )+timedelta(hours=server_offset)
+                    ).date().isoformat()
                 )
                 key="|".join((
                     sid,candidate["timeframe"],str(candidate.get("trigger_level")),
