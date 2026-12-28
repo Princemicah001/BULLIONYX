@@ -27,6 +27,18 @@ def test_extracts_only_stable_strategy_identifiers():
     ]) == ["S06", "S19"]
 
 
+def test_extracts_book_based_candle_strategy_identifiers():
+    assert extract_strategy_ids([
+        "candle candidate CB01_PIN_BAR_M5",
+        {"strategy_id": "CB04_INSIDE_BREAKOUT_H1"},
+        "CB03_INSIDE_FALSE_BREAK_M15",
+    ]) == [
+        "CB01_PIN_BAR_M5",
+        "CB03_INSIDE_FALSE_BREAK_M15",
+        "CB04_INSIDE_BREAKOUT_H1",
+    ]
+
+
 def test_context_attribution_splits_pnl_across_multiple_candidates():
     records = [
         _record(10.0, 5.0, ["Strategy radar candidate S06", "Strategy radar candidate S19"]),
