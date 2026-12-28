@@ -708,7 +708,23 @@ request_supervisor_shutdown() {
     return 1
   fi
   echo "BULLIONYX: requesting foreground supervisor PID $pid to stop all owned services..."
-  kill -TERM "$pid" 2>/dev/null || return 1
+  "$PYTHON" - "$pid" <<'PY' || return 1
+import os, signal, sys
+pid = int(sys.argv[1])
+try:
+    pgid = os.getpgid(pid)
+    children = open(f"/proc/{pid}/task/{pid}/children", encoding="ascii").read().split()
+    for raw in children:
+        try:
+            child = int(raw)
+            if os.getpgid(child) == pgid:
+                os.kill(child, signal.SIGTERM)
+        except (OSError, ProcessLookupError, ValueError):
+            pass
+    os.kill(pid, signal.SIGTERM)
+except ProcessLookupError:
+    pass
+PY
   local tries=0
   while (( tries < 180 )); do
     if ! kill -0 "$pid" 2>/dev/null; then
