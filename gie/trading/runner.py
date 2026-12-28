@@ -53,6 +53,9 @@ class RunnerStatus:
     last_error: str | None = None
     last_signals: dict[str, dict[str, Any]] = field(default_factory=dict)
     strategy_brain: dict[str, Any] = field(default_factory=dict)
+    scan_interval_seconds: float = 1.0
+    max_concurrent_positions: int = 2
+    active_xauusd_positions: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -72,6 +75,9 @@ class RunnerStatus:
             "last_error": self.last_error,
             "last_signals": self.last_signals,
             "strategy_brain": self.strategy_brain,
+            "scan_interval_seconds": self.scan_interval_seconds,
+            "max_concurrent_positions": self.max_concurrent_positions,
+            "active_xauusd_positions": self.active_xauusd_positions,
         }
 
 
@@ -116,7 +122,20 @@ class AutonomousTrader:
         self.symbols = ["XAUUSD"]
         self.symbol = self.symbols[0]
         self.mode = (mode or self.settings.trade_mode or "both").lower()
-        self.poll_seconds = float(poll_seconds if poll_seconds is not None else self.settings.autonomous_poll_seconds)
+        configured_poll_seconds = float(
+            poll_seconds if poll_seconds is not None else self.settings.autonomous_poll_seconds
+        )
+        # Deterministic Strategy Brain mode checks the live broker every second.
+        # Signals still require fresh completed-bar TRIGGERED candidates.
+        self.poll_seconds = (
+            1.0
+            if (
+                auto_execute
+                and self.settings.broker_type == "mt5_demo"
+                and getattr(self.settings, "autonomous_strategy_radar_execution", False)
+            )
+            else max(0.1, configured_poll_seconds)
+        )
         self.broker = broker or create_broker(symbol=self.symbol)
         self.journal = journal or TradeJournal()
         self.decision = DecisionEngine(broker=self.broker, journal=self.journal, settings=self.settings)
@@ -135,6 +154,11 @@ class AutonomousTrader:
             symbol=self.symbol,
             symbols=list(self.symbols),
             auto_execute=self.auto_execute,
+            scan_interval_seconds=self.poll_seconds,
+            max_concurrent_positions=min(
+                int(self.settings.max_simultaneous_positions),
+                int(getattr(self.settings, "max_positions_per_symbol", 1)),
+            ),
         )
 
     def acquire_session_lock(self) -> bool:
@@ -472,15 +496,25 @@ class AutonomousTrader:
         now: datetime,
         cycle_summary: dict[str, Any],
     ) -> dict[str, Any]:
-        """Execute one fresh Strategy Brain TRIGGERED event without a Groq call."""
+        """Execute every fresh, distinct Strategy Brain trigger that fits the live XAUUSD capacity."""
         from .strategy_brain import CATALOG_BY_ID, SECONDS
 
+        max_total_positions = max(1, int(self.settings.max_simultaneous_positions))
+        max_symbol_positions = max(
+            1, int(getattr(self.settings, "max_positions_per_symbol", 1))
+        )
+        capacity = min(max_total_positions, max_symbol_positions)
         result: dict[str, Any] = {
             "mode": "deterministic_strategy_radar",
             "status": "waiting_for_triggered_candidate",
             "orders_submitted": False,
+            "opened_count": 0,
             "groq_required": False,
+            "scan_interval_seconds": self.poll_seconds,
+            "max_concurrent_positions": capacity,
+            "executions": [],
         }
+
         brain = self.journal.get_state("xau_strategy_brain_state", {})
         if not isinstance(brain, dict):
             result["status"] = "strategy_brain_state_unavailable"
@@ -520,6 +554,7 @@ class AutonomousTrader:
             event_history = {}
 
         eligible: list[tuple[float, dict[str, Any], str]] = []
+        seen_event_keys: set[str] = set()
         for candidate in candidates:
             if not isinstance(candidate, dict):
                 continue
@@ -557,6 +592,7 @@ class AutonomousTrader:
             ttl = 2 * SECONDS[timeframe]
             if age < -30 or age > ttl:
                 continue
+
             event_key = str(candidate.get("event_key") or "").strip()
             if not event_key:
                 event_key = "|".join((
@@ -566,10 +602,13 @@ class AutonomousTrader:
                     str(candidate.get("source_bar_at", "")),
                     "TRIGGERED",
                 ))
-            # A broker-history sync rejection is transient. Retry this still-
-            # fresh candidate after a bounded delay once MT5 reconciliation has
-            # had another chance to complete. All ambiguous submissions remain
-            # permanently reserved for reconciliation and are never replayed.
+            if not event_key or event_key in seen_event_keys:
+                continue
+            seen_event_keys.add(event_key)
+
+            # A history-health rejection can be retried only while the original
+            # completed-bar event remains fresh. Any started/uncertain submission
+            # remains locked and is never blindly replayed.
             previous_attempt = event_history.get(event_key)
             if previous_attempt is not None:
                 if not isinstance(previous_attempt, dict):
@@ -588,7 +627,9 @@ class AutonomousTrader:
                 retry_after = previous_attempt.get("retry_after_at")
                 if retry_after:
                     try:
-                        retry_stamp = datetime.fromisoformat(str(retry_after).replace("Z", "+00:00"))
+                        retry_stamp = datetime.fromisoformat(
+                            str(retry_after).replace("Z", "+00:00")
+                        )
                         if retry_stamp.tzinfo is None:
                             retry_stamp = retry_stamp.replace(tzinfo=timezone.utc)
                         if now < retry_stamp.astimezone(timezone.utc):
@@ -606,9 +647,13 @@ class AutonomousTrader:
                             continue
                     except (TypeError, ValueError):
                         continue
+
             ranking = candidate.get("performance_evidence", {})
             try:
-                score = float(ranking.get("ranking_score", 50.0)) if isinstance(ranking, dict) else 50.0
+                score = (
+                    float(ranking.get("ranking_score", 50.0))
+                    if isinstance(ranking, dict) else 50.0
+                )
             except (TypeError, ValueError):
                 score = 50.0
             if not math.isfinite(score):
@@ -620,19 +665,37 @@ class AutonomousTrader:
             return result
 
         eligible.sort(key=lambda item: item[0], reverse=True)
-        positions = await self.broker.get_positions("XAUUSD")
-        pending_orders = await self.broker.get_orders("XAUUSD")
-        if positions or pending_orders:
-            result["status"] = "existing_xauusd_exposure"
-            result["reason"] = (
-                f"{len(positions)} open position(s), {len(pending_orders)} pending order(s); "
-                "the one-position autonomous profile does not layer entries."
-            )
-            return result
-
-        quote = await self.broker.get_price("XAUUSD")
         spec = await self.broker.get_instrument_spec("XAUUSD")
+        opened: list[dict[str, Any]] = []
+        rejected: list[dict[str, Any]] = []
+        capacity_reached = False
+        uncertain_submission = False
+
         for _, candidate, event_key in eligible:
+            # Refresh broker exposure before every proposal. This allows the
+            # second qualifying strategy to enter after the first fill while
+            # ensuring a pending order or externally opened position consumes
+            # the same two-position capacity.
+            all_positions = await self.broker.get_positions()
+            positions = [
+                position for position in all_positions
+                if str(position.symbol).upper().replace("/", "") == "XAUUSD"
+            ]
+            pending_orders = await self.broker.get_orders("XAUUSD")
+            active_total = len(all_positions) + len(pending_orders)
+            active_symbol = len(positions) + len(pending_orders)
+            self.status.active_xauusd_positions = len(positions)
+
+            if (
+                active_total >= max_total_positions
+                or active_symbol >= max_symbol_positions
+                or active_total >= capacity
+            ):
+                capacity_reached = True
+                break
+
+            quote = await self.broker.get_price("XAUUSD")
+            account = await self.broker.get_account()
             proposal, rejection = build_strategy_radar_proposal(
                 candidate=candidate,
                 account=account,
@@ -648,7 +711,14 @@ class AutonomousTrader:
                     "strategy_id": candidate.get("strategy_id"),
                     "reason": rejection,
                 }
-                self.journal.set_state(state_key, dict(list(event_history.items())[-200:]))
+                self.journal.set_state(
+                    state_key, dict(list(event_history.items())[-200:])
+                )
+                rejected.append({
+                    "event_key": event_key,
+                    "strategy_id": candidate.get("strategy_id"),
+                    "reason": rejection,
+                })
                 record_activity(self.journal, {
                     "category": "EXECUTION_BLOCKED",
                     "title": f"Strategy trigger not executable · {candidate.get('strategy_id')}",
@@ -657,7 +727,6 @@ class AutonomousTrader:
                     "event_key": event_key,
                     "status": "rejected",
                 })
-                result.update({"status": "candidate_rejected", "reason": rejection})
                 continue
 
             proposal.status = TradeStatus.APPROVED
@@ -679,7 +748,9 @@ class AutonomousTrader:
                 "strategy_id": candidate.get("strategy_id"),
                 "proposal_id": proposal.proposal_id,
             }
-            self.journal.set_state(state_key, dict(list(event_history.items())[-200:]))
+            self.journal.set_state(
+                state_key, dict(list(event_history.items())[-200:])
+            )
 
             record_activity(self.journal, {
                 "category": "STRATEGY_RADAR_EXECUTION",
@@ -730,7 +801,9 @@ class AutonomousTrader:
                 "broker_order_id": record.broker_order_id,
                 "rejection_reason": record.rejection_reason,
             }
-            self.journal.set_state(state_key, dict(list(event_history.items())[-200:]))
+            self.journal.set_state(
+                state_key, dict(list(event_history.items())[-200:])
+            )
 
             execution_summary = {
                 "trade_id": record.trade_id,
@@ -763,14 +836,14 @@ class AutonomousTrader:
                 "status": record.status.value,
                 "reasoning": proposal.reasoning,
                 "source": "strategy_brain",
+                "strategy_id": candidate.get("strategy_id"),
+                "event_key": event_key,
             })
             cycle_summary["executions"].append(execution_summary)
-            result.update({
-                "status": "opened" if record.status == TradeStatus.OPEN else record.status.value,
-                "orders_submitted": record.status == TradeStatus.OPEN,
-                "execution": execution_summary,
-            })
+            result["executions"].append(execution_summary)
+
             if record.status == TradeStatus.OPEN:
+                opened.append(execution_summary)
                 self.status.trades_executed += 1
                 tracked = self.journal.get_state("ai_session_trade_ids", [])
                 if not isinstance(tracked, list):
@@ -802,6 +875,12 @@ class AutonomousTrader:
                 self.status.strategy_brain["orders_submitted"] = True
                 self.status.strategy_brain["last_execution"] = execution_summary
             else:
+                rejected.append({
+                    "event_key": event_key,
+                    "strategy_id": candidate.get("strategy_id"),
+                    "status": record.status.value,
+                    "reason": record.rejection_reason,
+                })
                 self.status.trades_rejected += 1
                 record_activity(self.journal, {
                     "category": "EXECUTION_BLOCKED",
@@ -812,8 +891,33 @@ class AutonomousTrader:
                     "event_key": event_key,
                     "status": record.status.value,
                 })
-            return result
+                # A failed send may have an ambiguous broker outcome. Stop the
+                # batch so no additional order is stacked on uncertain exposure.
+                if record.status in {TradeStatus.FAILED, TradeStatus.CANCELLED}:
+                    uncertain_submission = record.status == TradeStatus.FAILED
+                    break
 
+        final_positions = await self.broker.get_positions("XAUUSD")
+        self.status.active_xauusd_positions = len(final_positions)
+        result.update({
+            "opened_count": len(opened),
+            "orders_submitted": bool(opened),
+            "open_positions_after_scan": len(final_positions),
+            "capacity_reached": capacity_reached,
+            "rejected_count": len(rejected),
+        })
+        if opened:
+            result["status"] = "multiple_opened" if len(opened) > 1 else "opened"
+        elif uncertain_submission:
+            result["status"] = "execution_outcome_uncertain"
+        elif capacity_reached:
+            result["status"] = "position_capacity_reached"
+        elif rejected:
+            result["status"] = "candidate_rejected"
+        else:
+            result["status"] = "no_fresh_unattempted_trigger"
+        if rejected:
+            result["rejections"] = rejected
         return result
 
     async def run_cycle(self) -> dict[str, Any]:
@@ -1451,6 +1555,7 @@ class AutonomousTrader:
 
             cycles = 0
             while not self._stop_event.is_set():
+                cycle_started_monotonic = asyncio.get_running_loop().time()
                 try:
                     if not await self.broker.is_connected():
                         await self.broker.connect()
@@ -1492,11 +1597,20 @@ class AutonomousTrader:
                 if max_cycles is not None and cycles >= max_cycles:
                     break
 
-                base_wait = max(0.5, self.poll_seconds)
+                base_wait = max(
+                    0.1 if getattr(self.settings, "autonomous_strategy_radar_execution", False) else 0.5,
+                    self.poll_seconds,
+                )
                 if self.status.consecutive_errors > 0 and max_cycles is None:
-                    wait_seconds = min(60.0, base_wait * (2 ** min(self.status.consecutive_errors, 4)))
+                    wait_seconds = min(
+                        60.0,
+                        base_wait * (2 ** min(self.status.consecutive_errors, 4)),
+                    )
                 else:
-                    wait_seconds = base_wait
+                    elapsed = asyncio.get_running_loop().time() - cycle_started_monotonic
+                    wait_seconds = max(0.0, base_wait - elapsed)
+                if wait_seconds <= 0:
+                    continue
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=wait_seconds)
                 except asyncio.TimeoutError:
