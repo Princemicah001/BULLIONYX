@@ -1225,6 +1225,8 @@ let refreshInFlight = false;
 let wsReconnectTimer = null;
 let engineLogRows = [];
 let mt5TradingReady = false;
+let mt5SessionLinked = false;
+let latestRunnerState = null;
 let lastMT5ReadyState = null;
 let wsReconnectDelay = 1500;
 
@@ -1566,6 +1568,7 @@ async function toggleChartFullscreen() {
 
 /* ── Runner state ─────────────────────────────────────────────────────────── */
 function renderRunner(r) {
+  latestRunnerState = r;
   const running = !!r.running;
   const paused = !!r.entry_scanning_paused;
   const b = document.getElementById('runnerBadge');
@@ -1598,6 +1601,40 @@ function renderRunner(r) {
 }
 
 /* ── Data refresh ─────────────────────────────────────────────────────────── */
+async function refreshMT5Connection() {
+  try {
+    const connection = await api('/connection');
+    mt5TradingReady = !!connection.trading_ready;
+    mt5SessionLinked = !!connection.system_linked;
+    renderMT5Session(connection);
+    setConnected(mt5SessionLinked);
+    if (lastMT5ReadyState !== mt5TradingReady) {
+      if (mt5TradingReady) {
+        logEngineEvent('MT5 demo login and XAUUSD feed verified · Start AutoTrading enabled', 'success');
+      } else if (lastMT5ReadyState === true) {
+        logEngineEvent('MT5 trading readiness lost · Start AutoTrading disabled pending recovery', 'error');
+      } else if (lastMT5ReadyState === null) {
+        logEngineEvent(
+          connection.last_error || 'MT5 session has not passed demo login and XAUUSD readiness checks',
+          'info'
+        );
+      }
+      lastMT5ReadyState = mt5TradingReady;
+    }
+    if (latestRunnerState) renderRunner(latestRunnerState);
+    return connection;
+  } catch (error) {
+    const wasReady = mt5TradingReady;
+    mt5TradingReady = false;
+    mt5SessionLinked = false;
+    renderMT5Session({session_ready:false,last_error:error.message});
+    setConnected(false);
+    if (wasReady) logEngineEvent('MT5 status request failed · AutoTrading disabled: ' + error.message, 'error');
+    if (latestRunnerState) renderRunner(latestRunnerState);
+    return null;
+  }
+}
+
 async function refreshAll() {
   if (refreshInFlight) return;
   refreshInFlight = true;
@@ -1609,7 +1646,6 @@ async function refreshAll() {
       if (!response.ok) throw new Error(body.detail || body.message || `Health check failed (${response.status})`);
       return body;
     }),
-    api('/connection'),
     api('/account'),
     api('/price'),
     api('/positions'),
@@ -1619,34 +1655,23 @@ async function refreshAll() {
     api('/runner/status'),
   ]);
 
-  const names = ['health','connection','account','price','positions','proposals','journal','performance','runner'];
+  const names = ['health','account','price','positions','proposals','journal','performance','runner'];
   const values = jobs.map((job, index) => {
     if (job.status === 'fulfilled') return job.value;
     console.warn(`BULLIONYX dashboard ${names[index]} request failed:`, job.reason);
     return null;
   });
-  const [h, conn, acc, px, pos, props, journal, perf, run] = values;
+  const [h, acc, px, pos, props, journal, perf, run] = values;
 
   try {
     if (h) {
       killActive = !!h.emergency_shutdown;
       document.getElementById('killBtn').textContent = `Kill switch: ${killActive ? 'ACTIVE' : 'OFF'}`;
       document.getElementById('envInfo').textContent = `${h.broker_type} • ${h.symbol} • Journal: ${h.journal_backend}`;
-      setConnected(!!(conn && conn.system_linked));
+      setConnected(mt5SessionLinked);
     } else {
-      setConnected(!!(conn && conn.system_linked));
+      setConnected(mt5SessionLinked);
       document.getElementById('envInfo').textContent = 'Backend health unavailable';
-    }
-    mt5TradingReady = !!(conn && conn.trading_ready);
-    renderMT5Session(conn);
-    if (conn && conn.session_ready) setConnected(true);
-    if (lastMT5ReadyState !== mt5TradingReady) {
-      if (mt5TradingReady) {
-        logEngineEvent('MT5 demo login and XAUUSD feed verified · Start AutoTrading enabled', 'success');
-      } else if (lastMT5ReadyState === true) {
-        logEngineEvent('MT5 trading readiness lost · Start AutoTrading disabled pending recovery', 'error');
-      }
-      lastMT5ReadyState = mt5TradingReady;
     }
 
     if (acc) {
@@ -2159,8 +2184,10 @@ document.addEventListener('DOMContentLoaded', () => {
   }, { passive: true });
 
   initTradingViewChart();
+  refreshMT5Connection();
   refreshAll(); loadCandles(); connectWS();
   setInterval(refreshAll, 5000);
+  setInterval(refreshMT5Connection, 15000);
   setInterval(loadCandles, 60000);
 });
 </script>
