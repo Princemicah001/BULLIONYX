@@ -1224,6 +1224,8 @@ let killActive = false;
 let refreshInFlight = false;
 let wsReconnectTimer = null;
 let engineLogRows = [];
+let mt5TradingReady = false;
+let lastMT5ReadyState = null;
 let wsReconnectDelay = 1500;
 
 function esc(s) {
@@ -1569,7 +1571,7 @@ function renderRunner(r) {
   const b = document.getElementById('runnerBadge');
   b.textContent = running ? (paused ? 'AUTO · ENTRIES PAUSED' : 'AUTOTRADING ON') : 'AUTOTRADING OFF';
   b.className = 'badge ' + (running && !paused ? 'open' : '');
-  document.getElementById('startAutoBtn').disabled = running || !!r.emergency_shutdown;
+  document.getElementById('startAutoBtn').disabled = running || !!r.emergency_shutdown || !mt5TradingReady;
   document.getElementById('pauseEntriesBtn').disabled = !running || paused;
   document.getElementById('resumeEntriesBtn').disabled = !running || !paused || !!r.emergency_shutdown;
   document.getElementById('stopAutoBtn').disabled = !running;
@@ -1635,8 +1637,17 @@ async function refreshAll() {
       setConnected(!!(conn && conn.system_linked));
       document.getElementById('envInfo').textContent = 'Backend health unavailable';
     }
+    mt5TradingReady = !!(conn && conn.trading_ready);
     renderMT5Session(conn);
     if (conn && conn.session_ready) setConnected(true);
+    if (lastMT5ReadyState !== mt5TradingReady) {
+      if (mt5TradingReady) {
+        logEngineEvent('MT5 demo login and XAUUSD feed verified · Start AutoTrading enabled', 'success');
+      } else if (lastMT5ReadyState === true) {
+        logEngineEvent('MT5 trading readiness lost · Start AutoTrading disabled pending recovery', 'error');
+      }
+      lastMT5ReadyState = mt5TradingReady;
+    }
 
     if (acc) {
       document.getElementById('balance').textContent = Number(acc.balance).toFixed(2);
