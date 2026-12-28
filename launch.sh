@@ -578,8 +578,10 @@ stop_service() {
   if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
     echo "  $name: stopping (PID $pid)"
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    local grace_seconds=10
+    [[ "$name" == "dashboard" ]] && grace_seconds=45
     local tries=0
-    while kill -0 "$pid" 2>/dev/null && (( tries < 20 )); do
+    while kill -0 "$pid" 2>/dev/null && (( tries < grace_seconds * 2 )); do
       sleep 0.5; ((tries+=1))
     done
     if kill -0 "$pid" 2>/dev/null; then
@@ -599,11 +601,11 @@ stop_stack() {
   echo "BULLIONYX: stopping dashboard-managed autonomous trading..."
   if http_ready "http://$DASHBOARD_HOST:$DASHBOARD_PORT/health"; then
     request_autonomous_stop
-    echo "  Waiting for the autonomous runner to finish its current cycle..."
+    echo "  Waiting up to 45 seconds for the autonomous runner to finish its current cycle..."
     "$PYTHON" - "http://$DASHBOARD_HOST:$DASHBOARD_PORT/api/v1/runner/status" <<'PY' || true
 import json, sys, time, urllib.request
 url=sys.argv[1]
-deadline=time.monotonic()+120
+deadline=time.monotonic()+45
 while time.monotonic()<deadline:
     try:
         with urllib.request.urlopen(url, timeout=4) as response:
@@ -662,8 +664,41 @@ follow_logs() {
     *) echo "Unknown log service: $name" >&2; exit 2 ;;
   esac
   local file="$LOG_DIR/$name.log"
+  [[ "$name" == "mt5-terminal" ]] && file="$LOG_DIR/mt5-terminal.log"
   touch "$file"
-  tail -n 100 -f "$file"
+  tail -n 100 -F "$file"
+}
+
+supervisor_pid_is_valid() {
+  local pid="$1" cwd command
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  cwd="$(readlink -f "/proc/$pid/cwd" 2>/dev/null || true)"
+  command="$(tr '\\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+  [[ "$cwd" == "$ROOT" && "$command" == *launch.sh* ]]
+}
+
+request_supervisor_shutdown() {
+  [[ -f "$SUPERVISOR_PID_FILE" ]] || return 1
+  local pid
+  pid="$(cat "$SUPERVISOR_PID_FILE" 2>/dev/null || true)"
+  if ! supervisor_pid_is_valid "$pid"; then
+    rm -f "$SUPERVISOR_PID_FILE"
+    return 1
+  fi
+  echo "BULLIONYX: requesting foreground supervisor PID $pid to stop all owned services..."
+  kill -TERM "$pid" 2>/dev/null || return 1
+  local tries=0
+  while (( tries < 180 )); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "BULLIONYX platform shutdown completed."
+      return 0
+    fi
+    sleep 0.5
+    ((tries+=1))
+  done
+  echo "Supervisor PID $pid is still stopping; inspect its foreground terminal logs." >&2
+  return 1
 }
 
 ACTION="${1:-start}"
@@ -694,23 +729,46 @@ case "$ACTION" in
     if truthy "$LEGACY_HOURS_ARG"; then
       echo "NOTE: --hours is retired. Dashboard automation now runs continuously until explicitly stopped."
     fi
-    start_stack "$USE_RAG" "$USE_MCP"
-    echo "BULLIONYX supervisor is active in the foreground."
-    echo "Press Ctrl+C or run ./launch.sh stop to stop the engine, services, MT5 bridge and manager-owned MT5 terminal."
+    SHUTTING_DOWN=false
+    LOG_FOLLOWER_PID=""
     on_shutdown() {
-      trap - INT TERM
+      local exit_code=$?
+      [[ "$SHUTTING_DOWN" == true ]] && return
+      SHUTTING_DOWN=true
+      trap - INT TERM EXIT
       echo
-      echo "BULLIONYX: shutdown requested."
-      stop_stack
-      exit 0
+      echo "BULLIONYX: foreground supervisor shutdown requested."
+      if [[ -n "$LOG_FOLLOWER_PID" ]]; then
+        kill -TERM "$LOG_FOLLOWER_PID" 2>/dev/null || true
+        wait "$LOG_FOLLOWER_PID" 2>/dev/null || true
+      fi
+      stop_stack || true
+      if [[ -f "$SUPERVISOR_PID_FILE" && "$(cat "$SUPERVISOR_PID_FILE" 2>/dev/null || true)" == "$$" ]]; then
+        rm -f "$SUPERVISOR_PID_FILE"
+      fi
+      echo "BULLIONYX: foreground supervisor exited."
+      exit "$exit_code"
     }
-    trap on_shutdown INT TERM
-    while :; do
-      sleep 1 &
-      wait "$!" || true
-    done
+    printf '%s\n' "$$" > "$SUPERVISOR_PID_FILE"
+    trap on_shutdown INT TERM EXIT
+    if ! start_stack "$USE_RAG" "$USE_MCP"; then
+      echo "BULLIONYX startup did not complete; cleaning up partially started services." >&2
+      exit 1
+    fi
+    echo
+    echo "BULLIONYX supervisor is active in the foreground."
+    echo "Live service logs are streaming below. Press Ctrl+C or use Dashboard → Terminate Engine."
+    echo "Shutdown stops the runner, dashboard, research API, MCP, MT5 bridge and manager-owned MT5 terminal."
+    echo
+    touch "$LOG_DIR/dashboard.log" "$LOG_DIR/rag-api.log" "$LOG_DIR/mcp.log" "$LOG_DIR/mt5-bridge.log" "$LOG_DIR/mt5-terminal.log"
+    tail -n 30 -F "$LOG_DIR"/*.log &
+    LOG_FOLLOWER_PID=$!
+    wait "$LOG_FOLLOWER_PID"
     ;;
-  stop) stop_stack ;;
+  stop)
+    if request_supervisor_shutdown; then exit 0; fi
+    stop_stack
+    ;;
   restart) stop_stack; start_stack "$USE_RAG" "$USE_MCP" ;;
   status) show_status ;;
   logs) follow_logs "${1:-trader}" ;;
