@@ -193,4 +193,7 @@ def test_mt5_connection_endpoint_requires_login_terminal_and_fresh_gold_data():
     assert "quote.is_stale(settings.max_tick_age_seconds)" in route
     assert 'result["autonomous_demo_enabled"]' in route
     assert 'result["ai_trader_enabled"]' in route
-    assert 'and not settings.allow_live_trading' in route
+    assert 'result["human_approval_required"]' in route
+    assert "REQUIRE_HUMAN_APPROVAL must be false for unattended execution" in route
+    assert 'execution_blockers' in route
+    assert 'and not settings.allow_live_trading' not in route
