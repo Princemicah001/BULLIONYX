@@ -523,23 +523,26 @@ class AutonomousTrader:
                 live_positions = await self.broker.get_positions("XAUUSD")
                 await self._review_ai_positions(live_positions, cycle_summary)
 
-            # Refresh authoritative economic release calendars after existing
-            # positions have already been protected. A feed outage blocks only
-            # new entries; position management continues on every cycle.
+            # The official schedule is an advisory news-risk overlay, not an
+            # entry-generation prerequisite. Chart analysis and all normal
+            # broker/risk checks continue if a public calendar endpoint is down.
+            # A recent successful snapshot is still enforced by ExecutionEngine
+            # inside known high-impact USD release windows.
             if self.auto_execute and self.settings.broker_type == "mt5_demo":
                 calendar_status = await sync_official_economic_calendar(self.journal)
                 cycle_summary["news_calendar"] = calendar_status
+                provider_results = calendar_status.get("provider_results")
+                diagnostic = str(calendar_status.get("error") or "").strip()
+
                 if calendar_status.get("status") != "ok":
-                    reason = (
-                        "Official BLS/BEA/Federal Reserve calendar unavailable or stale; "
-                        "new entries paused until a complete refresh succeeds."
+                    advisory = (
+                        "Official economic calendar is unavailable; chart-led analysis "
+                        "continues without a verified scheduled-event overlay."
                     )
-                    diagnostic = str(calendar_status.get("error") or "").strip()
                     if diagnostic:
-                        reason = f"{reason} Provider/parser detail: {diagnostic[:500]}"
-                    provider_results = calendar_status.get("provider_results")
-                    cycle_summary["entry_scanning"] = "paused_by_news_calendar"
-                    cycle_summary["news_calendar_reason"] = reason
+                        advisory = f"{advisory} Provider detail: {diagnostic[:400]}"
+                    cycle_summary["news_calendar_advisory"] = advisory
+                    cycle_summary["entry_scanning"] = "chart_based_calendar_advisory"
                     cycle_summary["news_calendar_status"] = {
                         "status": calendar_status.get("status"),
                         "last_attempt_at": calendar_status.get("last_attempt_at"),
@@ -548,26 +551,22 @@ class AutonomousTrader:
                         "provider_results": provider_results if isinstance(provider_results, dict) else {},
                         "error": diagnostic or None,
                     }
-                    cycle_summary["position_management"] = "still_active"
                     self.journal.set_state("ai_news_calendar_pause", {
-                        "active": True,
-                        "reason": reason,
+                        "active": False,
+                        "advisory": True,
+                        "reason": advisory,
                         "updated_at": now.isoformat(),
                         "provider_results": provider_results if isinstance(provider_results, dict) else {},
                         "calendar_error": diagnostic or None,
                     })
-                    self.status.last_error = reason
-                    self.status.cycles_completed += 1
-                    self.status.last_cycle_at = now.isoformat()
-                    return cycle_summary
-
-                calendar_pause = self.journal.get_state("ai_news_calendar_pause", {})
-                if isinstance(calendar_pause, dict) and calendar_pause.get("active"):
+                else:
                     self.journal.set_state("ai_news_calendar_pause", {
                         "active": False,
+                        "advisory": False,
                         "cleared_at": now.isoformat(),
                         "reason": None,
                     })
+
                 if str(self.status.last_error or "").startswith("Official BLS/BEA/Federal Reserve calendar"):
                     self.status.last_error = None
                 legacy_reason = str(self.journal.get_state("ai_risk_pause_reason", "") or "")
@@ -577,6 +576,7 @@ class AutonomousTrader:
                 ):
                     self.journal.set_state("ai_pause_entries", False)
                     self.journal.set_state("ai_risk_pause_reason", None)
+
 
             # 2. Check daily loss & drawdown gates before generating new entries
             account = await self.broker.get_account()
