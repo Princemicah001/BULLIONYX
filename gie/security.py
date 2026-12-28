@@ -1,9 +1,4 @@
-"""Loopback-or-token authentication for BULLIONYX control and research APIs.
-
-Remote /api and WebSocket requests require a configured bearer token. Requests
-from a loopback TCP peer remain available locally. Forwarded-IP headers are not
-trusted by this middleware.
-"""
+"""Loopback/admin/read-only token authentication for BULLIONYX APIs."""
 from __future__ import annotations
 
 import hmac
@@ -14,7 +9,7 @@ from typing import Any
 
 
 class LocalOrTokenAuthMiddleware:
-    def __init__(self, app, token_getter: Callable[[], str], allow_loopback: bool = True):
+    def __init__(self, app, token_getter: Callable[[], Any], allow_loopback: bool = True):
         self.app = app
         self.token_getter = token_getter
         self.allow_loopback = bool(allow_loopback)
@@ -39,10 +34,10 @@ class LocalOrTokenAuthMiddleware:
                     return ""
         return ""
 
-    def _token(self, scope: dict[str, Any]) -> str:
-        authorization = self._header(scope, b"authorization")
-        if authorization.lower().startswith("bearer "):
-            return authorization[7:].strip()
+    def _supplied_token(self, scope: dict[str, Any]) -> str:
+        auth = self._header(scope, b"authorization")
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
         if scope.get("type") == "websocket":
             for protocol in self._header(scope, b"sec-websocket-protocol").split(","):
                 protocol = protocol.strip()
@@ -54,30 +49,42 @@ class LocalOrTokenAuthMiddleware:
     async def __call__(self, scope, receive, send):
         kind = scope.get("type")
         path = str(scope.get("path") or "")
-        protected = (
-            kind in {"http", "websocket"}
-            and (path.startswith("/api/") or path.startswith("/dashboard/api/"))
+        protected = kind in {"http", "websocket"} and (
+            path.startswith("/api/") or path.startswith("/dashboard/api/")
         )
         if not protected or (self.allow_loopback and self._loopback(scope)):
             await self.app(scope, receive, send)
             return
 
-        expected = str(self.token_getter() or "").strip()
-        supplied = self._token(scope)
-        if expected and supplied and hmac.compare_digest(expected, supplied):
+        configured = self.token_getter() or {}
+        if isinstance(configured, dict):
+            admin_token = str(configured.get("admin") or "").strip()
+            read_token = str(configured.get("read") or "").strip()
+        else:
+            admin_token = str(configured or "").strip()
+            read_token = ""
+        supplied = self._supplied_token(scope)
+        admin_ok = bool(admin_token and supplied and hmac.compare_digest(admin_token, supplied))
+        read_ok = bool(read_token and supplied and hmac.compare_digest(read_token, supplied))
+        if admin_ok or (read_ok and (kind == "websocket" or scope.get("method") in {"GET", "HEAD", "OPTIONS"})):
             await self.app(scope, receive, send)
             return
 
         if kind == "websocket":
-            await send({"type": "websocket.close", "code": 4401, "reason": "API authentication required"})
+            await send({"type": "websocket.close", "code": 4401, "reason": "API authentication/authorization required"})
             return
-
-        status = 503 if not expected else (401 if not supplied else 403)
-        detail = (
-            "Remote API access is disabled until API_AUTH_TOKEN is configured."
-            if not expected else
-            "A valid Bearer token is required for remote API access."
-        )
+        if not admin_token and not read_token:
+            status = 503
+            detail = "Remote API access is disabled until API_AUTH_TOKEN or API_READ_TOKEN is configured."
+        elif read_ok:
+            status = 403
+            detail = "Read-only API credentials cannot access control or write endpoints."
+        elif not supplied:
+            status = 401
+            detail = "A valid Bearer token is required for remote API access."
+        else:
+            status = 403
+            detail = "API token is invalid or lacks the required permission."
         body = json.dumps({"detail": detail}).encode("utf-8")
         await send({
             "type": "http.response.start",

@@ -154,3 +154,35 @@ def test_remote_websocket_auth_accepts_bearer_subprotocol():
         "headers": [(b"sec-websocket-protocol", b"bullionyx-auth.secret-token")],
     }, receive, send))
     assert messages == [{"type": "websocket.accept"}]
+
+
+
+def test_read_only_api_token_cannot_call_write_endpoints():
+    import asyncio
+    from gie.security import LocalOrTokenAuthMiddleware
+
+    async def downstream(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    middleware = LocalOrTokenAuthMiddleware(
+        downstream,
+        token_getter=lambda: {"admin": "admin-secret", "read": "reader-secret"},
+    )
+
+    async def call(method, token):
+        messages = []
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+        async def send(message):
+            messages.append(message)
+        await middleware({
+            "type": "http", "method": method, "path": "/api/v1/execute",
+            "client": ("203.0.113.22", 9000),
+            "headers": [(b"authorization", f"Bearer {token}".encode())],
+        }, receive, send)
+        return messages[0]["status"]
+
+    assert asyncio.run(call("GET", "reader-secret")) == 200
+    assert asyncio.run(call("POST", "reader-secret")) == 403
+    assert asyncio.run(call("POST", "admin-secret")) == 200
