@@ -10,6 +10,7 @@ work cleanly both in full Docker stacks and standalone demo runs.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import math
@@ -1126,11 +1127,70 @@ class TradeJournal:
             )
             return raw
 
-    def update_peak_equity(self, current_equity: float) -> float:
-        prev = float(self.get_state("peak_equity", 0.0) or 0.0)
-        peak = max(prev, float(current_equity))
-        if peak > prev:
-            self.set_state("peak_equity", round(peak, 2))
+    @staticmethod
+    def account_scope_id(account: Any) -> str | None:
+        """Return a non-reversible identity for one broker account."""
+        login = str(getattr(account, "login", "") or "").strip()
+        server = str(getattr(account, "server", "") or "").strip().casefold()
+        currency = str(getattr(account, "currency", "") or "").strip().upper()
+        if not login or not server or not currency:
+            return None
+        identity = "|".join((server, login, currency))
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+
+    def account_state_key(self, prefix: str, account: Any) -> str:
+        """Build a durable runtime-state key isolated to a verified account."""
+        scope = self.account_scope_id(account)
+        if not scope:
+            raise ValueError("Cannot scope trading state without MT5 server, login and currency.")
+        return f"{prefix}:account:{scope}"
+
+    def update_peak_equity(self, current_equity: float, account: Any | None = None) -> float:
+        current = max(0.0, float(current_equity))
+        if account is None or self.account_scope_id(account) is None:
+            # Compatibility for older callers/tests without broker identity.
+            prev = float(self.get_state("peak_equity", 0.0) or 0.0)
+            peak = max(prev, current)
+            if peak > prev:
+                self.set_state("peak_equity", round(peak, 2))
+            return peak
+
+        state_key = self.account_state_key("peak_equity", account)
+        previous_raw = self.get_state(state_key, None)
+        if previous_raw is None:
+            # Never import an unscoped high-water mark into a newly observed
+            # account. Preserve it for audit, but initialise this account from
+            # its own verified broker equity.
+            legacy_peak = self.get_state("peak_equity", None)
+            if legacy_peak is not None and self.get_state("peak_equity_legacy_unscoped", None) is None:
+                self.set_state("peak_equity_legacy_unscoped", legacy_peak)
+            peak = current
+            self.set_state(state_key, round(peak, 2))
+            scope = self.account_scope_id(account)
+            self.set_state(f"account_risk_baseline:{scope}", {
+                "server": str(getattr(account, "server", "") or ""),
+                "login_suffix": str(getattr(account, "login", ""))[-4:],
+                "currency": str(getattr(account, "currency", "") or ""),
+                "initial_equity": round(current, 2),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "method": "first verified observation for this server/login/currency",
+            })
+            log.info(
+                "Initialised account-scoped XAUUSD equity high-water mark at %.2f "
+                "for %s login ****%s; legacy global peak was not imported.",
+                peak,
+                getattr(account, "server", "unknown"),
+                str(getattr(account, "login", ""))[-4:],
+            )
+        else:
+            previous = max(0.0, float(previous_raw or 0.0))
+            peak = max(previous, current)
+            if peak > previous:
+                self.set_state(state_key, round(peak, 2))
+
+        # Keep the historical unscoped key as a display/compatibility mirror
+        # only. All account-aware risk paths read the hashed account key above.
+        self.set_state("peak_equity", round(peak, 2))
         return peak
 
     def _serialize_proposal(self, p: TradeProposal) -> dict[str, Any]:
