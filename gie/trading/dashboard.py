@@ -417,7 +417,10 @@ async def health():
         "symbol": settings.mt5_symbol,
         "last_error": _broker_last_error,
         "journal_backend": settings.journal_backend,
-        "emergency_shutdown": bool(settings.emergency_shutdown),
+        "emergency_shutdown": bool(
+            settings.emergency_shutdown
+            or get_journal().get_state("emergency_shutdown", False)
+        ),
     }
 
 
@@ -465,9 +468,22 @@ async def connection_status():
     try:
         await _require_expected_demo_server(broker)
         account = await broker.get_account()
-        if not isinstance(broker, MT5Broker):
-            raise BrokerError("Configured MT5 demo mode is not backed by the real MT5 broker adapter.")
-        terminal = await broker.get_terminal_status()
+        # MockBroker supports read-only dashboard telemetry in tests and local
+        # previews. It must never be represented as a verified MT5 session or
+        # become eligible for broker execution.
+        is_real_mt5 = isinstance(broker, MT5Broker)
+        terminal = (
+            await broker.get_terminal_status()
+            if is_real_mt5
+            else {
+                "connected": False,
+                "trade_allowed": False,
+                "tradeapi_disabled": True,
+                "name": "Mock broker (simulation)",
+                "company": "",
+                "build": 0,
+            }
+        )
         quote = await broker.get_price(settings.mt5_symbol)
         spec = await broker.get_instrument_spec(settings.mt5_symbol)
         bars = await broker.get_candles(settings.mt5_symbol, timeframe="M1", count=2)
@@ -483,14 +499,27 @@ async def connection_status():
         market_data_verified = bool(quote_fresh and bars)
         session_ready = bool(
             connected
-            and account_server_verified
-            and login_verified
-            and terminal_connected
             and market_data_verified
+            and (
+                (
+                    settings.broker_type == "mock"
+                    and not is_real_mt5
+                )
+                or (
+                    is_real_mt5
+                    and account_server_verified
+                    and login_verified
+                    and terminal_connected
+                )
+            )
         )
         terminal_trade_allowed = bool(terminal.get("trade_allowed"))
         terminal_tradeapi_disabled = bool(terminal.get("tradeapi_disabled", True))
         execution_blockers: list[str] = []
+        if settings.broker_type == "mock" or not is_real_mt5:
+            execution_blockers.append(
+                "Mock broker telemetry is read-only; a verified MT5 demo adapter is required for trading"
+            )
         if not session_ready:
             execution_blockers.append("MT5 demo account, terminal login or fresh XAUUSD data is not synchronized")
         if not account.trade_allowed:
@@ -513,10 +542,19 @@ async def connection_status():
             execution_blockers.append("REQUIRE_HUMAN_APPROVAL must be false for unattended execution")
         if result["emergency_shutdown"]:
             execution_blockers.append("Emergency shutdown is active")
-        trading_ready = bool(session_ready and not execution_blockers)
+        trading_ready = bool(
+            is_real_mt5
+            and settings.broker_type == "mt5_demo"
+            and session_ready
+            and not execution_blockers
+        )
         result.update({
             "execution_blockers": execution_blockers,
-            "status": "connected" if session_ready else "degraded",
+            "status": (
+                "connected"
+                if session_ready and (is_real_mt5 or settings.broker_type == "mock")
+                else "degraded"
+            ),
             "session_ready": session_ready,
             "system_linked": session_ready,
             "login_verified": login_verified,
