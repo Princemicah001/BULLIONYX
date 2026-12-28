@@ -28,7 +28,8 @@ def test_bullish_pin_bar_is_detected_from_closed_candle_shape():
         _bar(datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)),
         _bar(datetime(2026, 12, 29, 10, 5, tzinfo=timezone.utc),
              open_price=3001.0, high=3003.0, low=2988.0, close=3002.0),
-        _bar(datetime(2026, 12, 29, 10, 10, tzinfo=timezone.utc)),
+        _bar(datetime(2026, 12, 29, 10, 10, tzinfo=timezone.utc),
+             open_price=3001.0, high=3003.0, low=2988.0, close=3002.0),
     ]
     patterns = ci._patterns(bars, atr=8.0)
     assert any(
