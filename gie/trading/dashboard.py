@@ -1672,6 +1672,7 @@ async def get_strategy_performance():
         build_strategy_performance,
     )
     from .strategy_outcomes import summarize_shadow_strategy_outcomes
+    from .strategy_brain import CATALOG
     from .candle_intelligence import CANDLE_STRATEGY_CATALOG
 
     journal = get_journal()
@@ -1679,10 +1680,7 @@ async def get_strategy_performance():
     strategy_rows = build_strategy_performance(
         records,
         min_sample_size=DEFAULT_MIN_SAMPLE_SIZE,
-        catalogue=[
-            *__import__("gie.trading.strategy_brain", fromlist=["CATALOG"]).CATALOG,
-            *CANDLE_STRATEGY_CATALOG.values(),
-        ],
+        catalogue=[*CATALOG, *CANDLE_STRATEGY_CATALOG.values()],
     )
     outcome_state = journal.get_state("xau_strategy_outcomes", {})
     outcome_state = outcome_state if isinstance(outcome_state, dict) else {}
