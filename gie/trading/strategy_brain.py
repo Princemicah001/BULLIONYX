@@ -532,7 +532,14 @@ def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]
             f"{tf}:{source_bars.get(tf, 'unavailable')}"
             for tf in sorted(requirements)
         )
-        evaluation_key="|".join((sid,state,evaluation_sources))
+        # Candidate event keys are stable across subsequent polls/candles while
+        # the same ARMED/TRIGGERED event remains current. For no-setup and data
+        # states, key the evaluation to the latest required source bars.
+        evaluation_identity=(
+            str(candidate.get("event_key") or candidate.get("source_bar_at") or evaluation_sources)
+            if candidate else evaluation_sources
+        )
+        evaluation_key="|".join((sid,state,evaluation_identity))
         evaluations[sid]={
             "strategy_id":sid,
             "strategy":definition["name"],
