@@ -1845,8 +1845,10 @@ function renderRunner(r) {
   const paused = !!r.entry_scanning_paused;
   const b = document.getElementById('runnerBadge');
   const standby = running && !!r.waiting_for_market_data;
+  const spreadBlocked = running && !!r.spread_entry_blocked;
   b.textContent = stopping ? 'STOPPING…' : standby ? 'AUTO · STANDBY' :
-    running ? (paused ? 'AUTO · ENTRIES PAUSED' : 'AUTOTRADING ON') : 'AUTOTRADING OFF';
+    paused ? 'AUTO · ENTRIES PAUSED' : spreadBlocked ? 'AUTO · SPREAD WAIT' :
+    running ? 'AUTOTRADING ON' : 'AUTOTRADING OFF';
   b.className = 'badge ' + (running && !paused && !stopping ? 'open' : '');
   document.getElementById('startAutoBtn').disabled = running || !!r.emergency_shutdown || !mt5CanArmAutodriver;
   document.getElementById('pauseEntriesBtn').disabled = !running || paused || stopping;
@@ -1855,10 +1857,13 @@ function renderRunner(r) {
   const stats = `Cycles: ${r.cycles_completed || 0} · Opened: ${r.trades_executed || 0} · Rejected: ${r.trades_rejected || 0}`;
   const state = stopping ? 'Engine stopping after the current cycle · no new entries will be submitted'
     : !running ? 'Engine stopped'
-    : standby ? 'Autodrader armed · waiting for fresh XAUUSD quote and M1 data · no entries or position mutations until ready'
-    : paused ? 'Engine running · new entries paused · open positions still managed'
+    : standby ? 'Autodrader armed · waiting for fresh XAUUSD quote and M1 data · no position mutations until fresh data return'
+    : paused ? 'Engine running · new entries paused · existing positions continue to be managed'
+    : spreadBlocked ? 'Autodrader running · existing positions continue to be managed · new entries blocked by spread'
     : 'Engine running continuously · autonomous entries and position management active';
-  const waitDetail = standby && r.market_data_wait_reason ? ` · ${r.market_data_wait_reason}` : '';
+  const waitDetail = standby && r.market_data_wait_reason ? ` · ${r.market_data_wait_reason}`
+    : paused && r.entry_scanning_pause_reason ? ` · ${r.entry_scanning_pause_reason}`
+    : spreadBlocked && r.spread_block_reason ? ` · ${r.spread_block_reason}` : '';
   document.getElementById('runnerStats').textContent = state + ' · ' + stats + waitDetail + (r.last_error && !waitDetail ? ` · ${r.last_error}` : '');
   const radar = r.strategy_brain || {};
   const health = radar.scanner_health || {};

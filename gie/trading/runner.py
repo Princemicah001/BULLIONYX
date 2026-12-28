@@ -64,6 +64,9 @@ class RunnerStatus:
     market_data_ready: bool = False
     waiting_for_market_data: bool = False
     market_data_wait_reason: str | None = None
+    market_spread_points: float | None = None
+    spread_entry_blocked: bool = False
+    spread_block_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -84,6 +87,9 @@ class RunnerStatus:
             "market_data_ready": self.market_data_ready,
             "waiting_for_market_data": self.waiting_for_market_data,
             "market_data_wait_reason": self.market_data_wait_reason,
+            "market_spread_points": self.market_spread_points,
+            "spread_entry_blocked": self.spread_entry_blocked,
+            "spread_block_reason": self.spread_block_reason,
             "last_signals": self.last_signals,
             "strategy_brain": self.strategy_brain,
             "scan_interval_seconds": self.scan_interval_seconds,
@@ -274,20 +280,25 @@ class AutonomousTrader:
         return True, sorted(set(fresh_keys))
 
     async def _market_data_wait_reason(self) -> str | None:
-        """Gate autonomous XAUUSD analysis until executable quote and M1 data are fresh.
+        """Check whether XAUUSD quote and M1 data are fresh enough to manage positions.
 
-        An armed MT5 demo runner may remain alive through broker maintenance
-        windows. This method is a standby gate, never a freshness bypass:
-        no strategy scan, position mutation or entry is allowed while it
-        returns a reason. Broker/order-level quote checks remain in force.
+        A wide spread blocks new entries but does not make a fresh quote stale.
+        Position monitoring therefore continues when quote/M1 data are fresh;
+        entry spread limits are enforced separately before entry submission
+        and again inside ExecutionEngine.
         """
         if not (self.auto_execute and self.settings.broker_type == "mt5_demo"):
             self.status.market_data_ready = True
             self.status.waiting_for_market_data = False
             self.status.market_data_wait_reason = None
+            self.status.market_spread_points = None
+            self.status.spread_entry_blocked = False
+            self.status.spread_block_reason = None
             return None
 
         reason = None
+        spread_points = None
+        spread_reason = None
         now = datetime.now(timezone.utc)
         try:
             quote = await self.broker.get_price("XAUUSD")
@@ -303,11 +314,14 @@ class AutonomousTrader:
                     f"XAUUSD quote is stale ({quote_age:.1f}s old; "
                     f"maximum {maximum_quote_age:.1f}s)."
                 )
-            elif quote.spread_points > float(self.settings.max_spread_points):
-                reason = (
-                    f"XAUUSD spread is {quote.spread_points:.1f} points; "
-                    f"maximum permitted spread is {float(self.settings.max_spread_points):.1f}."
-                )
+            else:
+                spread_points = float(quote.spread_points)
+                maximum_spread = float(self.settings.max_spread_points)
+                if spread_points > maximum_spread:
+                    spread_reason = (
+                        f"XAUUSD spread is {spread_points:.1f} points; "
+                        f"maximum permitted is {maximum_spread:.1f}."
+                    )
         except Exception as exc:
             reason = f"Fresh XAUUSD quote unavailable: {type(exc).__name__}: {exc}"
 
@@ -336,6 +350,9 @@ class AutonomousTrader:
         self.status.market_data_ready = reason is None
         self.status.waiting_for_market_data = reason is not None
         self.status.market_data_wait_reason = reason
+        self.status.market_spread_points = spread_points
+        self.status.spread_entry_blocked = spread_reason is not None and reason is None
+        self.status.spread_block_reason = spread_reason if reason is None else None
         if reason:
             self.status.last_error = reason
         elif previous_wait_reason and self.status.last_error == previous_wait_reason:
@@ -1572,6 +1589,22 @@ class AutonomousTrader:
                 cycle_summary["position_management"] = (
                     "still_active" if self.auto_execute else "skipped_read_only_dry_run"
                 )
+                self.status.cycles_completed += 1
+                self.status.last_cycle_at = now.isoformat()
+                return cycle_summary
+
+            # A wide but fresh quote is not a market-data outage. Existing
+            # XAUUSD positions have already passed through monitor_positions()
+            # above; block only new entries while the spread exceeds its cap.
+            if (
+                self.auto_execute
+                and self.settings.broker_type == "mt5_demo"
+                and self.status.spread_entry_blocked
+            ):
+                cycle_summary["entry_scanning"] = "paused_by_spread"
+                cycle_summary["entry_pause_reason"] = self.status.spread_block_reason
+                cycle_summary["spread_points"] = self.status.market_spread_points
+                cycle_summary["position_management"] = "still_active"
                 self.status.cycles_completed += 1
                 self.status.last_cycle_at = now.isoformat()
                 return cycle_summary

@@ -390,4 +390,9 @@ def test_autodriver_can_arm_in_standby_but_waits_for_fresh_quote_and_m1():
     assert "waiting_for_market_data" in runner
     assert "Fresh XAUUSD M1 data unavailable" in runner
     assert "entries_enabled" in runner
-    assert "no entries or position mutations until ready" in html
+    assert "spread_entry_blocked" in runner
+    assert '"paused_by_spread"' in runner
+    assert "spreadBlocked" in html
+    assert "AUTO · SPREAD WAIT" in html
+    assert "existing positions continue to be managed" in html
+    assert "no position mutations until fresh data return" in html

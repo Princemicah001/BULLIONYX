@@ -1121,6 +1121,8 @@ async def runner_start(req: RunnerStartRequest):
     settings = get_settings()
     journal = get_journal()
     market_wait_reason: str | None = None
+    spread_wait_reason: str | None = None
+    market_spread_points: float | None = None
 
     # Apply the demo profile before constructing the runner. get_runner()
     # otherwise creates it with auto_execute=False, which skips the profile
@@ -1203,15 +1205,19 @@ async def runner_start(req: RunnerStartRequest):
                 raise RuntimeError("Broker has disabled trading on XAUUSD.")
 
             market_wait_reason = None
+            spread_wait_reason = None
+            market_spread_points = None
             try:
                 quote = await runner.broker.get_price("XAUUSD")
                 if quote.is_stale(settings.max_tick_age_seconds):
                     market_wait_reason = "XAUUSD quote is stale."
-                elif quote.spread_points > settings.max_spread_points:
-                    market_wait_reason = (
-                        f"XAUUSD spread is {quote.spread_points:.1f} points; "
-                        f"maximum permitted is {settings.max_spread_points:.1f}."
-                    )
+                else:
+                    market_spread_points = float(quote.spread_points)
+                    if market_spread_points > settings.max_spread_points:
+                        spread_wait_reason = (
+                            f"XAUUSD spread is {market_spread_points:.1f} points; "
+                            f"maximum permitted is {settings.max_spread_points:.1f}."
+                        )
             except Exception as exc:
                 market_wait_reason = (
                     f"Waiting for a fresh XAUUSD quote: {type(exc).__name__}: {exc}"
@@ -1341,7 +1347,9 @@ async def runner_start(req: RunnerStartRequest):
                 "message": (
                     f"Verified demo account {account.server}; XAUUSD instrument permissions; "
                     f"broker history={candle_counts}; market_data={'ready' if market_wait_reason is None else 'standby'}; "
-                    f"standby_reason={market_wait_reason or 'none'}; execution mode={ai_preflight.get('status')}. "
+                    f"market_wait_reason={market_wait_reason or 'none'}; "
+                    f"spread_points={market_spread_points}; spread_entry_block={spread_wait_reason or 'none'}; "
+                    f"execution mode={ai_preflight.get('status')}. "
                     "The deterministic Strategy Brain sends fresh active TRIGGERED chart candidates directly "
                     "through MT5 demo execution; Groq is not required for entries. "
                     "Every order still passes live quote, position sizing, spread, slippage, news, duplicate "
@@ -1411,6 +1419,9 @@ async def runner_start(req: RunnerStartRequest):
     runner.status.market_data_ready = market_wait_reason is None
     runner.status.waiting_for_market_data = market_wait_reason is not None
     runner.status.market_data_wait_reason = market_wait_reason
+    runner.status.market_spread_points = market_spread_points
+    runner.status.spread_entry_blocked = spread_wait_reason is not None and market_wait_reason is None
+    runner.status.spread_block_reason = spread_wait_reason if market_wait_reason is None else None
     runner.status.last_error = market_wait_reason
     runner.status.broker_connected = await runner.broker.is_connected()
     runner.start_background()
