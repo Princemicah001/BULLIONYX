@@ -56,6 +56,11 @@ class RunnerStatus:
     scan_interval_seconds: float = 1.0
     max_concurrent_positions: int = 2
     active_xauusd_positions: int = 0
+    actual_scan_interval_seconds: float | None = None
+    last_scan_duration_seconds: float | None = None
+    radar_scan_count: int = 0
+    actual_cycle_interval_seconds: float | None = None
+    last_cycle_duration_seconds: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +83,11 @@ class RunnerStatus:
             "scan_interval_seconds": self.scan_interval_seconds,
             "max_concurrent_positions": self.max_concurrent_positions,
             "active_xauusd_positions": self.active_xauusd_positions,
+            "actual_scan_interval_seconds": self.actual_scan_interval_seconds,
+            "last_scan_duration_seconds": self.last_scan_duration_seconds,
+            "radar_scan_count": self.radar_scan_count,
+            "actual_cycle_interval_seconds": self.actual_cycle_interval_seconds,
+            "last_cycle_duration_seconds": self.last_cycle_duration_seconds,
         }
 
 
@@ -148,6 +158,9 @@ class AutonomousTrader:
         self._brain_candles: dict[str, list[Any]] = {}
         self._brain_last_bucket: dict[str, int] = {}
         self._brain_last_fetch_at: dict[str, datetime] = {}
+        self._last_brain_scan_started_monotonic: float | None = None
+        self._radar_scanner_active = False
+        self._radar_scan_task: asyncio.Task | None = None
         self._session_lock_handle = None
         self.status = RunnerStatus(
             mode=self.mode,
@@ -258,6 +271,13 @@ class AutonomousTrader:
         from .strategy_outcomes import advance_strategy_outcomes
 
         now = datetime.now(timezone.utc)
+        scan_started = asyncio.get_running_loop().time()
+        previous_scan_started = self._last_brain_scan_started_monotonic
+        if previous_scan_started is not None:
+            self.status.actual_scan_interval_seconds = round(
+                max(0.0, scan_started - previous_scan_started), 3
+            )
+        self._last_brain_scan_started_monotonic = scan_started
         refresh_errors: dict[str, str] = {}
         counts = {"M5": 240, "M15": 240, "H1": 240, "H4": 240, "D1": 240}
         for timeframe, count in counts.items():
@@ -289,9 +309,40 @@ class AutonomousTrader:
                 spread_price=float(price.spread_price),
                 max_scalp_spread_price=scalp_cap,
             )
+            evaluations = result.get("strategy_evaluations", {})
+            data_gaps = {
+                sid: item.get("reason", "Strategy input data is unavailable.")
+                for sid, item in evaluations.items()
+                if isinstance(item, dict) and item.get("state") == "DATA_UNAVAILABLE"
+            } if isinstance(evaluations, dict) else {}
+            evaluation_counts: dict[str, int] = {}
+            for item in evaluations.values() if isinstance(evaluations, dict) else []:
+                if isinstance(item, dict):
+                    key = str(item.get("state", "UNKNOWN"))
+                    evaluation_counts[key] = evaluation_counts.get(key, 0) + 1
+            available_bar_count = sum(
+                len(rows) for rows in result.get("normalized_bars", {}).values()
+            ) if isinstance(result.get("normalized_bars"), dict) else sum(
+                int(item.get("closed_bars", 0))
+                for item in result.get("data_coverage", {}).values()
+                if isinstance(item, dict)
+            )
+            scan_duration = round(
+                max(0.0, asyncio.get_running_loop().time() - scan_started), 3
+            )
+            self.status.last_scan_duration_seconds = scan_duration
+            self.status.radar_scan_count += 1
+            scanner_status = (
+                "healthy" if not refresh_errors and not data_gaps
+                else ("degraded" if available_bar_count else "unavailable")
+            )
             result["scanner_health"] = {
-                "status": "healthy" if not refresh_errors else ("degraded" if self._brain_candles else "unavailable"),
+                "status": scanner_status,
                 "last_scan_at": now.isoformat(),
+                "scan_duration_seconds": scan_duration,
+                "actual_scan_interval_seconds": self.status.actual_scan_interval_seconds,
+                "strategy_evaluation_counts": evaluation_counts,
+                "strategy_data_gaps": data_gaps,
                 "last_quote_at": price.timestamp.isoformat(),
                 "quote_age_seconds": round(max(0.0, (now - price.timestamp).total_seconds()), 2),
                 "spread_price": float(price.spread_price),
@@ -339,6 +390,9 @@ class AutonomousTrader:
                 "catalogue_size": result.get("catalogue_size", 0),
                 "active_rule_count": result.get("active_rule_count", 0),
                 "candidate_count": len(result.get("candidates", [])),
+                "strategy_evaluations": evaluations,
+                "strategy_evaluation_counts": evaluation_counts,
+                "strategy_data_gaps": data_gaps,
                 "armed_count": sum(1 for item in result.get("candidates", []) if item.get("state") == "ARMED"),
                 "triggered_count": sum(1 for item in result.get("candidates", []) if item.get("state") == "TRIGGERED"),
                 "realized_volatility_regime": result.get("realized_volatility_regime", {}),
@@ -380,16 +434,41 @@ class AutonomousTrader:
                 })
             return result
         except Exception as exc:
+            self.status.last_scan_duration_seconds = round(
+                max(0.0, asyncio.get_running_loop().time() - scan_started), 3
+            )
             log.warning("XAUUSD strategy brain scan failed: %s", exc, exc_info=True)
             health = {
                 "status": "unavailable",
                 "last_scan_at": now.isoformat(),
+                "scan_duration_seconds": self.status.last_scan_duration_seconds,
+                "actual_scan_interval_seconds": self.status.actual_scan_interval_seconds,
                 "refresh_errors": refresh_errors,
                 "error": f"{type(exc).__name__}: {exc}"[:500],
             }
             self.journal.set_state("xau_strategy_brain_health", health)
             self.status.strategy_brain = {"scanner_health": health, "orders_submitted": False}
             return None
+
+    async def _strategy_radar_poll_loop(self) -> None:
+        """Keep XAUUSD radar polling on its own one-second cadence."""
+        target_interval = max(0.1, float(self.poll_seconds))
+        loop = asyncio.get_running_loop()
+        while not self._stop_event.is_set():
+            started = loop.time()
+            try:
+                await self._scan_strategy_brain()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.exception("Independent XAUUSD radar poll failed: %s", exc)
+            remaining = max(0.0, target_interval - (loop.time() - started))
+            if remaining <= 0:
+                continue
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                pass
 
     async def _review_ai_positions(
         self,
@@ -575,9 +654,18 @@ class AutonomousTrader:
             # are not eligible for execution.
             if timeframe != str(definition.get("tf", "")).upper():
                 continue
-            tf_coverage = coverage.get(timeframe, {}) if isinstance(coverage, dict) else {}
-            if not isinstance(tf_coverage, dict) or not tf_coverage.get("ready"):
-                continue
+            evaluations = brain.get("strategy_evaluations", {})
+            strategy_evaluation = (
+                evaluations.get(strategy_id) if isinstance(evaluations, dict) else None
+            )
+            if isinstance(strategy_evaluation, dict):
+                if strategy_evaluation.get("data_ready") is not True:
+                    continue
+            else:
+                # Compatibility with older persisted radar states and test fixtures.
+                tf_coverage = coverage.get(timeframe, {}) if isinstance(coverage, dict) else {}
+                if not isinstance(tf_coverage, dict) or not tf_coverage.get("ready"):
+                    continue
             fetched_at = last_fetch.get(timeframe) if isinstance(last_fetch, dict) else None
             try:
                 fetched_stamp = datetime.fromisoformat(str(fetched_at).replace("Z", "+00:00"))
@@ -962,9 +1050,10 @@ class AutonomousTrader:
             await self.broker.connect()
         self.status.broker_connected = await self.broker.is_connected()
 
-        # Strategy radar runs independently of the slower LLM review timer.
-        # It scans completed broker bars, persists transitions and never places orders.
-        await self._scan_strategy_brain()
+        # The persistent runner may host a dedicated one-second radar task.
+        # Direct run_cycle() callers retain the inline scan for compatibility.
+        if not getattr(self, "_radar_scanner_active", False):
+            await self._scan_strategy_brain()
 
         now = datetime.now(timezone.utc)
         cycle_summary: dict[str, Any] = {
@@ -1538,6 +1627,8 @@ class AutonomousTrader:
         self.status.started_at = datetime.now(timezone.utc).isoformat()
         results: list[dict[str, Any]] = []
         gdelt_task: asyncio.Task | None = None
+        radar_scan_task: asyncio.Task | None = None
+        previous_cycle_started_monotonic: float | None = None
 
         try:
             if self.settings.ai_trader_enabled:
@@ -1576,11 +1667,33 @@ class AutonomousTrader:
 
             cycles = 0
             while not self._stop_event.is_set():
-                cycle_started_monotonic = asyncio.get_running_loop().time()
+                loop = asyncio.get_running_loop()
+                cycle_started_monotonic = loop.time()
+                if previous_cycle_started_monotonic is not None:
+                    self.status.actual_cycle_interval_seconds = round(
+                        max(0.0, cycle_started_monotonic - previous_cycle_started_monotonic), 3
+                    )
+                previous_cycle_started_monotonic = cycle_started_monotonic
                 try:
                     if not await self.broker.is_connected():
                         await self.broker.connect()
                     self.status.broker_connected = await self.broker.is_connected()
+                    if (
+                        radar_scan_task is None
+                        and self.auto_execute
+                        and self.settings.broker_type == "mt5_demo"
+                        and getattr(self.settings, "autonomous_strategy_radar_execution", False)
+                    ):
+                        # Seed the first snapshot before the execution cycle, then
+                        # keep updating candle transitions independently of slower
+                        # position management/account/risk work.
+                        self._radar_scanner_active = True
+                        await self._scan_strategy_brain()
+                        radar_scan_task = asyncio.create_task(
+                            self._strategy_radar_poll_loop(),
+                            name="bullionyx-xauusd-radar-poll",
+                        )
+                        self._radar_scan_task = radar_scan_task
                     result = await self.run_cycle()
                 except Exception as exc:
                     log.exception("Autonomous loop connection/cycle error: %s", exc)
@@ -1589,6 +1702,9 @@ class AutonomousTrader:
                     self.status.last_error = f"{type(exc).__name__}: {exc}"
                     result = {"status": "error", "error": self.status.last_error}
 
+                self.status.last_cycle_duration_seconds = round(
+                    max(0.0, asyncio.get_running_loop().time() - cycle_started_monotonic), 3
+                )
                 results.append(result)
                 if len(results) > 200:
                     del results[:-200]
@@ -1640,6 +1756,17 @@ class AutonomousTrader:
         finally:
             # Each cleanup stage is isolated so a journal/Groq/broker error
             # cannot prevent lock release or the remaining safety cleanup.
+            if radar_scan_task is not None:
+                radar_scan_task.cancel()
+                try:
+                    await radar_scan_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    log.exception("Independent XAUUSD radar poll failed during shutdown")
+            self._radar_scanner_active = False
+            self._radar_scan_task = None
+
             if gdelt_task is not None:
                 gdelt_task.cancel()
                 try:
