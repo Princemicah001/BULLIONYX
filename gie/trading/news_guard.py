@@ -19,6 +19,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 
+BLS_ICS_URL = "https://www.bls.gov/schedule/news_release/bls.ics"  # Legacy parser compatibility; not fetched.
 BLS_SCHEDULE_URL = "https://www.bls.gov/schedule/{year}/home.htm"
 BEA_FULL_URL = "https://www.bea.gov/news/schedule/full"
 BEA_NEXT_URL = "https://www.bea.gov/news/schedule/next-year"
