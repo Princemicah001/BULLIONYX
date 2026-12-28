@@ -40,6 +40,9 @@ def test_dashboard_refresh_is_independent_when_market_price_is_unavailable():
     assert "Quote unavailable · market may be closed or data stale" in html
     assert "Stream connected · waiting for a fresh XAUUSD tick" in html
     assert "if (m.type === 'error')" in html
+    assert "m.type === 'tick' && m.price" in html
+    assert "m.type === 'tick' && m.runner" in html
+    assert "Market stream update unavailable" in html
     assert "Live · MT5 quote stream" in html
     assert "Market stream disconnected · reconnecting" in html
     assert "const [h, acc, px, pos, props, journal, perf, run] = values;" in html
