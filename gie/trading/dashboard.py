@@ -472,7 +472,12 @@ async def health():
 
 @dashboard_app.get("/api/v1/connection")
 async def connection_status():
-    """Verify the logged-in MT5 terminal, demo identity and live XAUUSD feed."""
+    """Report terminal/account linkage separately from live XAUUSD feed readiness.
+
+    A stale market tick must degrade market readiness, not hide a successfully
+    authenticated terminal or take the dashboard and its supervisor offline.
+    All execution paths continue to require a fresh quote.
+    """
     settings = get_settings()
     broker = await get_broker()
     connected = await broker.is_connected()
@@ -515,10 +520,8 @@ async def connection_status():
         await _require_expected_demo_server(broker)
         if isinstance(broker, MT5Broker):
             _ensure_dashboard_mt5_sync_task()
+
         account = await broker.get_account()
-        # MockBroker supports read-only dashboard telemetry in tests and local
-        # previews. It must never be represented as a verified MT5 session or
-        # become eligible for broker execution.
         is_real_mt5 = isinstance(broker, MT5Broker)
         terminal = (
             await broker.get_terminal_status()
@@ -532,10 +535,6 @@ async def connection_status():
                 "build": 0,
             }
         )
-        quote = await broker.get_price(settings.mt5_symbol)
-        spec = await broker.get_instrument_spec(settings.mt5_symbol)
-        bars = await broker.get_candles(settings.mt5_symbol, timeframe="M1", count=2)
-        quote_fresh = not quote.is_stale(settings.max_tick_age_seconds)
 
         account_server_verified = (
             settings.broker_type == "mt5_demo"
@@ -544,7 +543,87 @@ async def connection_status():
         )
         terminal_connected = bool(terminal.get("connected"))
         login_verified = bool(account.login)
-        market_data_verified = bool(quote_fresh and bars)
+        terminal_trade_allowed = bool(terminal.get("trade_allowed"))
+        terminal_tradeapi_disabled = bool(terminal.get("tradeapi_disabled", True))
+
+        # Publish the identity and terminal facts before reading market data.
+        # get_price() deliberately raises for stale ticks, so doing this later
+        # made a connected account look indistinguishable from a dead terminal.
+        result.update({
+            "status": "degraded",
+            "login_verified": login_verified,
+            "terminal_connected": terminal_connected,
+            "terminal_trade_allowed": terminal_trade_allowed,
+            "terminal_tradeapi_disabled": terminal_tradeapi_disabled,
+            "account_server_verified": account_server_verified,
+            "demo_mode_verified": settings.broker_type == "mt5_demo",
+            "account": {
+                "login_suffix": str(account.login)[-4:],
+                "server": account.server,
+                "currency": account.currency,
+                "balance": account.balance,
+                "equity": account.equity,
+                "trade_allowed": account.trade_allowed,
+            },
+            "terminal": {
+                "connected": terminal_connected,
+                "trade_allowed": terminal_trade_allowed,
+                "tradeapi_disabled": terminal_tradeapi_disabled,
+                "name": terminal.get("name", ""),
+                "company": terminal.get("company", ""),
+                "build": terminal.get("build", 0),
+            },
+        })
+
+        spec = await broker.get_instrument_spec(settings.mt5_symbol)
+        quote = None
+        quote_error = None
+        quote_age_seconds = None
+        quote_fresh = False
+        try:
+            quote = await broker.get_price(settings.mt5_symbol)
+            quote_age_seconds = (datetime.now(timezone.utc) - quote.timestamp).total_seconds()
+            quote_fresh = (
+                quote_age_seconds >= -5.0
+                and quote_age_seconds <= float(settings.max_tick_age_seconds)
+            )
+            if not quote_fresh:
+                quote_error = (
+                    f"XAUUSD quote is not fresh ({quote_age_seconds:.1f}s old; "
+                    f"maximum {float(settings.max_tick_age_seconds):.1f}s)."
+                )
+        except Exception as exc:
+            quote_error = f"{type(exc).__name__}: {exc}"
+
+        # Historical M1 bars remain useful for the dashboard while the market
+        # is closed. They are never sufficient for session_ready or execution.
+        bars = []
+        bars_error = None
+        latest_bar_age_seconds = None
+        bars_fresh = False
+        try:
+            bars = await broker.get_candles(
+                settings.mt5_symbol,
+                timeframe="M1",
+                count=2,
+                allow_stale=True,
+            )
+            if bars:
+                latest_bar_age_seconds = (
+                    datetime.now(timezone.utc) - bars[-1].timestamp
+                ).total_seconds()
+                maximum_bar_age = (
+                    timeframe_to_minutes("M1") * 60.0
+                    + float(settings.max_tick_age_seconds)
+                )
+                bars_fresh = (
+                    latest_bar_age_seconds >= -5.0
+                    and latest_bar_age_seconds <= maximum_bar_age
+                )
+        except Exception as exc:
+            bars_error = f"{type(exc).__name__}: {exc}"
+
+        market_data_verified = bool(quote_fresh and bars_fresh)
         session_ready = bool(
             connected
             and market_data_verified
@@ -561,15 +640,22 @@ async def connection_status():
                 )
             )
         )
-        terminal_trade_allowed = bool(terminal.get("trade_allowed"))
-        terminal_tradeapi_disabled = bool(terminal.get("tradeapi_disabled", True))
+
         execution_blockers: list[str] = []
         if settings.broker_type == "mock" or not is_real_mt5:
             execution_blockers.append(
                 "Mock broker telemetry is read-only; a verified MT5 demo adapter is required for trading"
             )
-        if not session_ready:
-            execution_blockers.append("MT5 demo account, terminal login or fresh XAUUSD data is not synchronized")
+        if not account_server_verified and settings.broker_type == "mt5_demo":
+            execution_blockers.append("The connected account does not match the configured MT5 demo server")
+        if not terminal_connected and is_real_mt5:
+            execution_blockers.append("MT5 terminal is not connected to its trade server")
+        if not login_verified:
+            execution_blockers.append("MT5 account login is not verified")
+        if not quote_fresh:
+            execution_blockers.append("A fresh executable XAUUSD quote is unavailable")
+        if not bars_fresh:
+            execution_blockers.append("Fresh XAUUSD M1 market data is unavailable")
         if not account.trade_allowed:
             execution_blockers.append("MT5 account trade permission is disabled")
         if not terminal_trade_allowed:
@@ -590,6 +676,7 @@ async def connection_status():
             execution_blockers.append("REQUIRE_HUMAN_APPROVAL must be false for unattended execution")
         if result["emergency_shutdown"]:
             execution_blockers.append("Emergency shutdown is active")
+
         trading_ready = bool(
             is_real_mt5
             and settings.broker_type == "mt5_demo"
@@ -605,39 +692,19 @@ async def connection_status():
             ),
             "session_ready": session_ready,
             "system_linked": session_ready,
-            "login_verified": login_verified,
-            "terminal_connected": terminal_connected,
-            "terminal_trade_allowed": terminal_trade_allowed,
-            "terminal_tradeapi_disabled": terminal_tradeapi_disabled,
-            "account_server_verified": account_server_verified,
             "market_data_verified": market_data_verified,
-            "demo_mode_verified": settings.broker_type == "mt5_demo",
             "trading_ready": trading_ready,
-            "account": {
-                "login_suffix": str(account.login)[-4:],
-                "server": account.server,
-                "currency": account.currency,
-                "balance": account.balance,
-                "equity": account.equity,
-                "trade_allowed": account.trade_allowed,
-            },
-            "terminal": {
-                "connected": terminal_connected,
-                "trade_allowed": terminal_trade_allowed,
-                "tradeapi_disabled": terminal_tradeapi_disabled,
-                "name": terminal.get("name", ""),
-                "company": terminal.get("company", ""),
-                "build": terminal.get("build", 0),
-            },
             "market": {
-                "symbol": quote.symbol,
-                "bid": quote.bid,
-                "ask": quote.ask,
-                "mid": quote.mid,
-                "spread_price": quote.spread_price,
-                "spread_points": quote.spread_points,
-                "quote_time": quote.timestamp.isoformat(),
+                "symbol": quote.symbol if quote else settings.mt5_symbol,
+                "bid": quote.bid if quote else None,
+                "ask": quote.ask if quote else None,
+                "mid": quote.mid if quote else None,
+                "spread_price": quote.spread_price if quote else None,
+                "spread_points": quote.spread_points if quote else None,
+                "quote_time": quote.timestamp.isoformat() if quote else None,
+                "quote_age_seconds": round(quote_age_seconds, 2) if quote_age_seconds is not None else None,
                 "quote_stale": not quote_fresh,
+                "quote_error": quote_error,
                 "digits": spec.digits,
                 "point": spec.point,
                 "tick_size": spec.tick_size,
@@ -647,15 +714,29 @@ async def connection_status():
                 "lot_step": spec.lot_step,
                 "trade_allowed": spec.trade_allowed,
                 "one_minute_candles": len(bars),
+                "latest_bar_age_seconds": (
+                    round(latest_bar_age_seconds, 2)
+                    if latest_bar_age_seconds is not None else None
+                ),
+                "bars_fresh": bars_fresh,
+                "bars_error": bars_error,
             },
         })
+
         if not session_ready:
+            problems = [
+                item for item in (quote_error, bars_error) if item
+            ]
             result["last_error"] = (
-                "MT5 bridge is reachable, but terminal login, expected demo account, "
-                "or fresh XAUUSD market data has not completed."
+                "; ".join(problems)
+                if problems
+                else "MT5 terminal/account is connected, but fresh XAUUSD market data is not available."
             )
         elif not trading_ready:
-            result["last_error"] = "MT5 demo session is synchronized, but unattended execution is blocked: " + "; ".join(execution_blockers)
+            result["last_error"] = (
+                "MT5 demo session is synchronized, but unattended execution is blocked: "
+                + "; ".join(execution_blockers)
+            )
     except Exception as exc:
         result["status"] = "degraded"
         result["last_error"] = f"{type(exc).__name__}: {exc}"
