@@ -12,7 +12,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
-from .strategy_brain import CATALOG, SECONDS
+from .strategy_brain import CATALOG, SECONDS, SIGNAL_MAX_AGE_SECONDS
 
 ACTIVE_IDS = {
     str(item["id"]).upper()
@@ -187,7 +187,10 @@ def advance_strategy_outcomes(
                 seen_set.add(event_key)
                 continue
             age = (current - source_at).total_seconds()
-            if age < -5 or age > 2 * bar_seconds:
+            max_signal_age = SIGNAL_MAX_AGE_SECONDS.get(
+                timeframe, 2 * bar_seconds
+            )
+            if age < -5 or age > max_signal_age:
                 expired_signals += 1
                 seen.append(event_key)
                 seen_set.add(event_key)
@@ -222,7 +225,9 @@ def advance_strategy_outcomes(
                 seen.append(event_key)
                 seen_set.add(event_key)
                 continue
-            expiry_at = source_at + timedelta(seconds=2 * bar_seconds)
+            expiry_at = source_at + timedelta(
+                seconds=SIGNAL_MAX_AGE_SECONDS.get(timeframe, 2 * bar_seconds)
+            )
             if current >= expiry_at:
                 expired_signals += 1
                 seen.append(event_key)
