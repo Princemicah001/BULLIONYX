@@ -1799,8 +1799,86 @@ async function executeProp(id) {
   try { const r = await api('/execute', {method:'POST', body: JSON.stringify({proposal_id:id})}); toast(`Executed: ${r.status} ${r.broker_order_id || r.rejection_reason || ''}`, 'success'); refreshAll(); }
   catch (e) { toast(e.message, 'error'); }
 }
+let startConfirmResolver = null;
+
+function closeStartConfirm(confirmed = false) {
+  const modal = document.getElementById('startConfirmDialog');
+  if (!modal || modal.hidden) return;
+
+  modal.classList.remove('is-open');
+  modal.setAttribute('aria-hidden', 'true');
+  window.setTimeout(() => {
+    if (!modal.classList.contains('is-open')) modal.hidden = true;
+  }, 240);
+
+  const resolve = startConfirmResolver;
+  startConfirmResolver = null;
+  const trigger = document.getElementById('startAutoBtn');
+  if (trigger) trigger.focus({preventScroll:true});
+  if (resolve) resolve(Boolean(confirmed));
+}
+
+function requestStartConfirmation() {
+  if (startConfirmResolver) return Promise.resolve(false);
+
+  const modal = document.getElementById('startConfirmDialog');
+  const slider = document.getElementById('startConfirmSlider');
+  const track = document.getElementById('startConfirmTrack');
+  slider.value = '0';
+  slider.setAttribute('aria-valuetext', 'Not confirmed');
+  track.style.setProperty('--slide-progress', '0%');
+  track.classList.remove('is-moving');
+  modal.hidden = false;
+  modal.setAttribute('aria-hidden', 'false');
+
+  const confirmation = new Promise(resolve => { startConfirmResolver = resolve; });
+  requestAnimationFrame(() => {
+    modal.classList.add('is-open');
+    slider.focus({preventScroll:true});
+  });
+  return confirmation;
+}
+
+function updateStartConfirmSlider() {
+  const slider = document.getElementById('startConfirmSlider');
+  const track = document.getElementById('startConfirmTrack');
+  const progress = Math.max(0, Math.min(100, Number(slider.value) || 0));
+  track.style.setProperty('--slide-progress', progress + '%');
+  track.classList.toggle('is-moving', progress > 2);
+  slider.setAttribute(
+    'aria-valuetext',
+    progress >= 96 ? 'Ready to start' : progress + ' percent; slide fully right to confirm'
+  );
+  if (progress >= 96) {
+    slider.value = '100';
+    track.style.setProperty('--slide-progress', '100%');
+    closeStartConfirm(true);
+  }
+}
+
+document.getElementById('startConfirmSlider').addEventListener('input', updateStartConfirmSlider);
+document.addEventListener('keydown', event => {
+  const modal = document.getElementById('startConfirmDialog');
+  if (!modal || modal.hidden || !startConfirmResolver) return;
+
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeStartConfirm(false);
+    return;
+  }
+  if (event.key === 'Tab') {
+    const focusable = [...modal.querySelectorAll('button:not([disabled]), input:not([disabled])')];
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault(); first.focus();
+    }
+  }
+});
+
 async function startRunner() {
-  if (!window.confirm('Start continuous autonomous XAUUSD trading on the verified MT5 DEMO account? BULLIONYX will open and manage eligible positions under the configured risk limits until you stop automation.')) return;
+  if (!(await requestStartConfirmation())) return;
   const poll = Math.max(1, Math.min(60, parseFloat(document.getElementById('pollSec').value) || 10));
   const button = document.getElementById('startAutoBtn');
   button.disabled = true;
