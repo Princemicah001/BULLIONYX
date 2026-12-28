@@ -189,3 +189,66 @@ def test_s04_only_triggers_when_ema_alignment_is_newly_established():
         and item["transition"].endswith("->TRIGGERED")
         for item in second["transitions"]
     )
+
+
+    
+def test_spread_gated_rules_report_blocked_spread_instead_of_no_setup():
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    m5 = [
+        _bar(now - timedelta(minutes=5 * index))
+        for index in range(70, 0, -1)
+    ]
+    d1 = [
+        _bar(now - timedelta(days=2)),
+        _bar(now - timedelta(days=1)),
+    ]
+
+    result = brain.scan_strategy_brain(
+        {"M5": m5, "D1": d1},
+        now=now,
+        spread_price=0.50,
+        max_scalp_spread_price=0.20,
+    )
+
+    assert result["strategy_evaluations"]["S19"]["state"] == "BLOCKED_SPREAD"
+    assert result["strategy_evaluations"]["S19"]["data_ready"] is True
+    assert "0.500" in result["strategy_evaluations"]["S19"]["reason"]
+    assert "0.200" in result["strategy_evaluations"]["S19"]["reason"]
+
+
+def test_daily_trigger_remains_eligible_after_normal_weekend_gap(monkeypatch):
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    source_at = now - timedelta(days=4)
+    d1 = [
+        _bar(source_at - timedelta(days=209 - index))
+        for index in range(210)
+    ]
+    candidate = {
+        "strategy_id": "S01",
+        "strategy": "50/100 SMA crossover",
+        "direction": "sell",
+        "timeframe": "D1",
+        "state": "TRIGGERED",
+        "source_bar_at": source_at.isoformat(),
+        "reference_entry": 3000.0,
+        "reference_stop": 3020.0,
+        "reference_target": 2940.0,
+        "reference_risk_reward": 3.0,
+        "rationale": "Daily crossover test.",
+        "invalidation": "Above 3020.",
+        "data_source": "MT5 broker XAUUSD completed OHLC",
+        "is_order": False,
+    }
+    detail = {
+        "coverage": {},
+        "regime": {"label": "normal_realized_volatility", "risk_multiplier": 1.0},
+        "notes": [],
+    }
+    monkeypatch.setattr(brain, "_detect", lambda *args: ([candidate], detail))
+
+    result = brain.scan_strategy_brain({"D1": d1}, now=now)
+
+    s01 = next(item for item in result["candidates"] if item["strategy_id"] == "S01")
+    assert s01["state"] == "TRIGGERED"
+    assert s01["source_bar_at"] == source_at.isoformat()
+    assert result["strategy_evaluations"]["S01"]["data_ready"] is True
