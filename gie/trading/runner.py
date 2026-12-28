@@ -454,6 +454,17 @@ class AutonomousTrader:
                     "status": "warning",
                 })
 
+    @staticmethod
+    def _is_retryable_mt5_sync_rejection(reason: str | None) -> bool:
+        """Identify sync-health rejections that did not submit a broker order."""
+        text = str(reason or "").casefold()
+        return any(marker in text for marker in (
+            "mt5 history reconciliation is degraded",
+            "mt5 history sync has not completed",
+            "mt5 history sync is stale",
+            "mt5 history sync timestamp is invalid",
+        ))
+
     async def _execute_strategy_radar_candidates(
         self,
         account,
@@ -555,10 +566,46 @@ class AutonomousTrader:
                     str(candidate.get("source_bar_at", "")),
                     "TRIGGERED",
                 ))
-            # One attempt per candidate event and account. Uncertain broker
-            # outcomes are reconciled; the same bar is never replayed.
-            if event_key in event_history:
-                continue
+            # A broker-history sync rejection is transient. Retry this still-
+            # fresh candidate after a bounded delay once MT5 reconciliation has
+            # had another chance to complete. All ambiguous submissions remain
+            # permanently reserved for reconciliation and are never replayed.
+            previous_attempt = event_history.get(event_key)
+            if previous_attempt is not None:
+                if not isinstance(previous_attempt, dict):
+                    continue
+                previous_status = str(previous_attempt.get("status", ""))
+                previous_reason = str(previous_attempt.get("rejection_reason") or "")
+                prior_sync_block = (
+                    previous_status == "waiting_for_mt5_history_sync"
+                    or (
+                        previous_status == "rejected_risk"
+                        and self._is_retryable_mt5_sync_rejection(previous_reason)
+                    )
+                )
+                if not prior_sync_block:
+                    continue
+                retry_after = previous_attempt.get("retry_after_at")
+                if retry_after:
+                    try:
+                        retry_stamp = datetime.fromisoformat(str(retry_after).replace("Z", "+00:00"))
+                        if retry_stamp.tzinfo is None:
+                            retry_stamp = retry_stamp.replace(tzinfo=timezone.utc)
+                        if now < retry_stamp.astimezone(timezone.utc):
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                elif previous_attempt.get("attempted_at"):
+                    try:
+                        attempted = datetime.fromisoformat(
+                            str(previous_attempt["attempted_at"]).replace("Z", "+00:00")
+                        )
+                        if attempted.tzinfo is None:
+                            attempted = attempted.replace(tzinfo=timezone.utc)
+                        if (now - attempted.astimezone(timezone.utc)).total_seconds() < 60.0:
+                            continue
+                    except (TypeError, ValueError):
+                        continue
             ranking = candidate.get("performance_evidence", {})
             try:
                 score = float(ranking.get("ranking_score", 50.0)) if isinstance(ranking, dict) else 50.0
@@ -662,9 +709,21 @@ class AutonomousTrader:
                 account=account,
                 daily_loss_usd=daily_loss_usd,
             )
+            sync_retryable = (
+                record.status != TradeStatus.OPEN
+                and self._is_retryable_mt5_sync_rejection(record.rejection_reason)
+            )
             event_history[event_key] = {
-                "status": "opened" if record.status == TradeStatus.OPEN else record.status.value,
+                "status": (
+                    "waiting_for_mt5_history_sync"
+                    if sync_retryable
+                    else ("opened" if record.status == TradeStatus.OPEN else record.status.value)
+                ),
                 "attempted_at": now.isoformat(),
+                "retry_after_at": (
+                    (now + __import__("datetime").timedelta(seconds=60)).isoformat()
+                    if sync_retryable else None
+                ),
                 "strategy_id": candidate.get("strategy_id"),
                 "proposal_id": proposal.proposal_id,
                 "trade_id": record.trade_id,
