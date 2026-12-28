@@ -8,6 +8,7 @@ management, scalp max-hold exits, and manual closures.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -50,6 +51,17 @@ class ExecutionEngine:
         self.risk = RiskEngine(self.settings)
         self._pending_approvals: dict[str, TradeProposal] = {}
         self._auto_mode = bool(self.journal.get_state("auto_mode", False))
+
+    def _news_block_reason(self, proposal: TradeProposal, explicit_active: bool = False) -> str | None:
+        if self.settings.broker_type != "mt5_demo":
+            return None
+        from .news_guard import news_blackout_reason
+        return news_blackout_reason(
+            proposal=proposal,
+            journal=self.journal,
+            settings=self.settings,
+            explicitly_active=explicit_active,
+        )
 
     def _is_kill_switch_active(self) -> bool:
         return bool(
@@ -299,6 +311,12 @@ class ExecutionEngine:
             sync_reason = self._mt5_sync_block_reason()
             if sync_reason:
                 return await self._reject_execution(proposal, sync_reason)
+
+        # Final gate inside the execution engine: dashboard, runner, CLI and
+        # MCP callers cannot bypass this timestamped news assessment/calendar.
+        news_reason = self._news_block_reason(proposal, explicit_active=news_blackout_active)
+        if news_reason:
+            return await self._reject_execution(proposal, news_reason)
 
         if not self.broker:
             record = self._make_record(proposal, status=TradeStatus.FAILED, rejection_reason="No broker connected")
