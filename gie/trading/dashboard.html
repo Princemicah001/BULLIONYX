@@ -1939,7 +1939,6 @@ async function startRunner() {
   const poll = Math.max(1, Math.min(60, parseFloat(document.getElementById('pollSec').value) || 10));
   const button = document.getElementById('startAutoBtn');
   button.disabled = true;
-  button.disabled = true;
   const label = button.textContent;
   button.textContent = 'Preflight…';
   logEngineEvent('Start AutoTrading requested · verifying demo account, MT5 permissions and market data');
@@ -1965,7 +1964,11 @@ async function pauseRunner() {
     logEngineEvent('New entries paused · existing position management continues', 'success');
     await refreshAll();
     toast('New entries paused; position management continues');
-  } catch (e) { logEngineEvent('Pause failed: ' + e.message, 'error'); toast(e.message, 'error'); }
+  } catch (e) {
+    button.disabled = false;
+    logEngineEvent('Pause failed: ' + e.message, 'error');
+    toast(e.message, 'error');
+  }
 }
 async function resumeRunner() {
   const button = document.getElementById('resumeEntriesBtn');
@@ -1976,7 +1979,11 @@ async function resumeRunner() {
     logEngineEvent('XAUUSD entry scanning resumed subject to risk gates', 'success');
     await refreshAll();
     toast('Autonomous entry scanning resumed');
-  } catch (e) { logEngineEvent('Resume blocked: ' + e.message, 'error'); toast(e.message, 'error'); }
+  } catch (e) {
+    button.disabled = false;
+    logEngineEvent('Resume blocked: ' + e.message, 'error');
+    toast(e.message, 'error');
+  }
 }
 async function stopRunner() {
   if (!window.confirm('Stop autonomous trading? Existing positions remain open at MT5 with their current broker-side SL/TP.')) return;
