@@ -529,6 +529,7 @@ class AutonomousTrader:
             # Once reached, stop opening new trades for the remainder of the UTC day;
             # existing positions remain under the normal SL/TP and position manager.
             target_pct = float(getattr(self.settings, "daily_profit_target_pct", 0.0) or 0.0)
+            daily_loss_reference_equity = None
             if self.auto_execute and target_pct > 0 and account.equity > 0:
                 day_key = now.astimezone(timezone.utc).date().isoformat()
                 baseline_key = f"ai_daily_start_equity:{day_key}"
@@ -540,6 +541,7 @@ class AutonomousTrader:
                 if daily_start_equity <= 0:
                     daily_start_equity = float(account.equity)
                     self.journal.set_state(baseline_key, daily_start_equity)
+                daily_loss_reference_equity = daily_start_equity
 
                 target_equity = daily_start_equity * (1.0 + target_pct / 100.0)
                 already_reached = self.journal.get_state("ai_profit_target_reached_day", None) == day_key
@@ -581,6 +583,7 @@ class AutonomousTrader:
                 account=account,
                 daily_loss_usd=daily_loss,
                 peak_equity=peak_eq,
+                daily_loss_reference_equity=daily_loss_reference_equity,
             )
             if not can_trade:
                 # A realised daily-loss or equity-drawdown threshold blocks

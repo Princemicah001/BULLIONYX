@@ -325,6 +325,14 @@ class ExecutionEngine:
             all_positions = await self.broker.get_positions()
             pending_orders = await self.broker.get_orders(proposal.symbol)
             eff_daily_loss = daily_loss_usd if daily_loss_usd is not None else await self.journal.get_daily_loss_usd()
+            day_key = datetime.now(timezone.utc).date().isoformat()
+            baseline_raw = self.journal.get_state(f"ai_daily_start_equity:{day_key}", None)
+            try:
+                daily_loss_reference_equity = float(baseline_raw or 0.0)
+            except (TypeError, ValueError):
+                daily_loss_reference_equity = 0.0
+            if daily_loss_reference_equity <= 0:
+                daily_loss_reference_equity = float(live_account.equity)
             peak_eq = self.journal.update_peak_equity(live_account.equity)
 
             # Measure the proposal against the latest executable side of the quote.
@@ -366,6 +374,7 @@ class ExecutionEngine:
                 orders=pending_orders,
                 spread_points=eff_spread,
                 daily_loss_usd=eff_daily_loss,
+                daily_loss_reference_equity=daily_loss_reference_equity,
                 news_blackout_active=news_blackout_active,
                 existing_proposal_for_symbol=False,
                 spec=spec,

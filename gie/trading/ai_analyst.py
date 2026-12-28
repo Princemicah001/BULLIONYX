@@ -1774,7 +1774,6 @@ class AITradingAnalyst:
                 "max_spread_points":float(self.settings.max_spread_points),
                 "max_slippage_points":float(self.settings.max_slippage_points),
                 "mandatory_stop_loss":bool(self.settings.mandatory_stop_loss),
-                "minimum_model_conviction":float(self.settings.ai_min_confidence),
                 "maximum_stop_atr":float(self.settings.ai_max_stop_atr)},
         }
         def build_decision_prompt(payload: dict[str, Any]) -> str:

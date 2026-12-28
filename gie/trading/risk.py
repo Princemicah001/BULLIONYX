@@ -58,6 +58,7 @@ class RiskEngine:
         orders: list | None = None,
         spread_points: float | None = None,
         daily_loss_usd: float = 0.0,
+        daily_loss_reference_equity: float | None = None,
         news_blackout_active: bool = False,
         existing_proposal_for_symbol: bool = False,
         spec: InstrumentSpec | None = None,
@@ -75,7 +76,15 @@ class RiskEngine:
         ref_peak = max(float(peak_equity or equity), equity, 0.0)
         current_dd_pct = ((ref_peak - equity) / ref_peak * 100.0) if ref_peak > 0 else 0.0
         max_dd_pct = float(getattr(settings, "max_drawdown_pct", 10.0))
-        daily_loss_limit_usd = equity * (settings.max_daily_loss_pct / 100.0) if equity > 0 else 0.0
+        loss_reference_equity = (
+            float(daily_loss_reference_equity)
+            if daily_loss_reference_equity is not None and float(daily_loss_reference_equity) > 0
+            else equity
+        )
+        daily_loss_limit_usd = (
+            loss_reference_equity * (settings.max_daily_loss_pct / 100.0)
+            if loss_reference_equity > 0 else 0.0
+        )
 
         # --- Emergency shutdown (kill switch) ---
         if settings.emergency_shutdown:
@@ -406,6 +415,7 @@ class RiskEngine:
         account: BrokerAccount,
         daily_loss_usd: float = 0.0,
         peak_equity: float | None = None,
+        daily_loss_reference_equity: float | None = None,
     ) -> tuple[bool, str | None]:
         settings = self.settings
         if settings.emergency_shutdown:
@@ -415,7 +425,12 @@ class RiskEngine:
         if account.equity <= 0:
             return False, "Account equity is zero or negative"
         loss_mag = max(0.0, abs(daily_loss_usd)) if daily_loss_usd < 0 else max(0.0, daily_loss_usd)
-        daily_loss_limit = account.equity * (settings.max_daily_loss_pct / 100.0)
+        loss_reference_equity = (
+            float(daily_loss_reference_equity)
+            if daily_loss_reference_equity is not None and float(daily_loss_reference_equity) > 0
+            else float(account.equity)
+        )
+        daily_loss_limit = loss_reference_equity * (settings.max_daily_loss_pct / 100.0)
         if loss_mag >= daily_loss_limit:
             return False, f"Daily loss limit reached ({loss_mag:.2f} >= {daily_loss_limit:.2f} USD)"
         ref_peak = max(float(peak_equity or account.equity), account.equity)

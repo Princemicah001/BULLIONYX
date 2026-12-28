@@ -879,3 +879,34 @@ def test_strategy_confirmation_requires_fresh_trigger_in_same_direction():
 
     armed = {**trigger, "state": "ARMED"}
     assert DecisionEngine._matching_strategy_trigger([armed], "buy") is None
+
+
+
+def test_daily_loss_cap_uses_persisted_day_start_equity():
+    settings = _make_settings(
+        max_risk_per_trade_pct=15.0,
+        max_daily_loss_pct=75.0,
+    )
+    risk = RiskEngine(settings)
+    account = _make_account(equity=300.0)
+    proposal = _make_proposal(
+        entry=2650.0, sl=2640.0, tp=2665.0,
+        lots=0.01, risk_usd=10.0, rr=1.5,
+    )
+
+    result = risk.check_proposal(
+        proposal,
+        account,
+        daily_loss_usd=700.0,
+        daily_loss_reference_equity=1000.0,
+    )
+    assert result.daily_loss_limit_usd == pytest.approx(750.0)
+    assert result.passed is True
+
+    allowed, reason = risk.can_trade_today(
+        account,
+        daily_loss_usd=700.0,
+        daily_loss_reference_equity=1000.0,
+    )
+    assert allowed is True
+    assert reason is None
