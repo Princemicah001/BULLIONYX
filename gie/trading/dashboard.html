@@ -2107,6 +2107,7 @@ function connectWS() {
       return;
     }
     if (m.type === 'tick' && m.price && m.account) {
+      mt5SessionLinked = true;
       setConnected(true);
       document.getElementById('chartTitle').textContent = 'XAUUSD · Live market';
       document.getElementById('priceDisplay').textContent = m.price.mid.toFixed(2);
