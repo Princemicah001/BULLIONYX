@@ -567,6 +567,11 @@ class AutonomousTrader:
             timeframe = str(candidate.get("timeframe", "")).upper()
             if timeframe not in SECONDS:
                 continue
+            # A candidate must use the timeframe assigned to its active
+            # catalogue strategy; arbitrary strategy/timeframe combinations
+            # are not eligible for execution.
+            if timeframe != str(definition.get("tf", "")).upper():
+                continue
             tf_coverage = coverage.get(timeframe, {}) if isinstance(coverage, dict) else {}
             if not isinstance(tf_coverage, dict) or not tf_coverage.get("ready"):
                 continue
