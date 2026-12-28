@@ -6,20 +6,20 @@ The Strategy Brain is a deterministic XAUUSD setup radar. It broadens market cov
 
 It does not promise that every opportunity can be captured. A polling application cannot guarantee zero missed trades: terminal outages, broker disconnections, data-history gaps, price jumps, spread widening, network delay, market closure, order rejection and slippage remain possible. The engineering goal is to detect every eligible setup represented by the available broker feed, detect data gaps, retry safely and make signal transitions auditable.
 
-The radar is initially shadow-only. It does not send orders, approve proposals, change risk limits, enable live trading or bypass the AI analyst. Candidate entry, stop and target levels are reference calculations for subsequent analysis, not broker instructions.
+The radar detects candidates from completed MT5 XAUUSD candles. In the autonomous MT5 demo profile, a fresh TRIGGERED candidate is converted directly into a deterministic proposal without a Groq decision. The proposal uses the live executable quote, retains the structural stop, recalculates the target at a minimum 3R and then passes through the existing ExecutionEngine and RiskEngine checks. The radar cannot enable live trading or bypass demo-account, spread, margin, exposure, position-count, stop-loss or emergency-shutdown controls. ARMED candidates are never executable.
 
 ## Dataflow
 
     MT5 XAUUSD bid / ask and broker OHLC
                      |
                      v
-       Per-timeframe bar-boundary poller
-        M5 / M15 / H1 / H4 / D1
+       Independent one-second target poller
+        M5 / M15 / H1 / H4 / D1 candles
                      |
                      v
        Completed-bar and data-quality gate
-      UTC timestamps, freshness, OHLC sanity,
-       duplicate / stale / missing-bar checks
+      OHLC sanity, timeframe freshness and
+       per-strategy historical-data minimums
                      |
                      v
        25-rule deterministic strategy radar
@@ -29,19 +29,23 @@ The radar is initially shadow-only. It does not send orders, approve proposals, 
                      |
              persistent journal state
                      |
-                     v
-      Strategy radar activity / audit record
-                     |
-                     v
-        DecisionEngine adds fresh triggered
-            candidates to AI evidence
-                     |
-                     v
-        AI proposal + deterministic risk
-          + demo-only execution gates
-                     |
-                     v
-           MT5 demo execution only
+             +-------+-------+
+             |               |
+             v               v
+       Per-rule status   Fresh TRIGGERED
+       and data gaps     candidate queue
+                             |
+                             v
+                  Live quote + account + spec
+                             |
+                             v
+                  Deterministic 3R proposal
+                             |
+                             v
+                  ExecutionEngine + RiskEngine
+                             |
+                             v
+                    MT5 demo execution only
 
 The radar and market-intelligence refresh run separately from the LLM's scheduled review. RSS, FRED, BLS, CFTC and GDELT requests do not run inside the MT5 scanning loop. A slow or failed news request must not block candle evaluation.
 
@@ -49,12 +53,13 @@ The radar and market-intelligence refresh run separately from the LLM's schedule
 
 - Each timeframe is refreshed on its own time bucket. An M5 boundary does not require an H4 refresh.
 - The radar removes the forming candle. It uses only completed broker candles.
-- It validates positive finite OHLC values, candle structure, unique timestamps and freshness.
+- It validates positive finite OHLC values, candle structure, unique timestamps and freshness. Intraday bars use short timeframe-specific freshness limits; D1 history allows up to five calendar days so a valid pre-weekend or holiday session is not discarded on the next trading day.
 - It stores each strategy state in the trading journal.
 - A signal key contains strategy identifier, direction, timeframe and source-bar timestamp. Repeated polls of the same bar do not create duplicate trigger events.
 - ARMED candidates are visible before a completed trigger. TRIGGERED candidates include source timestamp, reference entry, stop, target, reward-to-risk and rationale.
 - A candidate expires when its source bar is no longer fresh. An old candidate is not reused as a new trade signal.
 - Missing or stale market data is a scanner-health problem, not a reason to manufacture a price or substitute an unrelated external feed.
+- Each of the 25 catalogue entries exposes an evaluation state and reason: TRIGGERED, ARMED, NO_SETUP, DATA_UNAVAILABLE, RESEARCH_ONLY, DATA_DEPENDENT or CONTEXT_ONLY. Readiness is evaluated against the minimum candle history required by that specific rule, not only a shared timeframe threshold.
 
 ## Strategy catalogue and implementation status
 
@@ -88,11 +93,11 @@ The catalogue contains 25 stable strategy identifiers. The first deterministic r
 | S24 | XAU/XAG cointegration / Ornstein-Uhlenbeck spread | Data-dependent | Silver price history, cointegration and stationarity validation |
 | S25 | Volatility-adaptive allocator | Context-only | Realized XAUUSD ATR percentile; explicitly not GVZ |
 
-“Active” means a rule is implemented for shadow candidate detection. It does not mean that the rule is profitable, calibrated or authorized for autonomous orders. Each strategy still needs realistic backtesting and forward validation.
+“Active” means a rule has deterministic candidate-detection logic and required broker candle inputs. Seventeen of the 25 entries are currently active. This does not mean that a rule is profitable, calibrated or independently validated. They still require realistic backtesting and forward validation.
 
 ## Candidate construction
 
-The radar computes a reference plan only when the rule has a defined direction and structural invalidation. Reference prices are anchored to completed-bar data and subsequently revalidated against the live broker quote. The DecisionEngine and existing execution/risk modules remain responsible for executable-side pricing, broker point value, contract size, lot normalization, stop validity, spread and margin checks.
+The radar computes a reference plan only when the rule has a defined direction and structural invalidation. Reference prices are anchored to completed-bar data and subsequently revalidated against the live broker quote. The deterministic proposal builder is responsible for executable-side pricing, broker point value, contract size, lot normalization, stop validity and minimum 3R target construction. ExecutionEngine and RiskEngine remain responsible for account verification, broker permissions, duplicate protection, spread, slippage, margin, total exposure, position limits and other final gates.
 
 No strategy may:
 - Remove or widen a broker-side stop without the existing deterministic execution rules.
@@ -102,13 +107,13 @@ No strategy may:
 - Treat model confidence as a statistically calibrated probability of winning.
 - Convert an ARMED state into an order.
 
-## Integration with the AI analyst
+## Autonomous demo execution
 
-Fresh TRIGGERED candidates are appended to the fundamental evidence supplied to the existing AI analyst. The evidence includes strategy ID, timeframe, direction, source-bar time, age, reference levels and rationale. Candidate evidence is explicitly labelled unvalidated. ARMED states are logged for the dashboard but are not represented as executable trade recommendations.
+In the current deterministic MT5 demo profile, fresh TRIGGERED candidates are proposed and executed without a Groq call. The candidate evidence includes strategy ID, timeframe, direction, source-bar time, reference levels and rationale. ARMED states remain watches and are never orders. Candidates must be fresh, match their catalogue timeframe, have strategy-specific data readiness and remain within one reference R of the live quote.
 
-The AI analyst remains the proposal decision-maker when AI trading is enabled. If it is unavailable, over quota, supplied with incomplete data or unable to verify required news context, the existing fail-safe NO_TRADE behaviour remains. No cached directional signal is reused as a substitute.
+Every proposal is still subject to the deterministic execution and risk pipeline. The proposal builder requires a USD account, a tradeable XAUUSD contract, fresh quote, valid structural stop, minimum 3R reward/risk and a lot size that does not exceed the configured per-trade risk budget. ExecutionEngine performs the final broker, synchronization, exposure, spread, slippage, news, margin, duplicate and demo-only checks. Groq availability is not required for this entry path, although it may affect the chat and other AI-assisted functions.
 
-The deterministic risk engine remains the final authority for position sizing and trade eligibility. Strategy radar volatility is contextual only and does not directly override the existing account risk settings.
+S04 emits a trigger only when its 20/50/190 EMA alignment is newly established. It does not create a new entry on every H1 close while the same EMA stack persists.
 
 ## Market-data and macro overlays
 
