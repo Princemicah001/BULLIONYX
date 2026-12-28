@@ -25,9 +25,10 @@ class StandbyExecution:
 
 
 class StandbyBroker:
-    def __init__(self, *, quote_error=None, candle_error=None):
+    def __init__(self, *, quote_error=None, candle_error=None, spread_points=12.0):
         self.quote_error = quote_error
         self.candle_error = candle_error
+        self.spread_points = spread_points
         self.connected = True
 
     async def is_connected(self):
@@ -42,7 +43,7 @@ class StandbyBroker:
             raise self.quote_error
         return SimpleNamespace(
             timestamp=datetime.now(timezone.utc),
-            spread_points=12.0,
+            spread_points=self.spread_points,
         )
 
     async def get_candles(self, symbol, timeframe, count=2):
@@ -122,3 +123,30 @@ async def test_market_data_recovery_clears_previous_standby_state():
     assert runner.status.waiting_for_market_data is False
     assert runner.status.market_data_wait_reason is None
     assert runner.status.last_error is None
+
+
+@pytest.mark.asyncio
+async def test_wide_fresh_spread_blocks_entries_without_marking_market_data_stale():
+    runner = build_runner(StandbyBroker(spread_points=59.0))
+
+    reason = await runner._market_data_wait_reason()
+
+    assert reason is None
+    assert runner.status.market_data_ready is True
+    assert runner.status.waiting_for_market_data is False
+    assert runner.status.market_spread_points == pytest.approx(59.0)
+    assert runner.status.spread_entry_blocked is True
+    assert "59.0 points" in runner.status.spread_block_reason
+
+
+def test_wide_spread_gate_runs_after_existing_position_management():
+    import inspect
+
+    source = inspect.getsource(AutonomousTrader.run_cycle)
+    monitor_at = source.index("await self.execution.monitor_positions()")
+    spread_gate_at = source.index('"paused_by_spread"')
+
+    assert monitor_at < spread_gate_at
+    assert '"position_management" = "still_active"' in source or (
+        'cycle_summary["position_management"] = "still_active"' in source
+    )
