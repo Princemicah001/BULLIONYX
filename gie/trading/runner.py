@@ -272,7 +272,7 @@ class AutonomousTrader:
 
         now = datetime.now(timezone.utc)
         scan_started = asyncio.get_running_loop().time()
-        previous_scan_started = self._last_brain_scan_started_monotonic
+        previous_scan_started = getattr(self, "_last_brain_scan_started_monotonic", None)
         if previous_scan_started is not None:
             self.status.actual_scan_interval_seconds = round(
                 max(0.0, scan_started - previous_scan_started), 3
@@ -321,8 +321,6 @@ class AutonomousTrader:
                     key = str(item.get("state", "UNKNOWN"))
                     evaluation_counts[key] = evaluation_counts.get(key, 0) + 1
             available_bar_count = sum(
-                len(rows) for rows in result.get("normalized_bars", {}).values()
-            ) if isinstance(result.get("normalized_bars"), dict) else sum(
                 int(item.get("closed_bars", 0))
                 for item in result.get("data_coverage", {}).values()
                 if isinstance(item, dict)
@@ -1625,6 +1623,17 @@ class AutonomousTrader:
         self.status.auto_execute = self.auto_execute
         self.status.mode = self.mode
         self.status.started_at = datetime.now(timezone.utc).isoformat()
+        # A restarted dashboard runner must refresh every timeframe from the
+        # current MT5 session instead of trusting in-memory candles from before
+        # the process/agent interruption.
+        self._brain_candles.clear()
+        self._brain_last_bucket.clear()
+        self._brain_last_fetch_at.clear()
+        self._last_brain_scan_started_monotonic = None
+        self.status.actual_scan_interval_seconds = None
+        self.status.last_scan_duration_seconds = None
+        self.status.actual_cycle_interval_seconds = None
+        self.status.last_cycle_duration_seconds = None
         results: list[dict[str, Any]] = []
         gdelt_task: asyncio.Task | None = None
         radar_scan_task: asyncio.Task | None = None
