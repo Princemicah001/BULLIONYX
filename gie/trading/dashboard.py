@@ -2059,12 +2059,14 @@ async def _ai_operational_context() -> dict[str, Any]:
                 None
                 if settings.broker_type == "mt5_demo"
                 and getattr(settings, "autonomous_strategy_radar_execution", False)
+                and str(settings.exposure_mode).lower() == "margin"
                 else float(settings.max_total_exposure_pct)
             ),
             "max_free_margin_utilization_pct": (
                 float(settings.autonomous_demo_max_free_margin_utilization_pct)
                 if settings.broker_type == "mt5_demo"
                 and getattr(settings, "autonomous_strategy_radar_execution", False)
+                and str(settings.exposure_mode).lower() == "margin"
                 else None
             ),
             "max_lot_per_trade": (
