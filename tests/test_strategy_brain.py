@@ -65,7 +65,7 @@ def test_scanner_deduplicates_same_source_bar_transition(monkeypatch):
         "regime": {"label": "normal_realized_volatility", "risk_multiplier": 1.0},
         "notes": [],
     }
-    monkeypatch.setattr(brain, "_detect", lambda *args: ([candidate], detail))
+    monkeypatch.setattr(brain, "_detect", lambda *args, **kwargs: ([candidate], detail))
 
     first = brain.scan_strategy_brain({}, now=now)
     second = brain.scan_strategy_brain({}, previous_state=first, now=now)
@@ -248,7 +248,7 @@ def test_daily_trigger_remains_eligible_after_normal_weekend_gap(monkeypatch):
         "regime": {"label": "normal_realized_volatility", "risk_multiplier": 1.0},
         "notes": [],
     }
-    monkeypatch.setattr(brain, "_detect", lambda *args: ([candidate], detail))
+    monkeypatch.setattr(brain, "_detect", lambda *args, **kwargs: ([candidate], detail))
 
     result = brain.scan_strategy_brain({"D1": d1}, now=now)
 
@@ -397,7 +397,7 @@ def test_s20_first_touch_event_is_deduplicated_for_the_daily_session(monkeypatch
     }
     calls = {"count": 0}
 
-    def detect(bars, current, spread, max_spread):
+    def detect(bars, current, spread, max_spread, **kwargs):
         calls["count"] += 1
         direction = "buy" if calls["count"] == 1 else "sell"
         return ([{
