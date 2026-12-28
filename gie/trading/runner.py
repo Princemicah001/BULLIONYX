@@ -434,6 +434,7 @@ class AutonomousTrader:
                 "quote_age_seconds": round(max(0.0, (now - price.timestamp).total_seconds()), 2),
                 "spread_price": float(price.spread_price),
                 "max_scalp_spread_price": scalp_cap,
+                "broker_server_utc_offset_hours": server_offset,
                 "last_fetch_at": {tf: stamp.isoformat() for tf, stamp in self._brain_last_fetch_at.items()},
                 "refresh_errors": refresh_errors,
                 "source": "MT5 broker XAUUSD; no external quote is used for execution",
