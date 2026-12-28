@@ -1,9 +1,10 @@
 """Deterministic XAUUSD strategy radar.
 
-Observational only: candidates never place orders or override the existing
-AI analyst, deterministic risk engine, demo-only gates or account-owner controls.
-Only fully completed broker candles are evaluated; missing external inputs are
-reported rather than guessed.
+This module evaluates completed broker candles and emits auditable candidates;
+it never submits broker orders. In the autonomous MT5 demo profile, the runner
+may convert fresh triggers into deterministic proposals, which still pass the
+independent execution, risk, demo-only and account-owner controls. Missing
+external inputs are reported rather than guessed.
 """
 from __future__ import annotations
 
