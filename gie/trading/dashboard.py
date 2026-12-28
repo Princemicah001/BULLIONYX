@@ -2044,7 +2044,24 @@ async def _ai_operational_context() -> dict[str, Any]:
             "groq_required_for_entries": not bool(getattr(settings, "autonomous_strategy_radar_execution", False)),
             "max_simultaneous_positions": int(settings.max_simultaneous_positions),
             "max_positions_per_symbol": int(settings.max_positions_per_symbol),
-            "max_total_exposure_pct": float(settings.max_total_exposure_pct),
+            "max_total_exposure_pct": (
+                None
+                if settings.broker_type == "mt5_demo"
+                and getattr(settings, "autonomous_strategy_radar_execution", False)
+                else float(settings.max_total_exposure_pct)
+            ),
+            "max_free_margin_utilization_pct": (
+                float(settings.autonomous_demo_max_free_margin_utilization_pct)
+                if settings.broker_type == "mt5_demo"
+                and getattr(settings, "autonomous_strategy_radar_execution", False)
+                else None
+            ),
+            "max_lot_per_trade": (
+                float(settings.autonomous_demo_max_lot_per_trade)
+                if settings.broker_type == "mt5_demo"
+                and getattr(settings, "autonomous_strategy_radar_execution", False)
+                else None
+            ),
             "max_spread_points": float(settings.max_spread_points),
             "max_scalp_spread_points": float(settings.max_scalp_spread_points),
             "mandatory_stop_loss": bool(settings.mandatory_stop_loss),
