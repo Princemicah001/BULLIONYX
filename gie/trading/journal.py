@@ -350,10 +350,13 @@ class TradeJournal:
                     detail JSONB NOT NULL DEFAULT '{}'::jsonb
                 )""",
                 """CREATE TABLE IF NOT EXISTS trade_active_symbol_claims (
-                    symbol TEXT PRIMARY KEY,
+                    symbol TEXT NOT NULL,
                     proposal_id TEXT NOT NULL UNIQUE,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (symbol, proposal_id)
                 )""",
+                "ALTER TABLE trade_active_symbol_claims DROP CONSTRAINT IF EXISTS trade_active_symbol_claims_pkey",
+                "ALTER TABLE trade_active_symbol_claims ADD CONSTRAINT trade_active_symbol_claims_pkey PRIMARY KEY (symbol, proposal_id)",
                 """CREATE TABLE IF NOT EXISTS mt5_deals (
                     deal_id TEXT PRIMARY KEY,
                     order_id TEXT NOT NULL,
@@ -445,9 +448,10 @@ class TradeJournal:
                         detail TEXT NOT NULL DEFAULT '{}'
                     );
                     CREATE TABLE IF NOT EXISTS trade_active_symbol_claims (
-                        symbol TEXT PRIMARY KEY,
+                        symbol TEXT NOT NULL,
                         proposal_id TEXT NOT NULL UNIQUE,
-                        created_at TEXT NOT NULL
+                        created_at TEXT NOT NULL,
+                        PRIMARY KEY (symbol, proposal_id)
                     );
                     CREATE TABLE IF NOT EXISTS mt5_deals (
                         deal_id TEXT PRIMARY KEY,
@@ -478,6 +482,38 @@ class TradeJournal:
                     conn.execute(
                         "ALTER TABLE mt5_deals ADD COLUMN fee REAL NOT NULL DEFAULT 0"
                     )
+
+                # Migrate the legacy one-claim-per-symbol table to one active
+                # reservation per proposal, allowing several independent
+                # XAUUSD positions while retaining atomic capacity accounting.
+                claim_columns = conn.execute(
+                    "PRAGMA table_info(trade_active_symbol_claims)"
+                ).fetchall()
+                claim_pk = [
+                    row["name"]
+                    for row in sorted(claim_columns, key=lambda item: int(item["pk"]))
+                    if int(row["pk"]) > 0
+                ]
+                if claim_pk != ["symbol", "proposal_id"]:
+                    conn.execute(
+                        "ALTER TABLE trade_active_symbol_claims "
+                        "RENAME TO trade_active_symbol_claims_legacy"
+                    )
+                    conn.execute(
+                        """CREATE TABLE trade_active_symbol_claims (
+                            symbol TEXT NOT NULL,
+                            proposal_id TEXT NOT NULL UNIQUE,
+                            created_at TEXT NOT NULL,
+                            PRIMARY KEY (symbol, proposal_id)
+                        )"""
+                    )
+                    conn.execute(
+                        """INSERT OR IGNORE INTO trade_active_symbol_claims
+                           (symbol, proposal_id, created_at)
+                           SELECT symbol, proposal_id, created_at
+                           FROM trade_active_symbol_claims_legacy"""
+                    )
+                    conn.execute("DROP TABLE trade_active_symbol_claims_legacy")
 
     # ------------------------------------------------------------------
     # Trade journal CRUD
@@ -875,29 +911,67 @@ class TradeJournal:
     # ------------------------------------------------------------------
     # Persistent proposal store (shared between CLI & Dashboard)
     # ------------------------------------------------------------------
-    def claim_execution(self, proposal_id: str, symbol: str = "XAUUSD") -> bool:
-        """Atomically claim one proposal and the active slot for its symbol.
+    def claim_execution(
+        self,
+        proposal_id: str,
+        symbol: str = "XAUUSD",
+        *,
+        max_simultaneous_positions: int = 2,
+        max_positions_per_symbol: int = 2,
+    ) -> bool:
+        """Atomically reserve a unique proposal and one of the configured live position slots.
 
-        Claims are never auto-expired: an ambiguous broker timeout must be
-        reconciled before another order can use the same symbol slot.
+        The active-symbol table now holds one row per proposal. The transaction
+        serializes capacity checks so distinct proposals cannot all pass against
+        the same previously observed broker snapshot.
         """
         now = datetime.now(timezone.utc)
         proposal_id = str(proposal_id)
         symbol = str(symbol).strip().upper().replace("/", "")
+        max_total = max(1, int(max_simultaneous_positions))
+        max_for_symbol = max(1, int(max_positions_per_symbol))
+
         if self.backend == "postgres":
             with self._pg_connect() as conn:
-                row = conn.execute(
-                    """INSERT INTO trade_execution_claims(proposal_id,status,created_at,updated_at,detail)
+                # BULLIONYX is XAUUSD-only. A single transaction-scoped advisory
+                # lock serializes all capacity reservations from this app.
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    ("bullionyx:execution-capacity",),
+                )
+                inserted = conn.execute(
+                    """INSERT INTO trade_execution_claims
+                       (proposal_id,status,created_at,updated_at,detail)
                        VALUES (%s,'reserved',%s,%s,'{}'::jsonb)
                        ON CONFLICT(proposal_id) DO NOTHING
                        RETURNING proposal_id""",
                     (proposal_id, now, now),
                 ).fetchone()
-                if row is None:
+                if inserted is None:
                     return False
+
+                counts = conn.execute(
+                    """SELECT
+                         COUNT(*) AS total_count,
+                         COUNT(*) FILTER (WHERE symbol=%s) AS symbol_count
+                       FROM trade_active_symbol_claims""",
+                    (symbol,),
+                ).fetchone()
+                total_count = int(counts["total_count"])
+                symbol_count = int(counts["symbol_count"])
+                if total_count >= max_total or symbol_count >= max_for_symbol:
+                    conn.execute(
+                        "DELETE FROM trade_execution_claims WHERE proposal_id=%s",
+                        (proposal_id,),
+                    )
+                    return False
+
                 active = conn.execute(
-                    """INSERT INTO trade_active_symbol_claims(symbol,proposal_id,created_at)
-                       VALUES (%s,%s,%s) ON CONFLICT(symbol) DO NOTHING RETURNING symbol""",
+                    """INSERT INTO trade_active_symbol_claims
+                       (symbol,proposal_id,created_at)
+                       VALUES (%s,%s,%s)
+                       ON CONFLICT DO NOTHING
+                       RETURNING proposal_id""",
                     (symbol, proposal_id, now),
                 ).fetchone()
                 if active is None:
@@ -918,6 +992,23 @@ class TradeJournal:
             )
             if cursor.rowcount != 1:
                 return False
+
+            counts = conn.execute(
+                """SELECT
+                     COUNT(*) AS total_count,
+                     COALESCE(SUM(CASE WHEN symbol=? THEN 1 ELSE 0 END),0) AS symbol_count
+                   FROM trade_active_symbol_claims""",
+                (symbol,),
+            ).fetchone()
+            total_count = int(counts["total_count"])
+            symbol_count = int(counts["symbol_count"])
+            if total_count >= max_total or symbol_count >= max_for_symbol:
+                conn.execute(
+                    "DELETE FROM trade_execution_claims WHERE proposal_id=?",
+                    (proposal_id,),
+                )
+                return False
+
             active = conn.execute(
                 """INSERT OR IGNORE INTO trade_active_symbol_claims
                    (symbol,proposal_id,created_at) VALUES (?,?,?)""",
