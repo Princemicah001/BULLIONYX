@@ -588,7 +588,9 @@ class AutonomousTrader:
             daily_loss_reference_equity = None
             if self.auto_execute and target_pct > 0 and account.equity > 0:
                 day_key = now.astimezone(timezone.utc).date().isoformat()
-                baseline_key = f"ai_daily_start_equity:{day_key}"
+                baseline_key = self.journal.account_state_key(
+                    f"ai_daily_start_equity:{day_key}", account
+                )
                 baseline_raw = self.journal.get_state(baseline_key, None)
                 try:
                     daily_start_equity = float(baseline_raw or 0.0)
@@ -600,7 +602,10 @@ class AutonomousTrader:
                 daily_loss_reference_equity = daily_start_equity
 
                 target_equity = daily_start_equity * (1.0 + target_pct / 100.0)
-                already_reached = self.journal.get_state("ai_profit_target_reached_day", None) == day_key
+                profit_target_key = self.journal.account_state_key(
+                    "ai_profit_target_reached_day", account
+                )
+                already_reached = self.journal.get_state(profit_target_key, None) == day_key
                 target_reached = already_reached or float(account.equity) >= target_equity
                 cycle_summary["daily_profit_target"] = {
                     "target_pct": target_pct,
@@ -611,7 +616,7 @@ class AutonomousTrader:
                 }
                 if target_reached:
                     if not already_reached:
-                        self.journal.set_state("ai_profit_target_reached_day", day_key)
+                        self.journal.set_state(profit_target_key, day_key)
                         record_activity(self.journal, {
                             "category": "RISK_CONTROL",
                             "title": "Daily profit objective reached · new entries paused",
@@ -630,11 +635,7 @@ class AutonomousTrader:
                     return cycle_summary
 
             daily_loss = await self.journal.get_daily_loss_usd()
-            if self.auto_execute:
-                peak_eq = self.journal.update_peak_equity(account.equity)
-            else:
-                stored_peak = float(self.journal.get_state("peak_equity", 0.0) or 0.0)
-                peak_eq = max(stored_peak, float(account.equity))
+            peak_eq = self.journal.update_peak_equity(account.equity, account=account)
             can_trade, halt_reason = self.execution.risk.can_trade_today(
                 account=account,
                 daily_loss_usd=daily_loss,
