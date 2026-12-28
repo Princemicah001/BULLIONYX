@@ -268,11 +268,11 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
     if len(h4)>=210:
         c=[x["close"] for x in h4];e200=_ema(c,200);r0,r1=_rsi(c[:-1]),_rsi(c);a=_atr(h4);z=h4[-1]
         if a and e200 and r0 is not None and r1 is not None:
-            if z["close"]>e200 and 45<=r0<=52 and r1>50 and _reject(z,"buy"):
-                q=_signal("S05","buy","H4",z,z["close"],z["low"]-a,"H4 price above EMA200; RSI reclaimed 50 after pullback.",2.25)
+            if z["close"]>e200 and r0<=50<r1 and _reject(z,"buy"):
+                q=_signal("S05","buy","H4",z,z["close"],z["low"]-a,"H4 price above EMA200; RSI crossed back above 50 after a pullback.",2.25)
                 if q:out.append(q)
-            elif z["close"]<e200 and 48<=r0<=55 and r1<50 and _reject(z,"sell"):
-                q=_signal("S05","sell","H4",z,z["close"],z["high"]+a,"H4 price below EMA200; RSI lost 50 after bounce.",2.25)
+            elif z["close"]<e200 and r0>=50>r1 and _reject(z,"sell"):
+                q=_signal("S05","sell","H4",z,z["close"],z["high"]+a,"H4 price below EMA200; RSI crossed back below 50 after a bounce.",2.25)
                 if q:out.append(q)
     # S06: previous-day liquidity sweep, displacement and FVG.
     if len(m5)>=20 and len(d1)>=2 and spread<=max_scalp_spread:
@@ -342,11 +342,15 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
     if len(d1)>=8:
         z=d1[-1];week=z["time"].isocalendar()[:2];monday=next((x for x in d1[:-1] if x["time"].isocalendar()[:2]==week and x["time"].weekday()==0),None);a=_atr(d1)
         if monday and a and z["time"].weekday() in (1,2):
-            if z["close"]>monday["high"] and z["close"]>z["open"]:
-                q=_signal("S10","buy","D1",z,z["close"],monday["high"]-.25*a,"Completed Tuesday/Wednesday close expanded above Monday's weekly range.",2.0)
+            previous=d1[-2]
+            previous_is_same_week=previous["time"].isocalendar()[:2]==week
+            already_expanded_up=previous_is_same_week and previous["close"]>monday["high"]
+            already_expanded_down=previous_is_same_week and previous["close"]<monday["low"]
+            if z["close"]>monday["high"] and z["close"]>z["open"] and not already_expanded_up:
+                q=_signal("S10","buy","D1",z,z["close"],monday["high"]-.25*a,"First completed Tuesday/Wednesday close to expand above Monday's weekly range.",2.0)
                 if q:out.append(q)
-            elif z["close"]<monday["low"] and z["close"]<z["open"]:
-                q=_signal("S10","sell","D1",z,z["close"],monday["low"]+.25*a,"Completed Tuesday/Wednesday close expanded below Monday's weekly range.",2.0)
+            elif z["close"]<monday["low"] and z["close"]<z["open"] and not already_expanded_down:
+                q=_signal("S10","sell","D1",z,z["close"],monday["low"]+.25*a,"First completed Tuesday/Wednesday close to expand below Monday's weekly range.",2.0)
                 if q:out.append(q)
     # S11: Asian range breakout on M15 (UTC window; documented as a configurable proxy).
     if len(m15)>=40 and spread<=max_scalp_spread:
@@ -355,11 +359,12 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
         london_local=now.astimezone(ZoneInfo("Europe/London")).time()
         if a and len(asia)>=12 and time(7,0)<=london_local<time(12,0):
             hi=max(x["high"] for x in asia);lo=min(x["low"] for x in asia)
-            if z["close"]>hi and z["close"]>z["open"] and vr>=1.2:
-                q=_signal("S11","buy","M15",z,z["close"],(hi+lo)/2,"M15 close broke UTC Asian range with tick-volume at least 1.2x its prior-20-bar average.",2.0)
+            previous_close=m15[-2]["close"]
+            if z["close"]>hi and previous_close<=hi and z["close"]>z["open"] and vr>=1.2:
+                q=_signal("S11","buy","M15",z,z["close"],(hi+lo)/2,"First completed M15 close through the UTC Asian high with tick-volume at least 1.2x its prior-20-bar average.",2.0)
                 if q:out.append(q)
-            elif z["close"]<lo and z["close"]<z["open"] and vr>=1.2:
-                q=_signal("S11","sell","M15",z,z["close"],(hi+lo)/2,"M15 close broke UTC Asian range with tick-volume at least 1.2x its prior-20-bar average.",2.0)
+            elif z["close"]<lo and previous_close>=lo and z["close"]<z["open"] and vr>=1.2:
+                q=_signal("S11","sell","M15",z,z["close"],(hi+lo)/2,"First completed M15 close through the UTC Asian low with tick-volume at least 1.2x its prior-20-bar average.",2.0)
                 if q:out.append(q)
             elif abs(z["close"]-hi)<=.25*a and z["close"]<=hi:
                 out.append(_armed("S11","buy","M15",z,hi,"Price is approaching the UTC Asian high; waiting for a completed M15 close above range with tick-volume confirmation."))
@@ -382,12 +387,16 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
     if len(d1)>=205:
         z=d1[-1];c=[x["close"] for x in d1];e190=_ema(c,190);r=_rsi(c);a=_atr(d1)
         hi=max(x["high"] for x in d1[-21:-1]);lo=min(x["low"] for x in d1[-21:-1])
+        previous_window=d1[-22:-2]
+        previous_hi=max(x["high"] for x in previous_window)
+        previous_lo=min(x["low"] for x in previous_window)
+        previous_close=d1[-2]["close"]
         if a and e190 and r is not None:
-            if z["close"]>hi and z["close"]>e190 and 50<=r<=70:
-                q=_signal("S14","buy","D1",z,z["close"],hi-1.5*a,"D1 break above 20-day high, above EMA190, RSI 50-70.",2.5)
+            if z["close"]>hi and previous_close<=previous_hi and z["close"]>e190 and 50<=r<=70:
+                q=_signal("S14","buy","D1",z,z["close"],hi-1.5*a,"First completed D1 close through the 20-day high, above EMA190, RSI 50-70.",2.5)
                 if q:out.append(q)
-            elif z["close"]<lo and z["close"]<e190 and 30<=r<=50:
-                q=_signal("S14","sell","D1",z,z["close"],lo+1.5*a,"D1 break below 20-day low, below EMA190, RSI 30-50.",2.5)
+            elif z["close"]<lo and previous_close>=previous_lo and z["close"]<e190 and 30<=r<=50:
+                q=_signal("S14","sell","D1",z,z["close"],lo+1.5*a,"First completed D1 close through the 20-day low, below EMA190, RSI 30-50.",2.5)
                 if q:out.append(q)
     # S19: M5 session VWAP; broker tick volume is not consolidated exchange volume.
     if len(m5)>=65 and spread<=max_scalp_spread:
@@ -432,21 +441,26 @@ def _detect(b:dict[str,list[dict[str,Any]]],now:datetime,spread:float,max_scalp_
         if a:
             for n in (20,55):
                 w=d1[-n-1:-1];hi=max(x["high"] for x in w);lo=min(x["low"] for x in w)
-                if z["close"]>hi:
-                    q=_signal("S21","buy","D1",z,z["close"],z["close"]-2*a,f"Completed D1 close broke prior {n}-day Donchian high; initial stop reference 2 ATR.",3.0)
+                previous_window=d1[-n-2:-2]
+                previous_hi=max(x["high"] for x in previous_window)
+                previous_lo=min(x["low"] for x in previous_window)
+                previous_close=d1[-2]["close"]
+                if z["close"]>hi and previous_close<=previous_hi:
+                    q=_signal("S21","buy","D1",z,z["close"],z["close"]-2*a,f"First completed D1 close through the prior {n}-day Donchian high; initial stop reference 2 ATR.",3.0)
                     if q:out.append(q)
-                elif z["close"]<lo:
-                    q=_signal("S21","sell","D1",z,z["close"],z["close"]+2*a,f"Completed D1 close broke prior {n}-day Donchian low; initial stop reference 2 ATR.",3.0)
+                elif z["close"]<lo and previous_close>=previous_lo:
+                    q=_signal("S21","sell","D1",z,z["close"],z["close"]+2*a,f"First completed D1 close through the prior {n}-day Donchian low; initial stop reference 2 ATR.",3.0)
                     if q:out.append(q)
     # S23: NR7 daily compression followed by an M15 breakout.
     if len(d1)>=8 and len(m15)>=30:
         nr=d1[-1];ranges=[x["high"]-x["low"] for x in d1[-8:-1]];z=m15[-1]
         if ranges and nr["high"]-nr["low"]<min(ranges):
-            if z["close"]>nr["high"]:
-                q=_signal("S23","buy","M15",z,z["close"],nr["low"],"D1 range was narrowest of seven sessions; completed M15 close broke its high.",2.5)
+            previous_close=m15[-2]["close"]
+            if z["close"]>nr["high"] and previous_close<=nr["high"]:
+                q=_signal("S23","buy","M15",z,z["close"],nr["low"],"First completed M15 close through the NR7 daily high.",2.5)
                 if q:out.append(q)
-            elif z["close"]<nr["low"]:
-                q=_signal("S23","sell","M15",z,z["close"],nr["high"],"D1 range was narrowest of seven sessions; completed M15 close broke its low.",2.5)
+            elif z["close"]<nr["low"] and previous_close>=nr["low"]:
+                q=_signal("S23","sell","M15",z,z["close"],nr["high"],"First completed M15 close through the NR7 daily low.",2.5)
                 if q:out.append(q)
     notes.extend([
       "S15 needs a current DXY/valid proxy series; FRED broad-dollar index is not ICE DXY and is not used as an intraday trigger.",
@@ -473,7 +487,17 @@ def scan_strategy_brain(candles:dict[str,list[Any]],previous_state:dict[str,Any]
     for definition in CATALOG:
         sid=definition["id"];prior=old.get(sid,{}) if isinstance(old.get(sid),dict) else {};candidate=detected.get(sid)
         if candidate:
-            if candidate.get("state") == "ARMED":
+            if sid=="S20" and candidate.get("state")=="TRIGGERED":
+                daily_bars=bars.get("D1",[])
+                daily_session=(
+                    daily_bars[-1]["time"].date().isoformat()
+                    if daily_bars else str(candidate["source_bar_at"])[:10]
+                )
+                key="|".join((
+                    sid,candidate["timeframe"],str(candidate.get("trigger_level")),
+                    daily_session,"FIRST_TOUCH",
+                ))
+            elif candidate.get("state") == "ARMED":
                 key="|".join((sid,candidate["direction"],candidate["timeframe"],str(candidate.get("trigger_level")),"ARMED"))
             else:
                 key="|".join((sid,candidate["direction"],candidate["timeframe"],candidate["source_bar_at"],"TRIGGERED"))
