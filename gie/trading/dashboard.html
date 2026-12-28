@@ -2030,9 +2030,9 @@ async function stopRunner() {
   logEngineEvent('Stop automation requested · waiting for current runner cycle');
   try {
     const r = await api('/runner/stop', {method:'POST'});
-    renderRunner({...r, running:false});
-    logEngineEvent('Autonomous runner stop accepted · open positions left at broker', 'success');
-    toast('Autonomous engine stopping; broker-side SL/TP remain in place');
+    renderRunner({...r, running: !!r.running});
+    logEngineEvent('Stop accepted · runner is draining its current cycle; broker-side positions remain open', 'success');
+    toast('Autonomous engine is stopping after its current cycle');
   } catch (e) { logEngineEvent('Stop failed: ' + e.message, 'error'); toast(e.message, 'error'); }
 }
 async function terminateEngine() {
