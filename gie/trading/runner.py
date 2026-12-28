@@ -514,6 +514,9 @@ class AutonomousTrader:
             "max_concurrent_positions": capacity,
             "executions": [],
         }
+        initial_positions = await self.broker.get_positions("XAUUSD")
+        self.status.active_xauusd_positions = len(initial_positions)
+        result["open_positions_before_scan"] = len(initial_positions)
 
         brain = self.journal.get_state("xau_strategy_brain_state", {})
         if not isinstance(brain, dict):
