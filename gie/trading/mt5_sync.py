@@ -660,6 +660,8 @@ class MT5TradeSynchronizer:
             "initial_equity_anchor": float(baseline),
         }
         self.journal.set_state("mt5_sync_status", status)
+        if status["status"] == "healthy":
+            self._reconcile_unfilled_symbol_reservations(positions, pending_orders, history, now)
         log.info(
             "MT5 sync complete: received=%d (bulk=%d targeted=%d) upserted=%d "
             "live_positions=%d closed_updated=%d imported_closed=%d missing_history=%d "
@@ -670,6 +672,73 @@ class MT5TradeSynchronizer:
             account.balance, account.equity, account.profit,
         )
         return status
+
+    def _reconcile_unfilled_symbol_reservations(
+        self,
+        positions: list[BrokerPosition],
+        pending_orders: list,
+        history: list[BrokerDeal],
+        now: datetime,
+    ) -> None:
+        """Release reservations only when a healthy broker snapshot proves no exposure.
+
+        Any open/closing BULLIONYX deal since the claim timestamp keeps the
+        reservation until the ordinary position/deal reconciliation creates
+        or closes its journal record.
+        """
+        active_claims = self.journal.list_active_symbol_claims()
+        if not active_claims:
+            return
+
+        gold_positions = [
+            position for position in positions
+            if str(position.symbol).upper().replace("/", "").startswith("XAUUSD")
+        ]
+        gold_orders = [
+            order for order in pending_orders
+            if str(getattr(order, "symbol", "")).upper().replace("/", "").startswith("XAUUSD")
+        ]
+        if gold_positions or gold_orders:
+            return
+
+        strategy_magics = {202601, 202602}
+        for claim in active_claims:
+            proposal_id = str(claim.get("proposal_id") or "")
+            raw_created = claim.get("created_at")
+            if isinstance(raw_created, datetime):
+                created_at = _aware(raw_created)
+            else:
+                try:
+                    created_at = _aware(datetime.fromisoformat(str(raw_created).replace("Z", "+00:00")))
+                except (TypeError, ValueError):
+                    continue
+            has_matching_entry = False
+            for deal in history:
+                deal_symbol = str(deal.symbol).upper().replace("/", "")
+                if not deal_symbol.startswith("XAUUSD"):
+                    continue
+                comment = str(getattr(deal, "comment", "") or "").upper()
+                magic = int(getattr(deal, "magic", 0) or 0)
+                deal_time = _aware(deal.time)
+                if (
+                    (magic in strategy_magics or comment.startswith("BYX"))
+                    and deal.entry in {"in", "inout"}
+                    and deal_time is not None
+                    and deal_time >= created_at - timedelta(seconds=60)
+                ):
+                    has_matching_entry = True
+                    break
+            if not has_matching_entry and proposal_id:
+                self.journal.release_execution_symbol(proposal_id)
+                self.journal.finish_execution_claim(
+                    proposal_id,
+                    "reconciled_no_broker_exposure",
+                    {
+                        "reconciled_at": now.isoformat(),
+                        "symbol": str(claim.get("symbol") or "XAUUSD"),
+                        "reason": "Healthy MT5 snapshot had no XAUUSD position, pending order or matching entry deal.",
+                    },
+                )
 
     def _record_from_history(self, position_id: str, rows: list[BrokerDeal]) -> TradeRecord:
         opening = [deal for deal in rows if deal.entry in OPEN_ENTRIES]

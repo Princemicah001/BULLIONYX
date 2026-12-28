@@ -37,6 +37,7 @@ from gie.trading.journal import TradeJournal
 from gie.trading.runner import AutonomousTrader
 from gie.trading.ai_analyst import AITradingAnalyst, record_activity
 from gie.trading.news_guard import sync_official_economic_calendar
+from gie.trading.mt5_sync import MT5TradeSynchronizer
 from gie.trading.types import TradeStatus
 
 LOG = logging.getLogger("bullionyx.overnight")
@@ -336,6 +337,7 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
     if journal.get_state("emergency_shutdown", False):
         raise RuntimeError("Emergency shutdown is active in the shared journal.")
     analyst = AITradingAnalyst(settings, journal=journal)
+    mt5_synchronizer = MT5TradeSynchronizer(broker=broker, journal=journal, settings=settings)
     runner = AutonomousTrader(
         broker=broker,
         journal=journal,
@@ -428,6 +430,13 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
             )
         external_snapshot = fundamental_preflight()
         ai_preflight = await analyst.preflight()
+        initial_mt5_sync = await mt5_synchronizer.sync_once()
+        if initial_mt5_sync.get("status") != "healthy":
+            raise RuntimeError(
+                "MT5 broker-history reconciliation did not reach a healthy state; "
+                "autonomous entries are blocked. " + str(initial_mt5_sync.get("positions_missing_history"))
+            )
+
         initial_balance = account.balance
         initial_equity = account.equity
 
@@ -453,6 +462,7 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
             },
             "fundamentals": external_snapshot,
             "news_calendar": news_calendar_preflight,
+            "mt5_history_sync": initial_mt5_sync,
             "ai_preflight": ai_preflight,
             "initial_external_sync": initial_sync,
             "risk_settings": {
@@ -538,6 +548,12 @@ async def main(hours: float, poll_seconds: float, preflight_only: bool = False) 
             try:
                 if not await broker.is_connected():
                     await broker.connect()
+                mt5_sync_result = await mt5_synchronizer.sync_once()
+                write_jsonl(events_path, {
+                    "event": "mt5_history_sync",
+                    "at": utc_now().isoformat(),
+                    "result": mt5_sync_result,
+                })
                 result = await runner.run_cycle()
                 cycles += 1
                 session_state = journal.get_state("ai_session_status", {})

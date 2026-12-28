@@ -187,8 +187,11 @@ def _parse_fomc_calendar(html: str, now: datetime) -> list[dict[str, Any]]:
         end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
         section = text[heading.end():end]
         for match in pattern.finditer(section):
-            context = section[match.end():match.end() + 120].casefold()
-            if "monetary policy strategy meeting" in context:
+            # The Federal Reserve page annotates the October strategy meeting
+            # immediately after its date range. Restrict this check to the
+            # adjacent text, not a broad window that could swallow later months.
+            context = section[match.end():match.end() + 55].casefold()
+            if re.match(r"\s*\*?\s*monetary policy strategy meeting", context):
                 continue
             month = _MONTHS[match.group(1).title()]
             second_day = int(match.group(3))

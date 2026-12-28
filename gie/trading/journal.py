@@ -930,6 +930,20 @@ class TradeJournal:
                 return False
             return True
 
+    def list_active_symbol_claims(self) -> list[dict[str, Any]]:
+        """Return unresolved symbol reservations for broker-history reconciliation."""
+        if self.backend == "postgres":
+            with self._pg_connect() as conn:
+                rows = conn.execute(
+                    "SELECT symbol,proposal_id,created_at FROM trade_active_symbol_claims ORDER BY created_at"
+                ).fetchall()
+                return [dict(row) for row in rows]
+        with self._sqlite_connect() as conn:
+            rows = conn.execute(
+                "SELECT symbol,proposal_id,created_at FROM trade_active_symbol_claims ORDER BY created_at"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def release_execution_symbol(self, proposal_id: str) -> None:
         """Release the symbol slot only after the related trade is confirmed CLOSED."""
         if not proposal_id:

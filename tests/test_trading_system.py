@@ -1039,3 +1039,19 @@ END:VCALENDAR
     fomc = _parse_fomc_calendar(fed_html, datetime(2026, 12, 28, tzinfo=timezone.utc))
     assert len(fomc) == 2
     assert all(item["provider"] == "Federal Reserve" for item in fomc)
+
+
+
+def test_fomc_parser_does_not_skip_ordinary_meetings_before_strategy_meeting():
+    from gie.trading.news_guard import _parse_fomc_calendar
+
+    html = (
+        "<h2>2027 FOMC Meetings</h2><p>January 26-27 March 16-17* "
+        "October 26-27 Monetary Policy Strategy Meeting</p>"
+    )
+    events = _parse_fomc_calendar(
+        html, datetime(2026, 12, 28, tzinfo=timezone.utc)
+    )
+    assert [event["title"].split("—")[0].strip() for event in events] == [
+        "FOMC policy decision", "FOMC policy decision"
+    ]
