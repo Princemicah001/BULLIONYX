@@ -150,6 +150,7 @@ def test_dashboard_exposes_full_platform_terminate_and_mt5_session_feedback():
     assert "async function terminateEngine()" in html
     assert "api('/engine/terminate'" in html
     assert 'id="mt5SessionStatus"' in html
+    assert 'id="startAutoBtn" onclick="startRunner()" disabled' in html
     assert "api('/connection')" in html
     assert 'id="engineSystemLog"' in html
     assert "logEngineEvent(" in html
