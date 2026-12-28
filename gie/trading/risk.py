@@ -238,12 +238,6 @@ class RiskEngine:
             lot_step=lot_step,
             spec_max=spec_max,
         )
-        if autonomous_balance_profile:
-            configured_lot_ceiling = float(
-                getattr(settings, "autonomous_demo_max_lot_per_trade", 0.50)
-            )
-            if math.isfinite(configured_lot_ceiling) and configured_lot_ceiling > 0:
-                max_lot = min(max_lot, configured_lot_ceiling)
         adjusted_size = proposal.position_size_lots
         if max_lot <= 0:
             violations.append("Insufficient account equity or invalid stop distance for any position")

@@ -115,41 +115,16 @@ def build_strategy_radar_proposal(
     if risk_cap_pct <= 0 or risk_budget <= 0 or risk_per_lot <= 0:
         return None, "Configured per-trade risk budget is zero or invalid."
 
-    # Start from the largest volume permitted by the current balance-based
-    # stop-loss budget, then cap it by actual broker free margin and the
-    # configured 0.50-lot per-order ceiling. The resulting volume is floored
-    # to the broker's lot step; it is never forced up to a fixed minimum.
-    risk_lot_ceiling = risk_budget / risk_per_lot
-    margin_lot_ceiling = float("inf")
-    if str(getattr(settings, "exposure_mode", "margin")).lower() == "margin":
-        free_margin = float(account.free_margin)
-        utilization_pct = min(
-            max(
-                float(getattr(settings, "autonomous_demo_max_free_margin_utilization_pct", 80.0)),
-                0.0,
-            ),
-            80.0,
-        )
-        margin_per_lot = entry * unit_value / max(
-            1.0, float(account.leverage or 100.0)
-        )
-        margin_budget = (
-            free_margin * utilization_pct / 100.0
-            if math.isfinite(free_margin) and free_margin > 0 else 0.0
-        )
-        if margin_per_lot <= 0 or margin_budget <= 0:
-            return None, "MT5 free margin is unavailable for a new XAUUSD order."
-        margin_lot_ceiling = margin_budget / margin_per_lot
-
-    configured_lot_ceiling = min(
-        max(0.01, float(getattr(settings, "autonomous_demo_max_lot_per_trade", 0.50))),
-        0.50,
-    )
-    raw_lots = min(risk_lot_ceiling, margin_lot_ceiling, configured_lot_ceiling)
+    # Select the largest volume allowed by current balance risk, live broker
+    # free margin, and broker instrument maximum. Recalculate for every candidate.
+    broker_lot_ceiling = float(spec.max_lot)
+    if not math.isfinite(broker_lot_ceiling) or broker_lot_ceiling <= 0:
+        return None, "Broker XAUUSD maximum volume is invalid."
+    raw_lots = min(risk_lot_ceiling, margin_lot_ceiling, broker_lot_ceiling)
     lots = normalize_volume(raw_lots, spec)
     if lots < float(spec.min_lot):
         minimum_lot_risk = risk_per_lot * float(spec.min_lot)
-        if risk_lot_ceiling <= min(margin_lot_ceiling, configured_lot_ceiling):
+        if risk_lot_ceiling <= min(margin_lot_ceiling, broker_lot_ceiling):
             return None, (
                 f"Broker minimum volume {float(spec.min_lot):.2f} lots would risk "
                 f"{minimum_lot_risk:.2f} USD, above the configured {risk_cap_pct:.2f}% "
@@ -157,7 +132,7 @@ def build_strategy_radar_proposal(
             )
         return None, (
             f"Broker minimum volume {float(spec.min_lot):.2f} lots exceeds the "
-            f"available-margin or {configured_lot_ceiling:.2f}-lot order ceiling."
+            "available-margin or broker volume constraint."
         )
     risk_amount = round(lots * risk_per_lot, 2)
     if risk_amount > risk_budget + 0.01:
