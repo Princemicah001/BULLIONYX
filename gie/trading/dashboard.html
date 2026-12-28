@@ -406,6 +406,16 @@ hr { border: 0; height: 1px; background: var(--line); margin: 14px 0; }
   font-size: 11px; color: var(--muted); margin-top: 10px; line-height: 1.5;
 }
 .protection-note { font-size: 11px; color: var(--subtle); margin-top: 6px; line-height: 1.5; }
+.engine-system-log {
+  margin-top: 9px; padding: 9px 11px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--fill-quaternary);
+  max-height: 132px; overflow: auto; font: 10px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--muted); overscroll-behavior: contain;
+}
+.engine-system-log .log-row { display: grid; grid-template-columns: 58px 1fr; gap: 8px; padding: 2px 0; }
+.engine-system-log .log-time { color: var(--subtle); font-variant-numeric: tabular-nums; }
+.engine-system-log .log-error { color: var(--negative); }
+.engine-system-log .log-success { color: var(--positive); }
 .last-eval {
   background: var(--fill-quaternary); border-radius: 14px; padding: 12px;
   font-size: 12px; color: var(--text); line-height: 1.55;
@@ -927,6 +937,14 @@ input[type=number] { font-variant-numeric: tabular-nums; }
         <button class="btn-danger" id="stopAutoBtn" onclick="stopRunner()" disabled>Stop automation</button>
       </div>
 
+      <div class="runner-stats" id="mt5SessionStatus">MT5 session · waiting for verified demo login and XAUUSD synchronization.</div>
+      <button class="btn-danger" id="terminateEngineBtn" style="width:100%;margin-top:9px" onclick="terminateEngine()">Terminate entire engine</button>
+      <div class="protection-note">Terminates the complete local platform, including the runner, dashboard, APIs, bridge and manager-owned MT5 terminal. Existing broker positions are not force-closed.</div>
+      <div class="section-label" style="margin-top:12px">Live command log</div>
+      <div class="engine-system-log" id="engineSystemLog" role="log" aria-live="polite" aria-relevant="additions">
+        <div class="log-row"><span class="log-time">SYSTEM</span><span>Waiting for platform events…</span></div>
+      </div>
+
       <div class="runner-stats" id="runnerStats">Engine stopped · No autonomous orders will be submitted.</div>
       <div class="runner-stats" id="strategyBrainStats">Strategy radar · Waiting for MT5 candles</div>
       <div class="protection-note" id="runnerProtectionNote">Pause Entries keeps position management running. Stop Automation halts AI management and leaves broker-side SL/TP in place.</div>
@@ -1205,6 +1223,7 @@ document.querySelectorAll('a.ai-link, nav a[href="/ai"], .main-nav a[href="/ai"]
 let killActive = false;
 let refreshInFlight = false;
 let wsReconnectTimer = null;
+let engineLogRows = [];
 let wsReconnectDelay = 1500;
 
 function esc(s) {
@@ -1216,6 +1235,41 @@ function toast(msg, type='') {
   el.className = 'toast ' + type;
   el.style.display = 'block';
   setTimeout(() => el.style.display = 'none', 4000);
+}
+function logEngineEvent(message, level='info') {
+  const node = document.getElementById('engineSystemLog');
+  if (!node) return;
+  const at = new Date();
+  engineLogRows.unshift({
+    time: at.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'}),
+    message: String(message || '').slice(0, 240),
+    level
+  });
+  engineLogRows = engineLogRows.slice(0, 12);
+  node.innerHTML = engineLogRows.map(row =>
+    '<div class="log-row"><span class="log-time">' + esc(row.time) +
+    '</span><span class="' + (row.level === 'error' ? 'log-error' : row.level === 'success' ? 'log-success' : '') +
+    '">' + esc(row.message) + '</span></div>'
+  ).join('');
+}
+function renderMT5Session(connection) {
+  const node = document.getElementById('mt5SessionStatus');
+  if (!node) return;
+  if (!connection) {
+    node.textContent = 'MT5 session · synchronization status unavailable.';
+    return;
+  }
+  if (connection.session_ready) {
+    const account = connection.account || {};
+    const market = connection.market || {};
+    const mode = connection.trading_ready ? '· demo execution ready' : '· order execution blocked by a safety/permission check';
+    node.textContent = 'MT5 linked · ' + (account.server || 'demo server') +
+      ' · login ****' + (account.login_suffix || '????') +
+      ' · terminal online · XAUUSD ' + (market.bid ?? '—') + '/' + (market.ask ?? '—') + ' ' + mode;
+    return;
+  }
+  node.textContent = 'MT5 synchronization pending · ' +
+    (connection.last_error || 'waiting for terminal login, server verification and fresh XAUUSD data');
 }
 function dashboardApiToken() { return sessionStorage.getItem('bullionyx_api_token') || ''; }
 async function api(path, opts={}) {
@@ -1553,6 +1607,7 @@ async function refreshAll() {
       if (!response.ok) throw new Error(body.detail || body.message || `Health check failed (${response.status})`);
       return body;
     }),
+    api('/connection'),
     api('/account'),
     api('/price'),
     api('/positions'),
@@ -1562,24 +1617,26 @@ async function refreshAll() {
     api('/runner/status'),
   ]);
 
-  const names = ['health','account','price','positions','proposals','journal','performance','runner'];
+  const names = ['health','connection','account','price','positions','proposals','journal','performance','runner'];
   const values = jobs.map((job, index) => {
     if (job.status === 'fulfilled') return job.value;
     console.warn(`BULLIONYX dashboard ${names[index]} request failed:`, job.reason);
     return null;
   });
-  const [h, acc, px, pos, props, journal, perf, run] = values;
+  const [h, conn, acc, px, pos, props, journal, perf, run] = values;
 
   try {
     if (h) {
       killActive = !!h.emergency_shutdown;
       document.getElementById('killBtn').textContent = `Kill switch: ${killActive ? 'ACTIVE' : 'OFF'}`;
       document.getElementById('envInfo').textContent = `${h.broker_type} • ${h.symbol} • Journal: ${h.journal_backend}`;
-      setConnected(!!h.broker_connected);
+      setConnected(!!(conn && conn.system_linked));
     } else {
-      setConnected(false);
+      setConnected(!!(conn && conn.system_linked));
       document.getElementById('envInfo').textContent = 'Backend health unavailable';
     }
+    renderMT5Session(conn);
+    if (conn && conn.session_ready) setConnected(true);
 
     if (acc) {
       document.getElementById('balance').textContent = Number(acc.balance).toFixed(2);
@@ -1882,33 +1939,75 @@ async function startRunner() {
   const poll = Math.max(1, Math.min(60, parseFloat(document.getElementById('pollSec').value) || 10));
   const button = document.getElementById('startAutoBtn');
   button.disabled = true;
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = 'Preflight…';
+  logEngineEvent('Start AutoTrading requested · verifying demo account, MT5 permissions and market data');
   try {
     const r = await api('/runner/start', {method:'POST', body: JSON.stringify({mode:'both', symbols:['XAUUSD'], poll_seconds:poll, auto_execute:true})});
     renderRunner(r);
+    logEngineEvent('Autonomous XAUUSD runner started · session continues until stopped', 'success');
     toast('Autonomous XAUUSD trading started', 'success');
-  } catch (e) { button.disabled = false; toast(e.message, 'error'); }
+  } catch (e) {
+    button.disabled = false;
+    logEngineEvent('Start blocked: ' + e.message, 'error');
+    toast(e.message, 'error');
+  } finally {
+    button.textContent = label;
+  }
 }
 async function pauseRunner() {
+  const button = document.getElementById('pauseEntriesBtn');
+  button.disabled = true;
+  logEngineEvent('Pause entries command sent');
   try {
     await api('/ai/control', {method:'POST', body:JSON.stringify({action:'pause_entries'})});
+    logEngineEvent('New entries paused · existing position management continues', 'success');
     await refreshAll();
     toast('New entries paused; position management continues');
-  } catch (e) { toast(e.message, 'error'); }
+  } catch (e) { logEngineEvent('Pause failed: ' + e.message, 'error'); toast(e.message, 'error'); }
 }
 async function resumeRunner() {
+  const button = document.getElementById('resumeEntriesBtn');
+  button.disabled = true;
+  logEngineEvent('Resume entries command sent');
   try {
     await api('/ai/control', {method:'POST', body:JSON.stringify({action:'resume_entries'})});
+    logEngineEvent('XAUUSD entry scanning resumed subject to risk gates', 'success');
     await refreshAll();
     toast('Autonomous entry scanning resumed');
-  } catch (e) { toast(e.message, 'error'); }
+  } catch (e) { logEngineEvent('Resume blocked: ' + e.message, 'error'); toast(e.message, 'error'); }
 }
 async function stopRunner() {
-  if (!window.confirm('Stop the autonomous engine? No new trades will be opened. Existing positions will remain at MT5 with their broker-side SL/TP; AI review and trailing management will pause.')) return;
+  if (!window.confirm('Stop autonomous trading? Existing positions remain open at MT5 with their current broker-side SL/TP.')) return;
+  const button = document.getElementById('stopAutoBtn');
+  button.disabled = true;
+  logEngineEvent('Stop automation requested · waiting for current runner cycle');
   try {
     const r = await api('/runner/stop', {method:'POST'});
     renderRunner({...r, running:false});
-    toast('Autonomous engine stopping; open positions remain protected by broker-side SL/TP');
-  } catch (e) { toast(e.message, 'error'); }
+    logEngineEvent('Autonomous runner stop accepted · open positions left at broker', 'success');
+    toast('Autonomous engine stopping; broker-side SL/TP remain in place');
+  } catch (e) { logEngineEvent('Stop failed: ' + e.message, 'error'); toast(e.message, 'error'); }
+}
+async function terminateEngine() {
+  if (!window.confirm('TERMINATE THE ENTIRE BULLIONYX PLATFORM? This stops autonomous trading, dashboard, APIs, MT5 bridge and the MT5 terminal started by this launcher. Existing broker positions are NOT force-closed.')) return;
+  const button = document.getElementById('terminateEngineBtn');
+  button.disabled = true;
+  button.textContent = 'Terminating platform…';
+  logEngineEvent('Full platform termination requested · supervisor shutdown signal queued');
+  toast('Terminating BULLIONYX platform…');
+  try {
+    await api('/engine/terminate', {method:'POST', body:'{}'});
+    logEngineEvent('Supervisor acknowledged · runner and all manager-owned services are shutting down', 'success');
+    const status = document.getElementById('mt5SessionStatus');
+    if (status) status.textContent = 'Platform shutdown requested · terminal and dashboard are closing.';
+  } catch (e) {
+    button.disabled = false;
+    button.textContent = 'Terminate entire engine';
+    logEngineEvent('Termination rejected: ' + e.message, 'error');
+    toast(e.message, 'error');
+  }
 }
 async function toggleKillSwitch() {
   try {
