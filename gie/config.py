@@ -227,11 +227,12 @@ class Settings(BaseSettings):
 
 
 def apply_autonomous_demo_profile(settings: Settings) -> Settings:
-    """Configure deterministic Strategy Brain execution for MT5 DEMO only.
+    """Configure continuous deterministic Strategy Brain execution for MT5 DEMO only.
 
-    Radar entries do not depend on Groq. Only fresh, completed-bar TRIGGERED
-    candidates from active XAUUSD rules are eligible. Every proposal still
-    passes ExecutionEngine's independent broker, order, sizing and risk checks.
+    The live MT5 balance is the capital basis for per-trade sizing and exposure.
+    The historical peak-equity drawdown pause is disabled for this profile;
+    fresh quote, stop-loss, spread, slippage, exposure and broker execution
+    checks remain independently enforced for every order.
     """
     if str(settings.broker_type).strip().lower() != "mt5_demo":
         return settings
@@ -240,7 +241,7 @@ def apply_autonomous_demo_profile(settings: Settings) -> Settings:
     settings.autonomous_strategy_radar_execution = True
     settings.max_risk_per_trade_pct = 3.0
     settings.max_daily_loss_pct = 0.0
-    settings.max_drawdown_pct = 10.0
+    settings.max_drawdown_pct = 0.0
     settings.max_simultaneous_positions = 2
     settings.max_positions_per_symbol = 2
     settings.max_total_exposure_pct = min(max(0.0, float(settings.max_total_exposure_pct)), 10.0)
