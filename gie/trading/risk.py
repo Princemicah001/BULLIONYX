@@ -74,10 +74,14 @@ class RiskEngine:
         daily_loss_mag = max(0.0, abs(daily_loss_usd)) if daily_loss_usd < 0 else max(0.0, daily_loss_usd)
         equity = float(account.equity)
         balance = float(account.balance)
-        balance_capital = balance if math.isfinite(balance) and balance > 0 else equity
         autonomous_balance_profile = (
             str(getattr(settings, "broker_type", "")).lower() == "mt5_demo"
             and bool(getattr(settings, "autonomous_strategy_radar_execution", False))
+        )
+        balance_capital = (
+            balance
+            if math.isfinite(balance) and balance > 0
+            else (0.0 if autonomous_balance_profile else equity)
         )
         if autonomous_balance_profile:
             # Report current floating loss relative to today's live broker balance.
@@ -122,6 +126,8 @@ class RiskEngine:
             violations.append("Broker account trading is disabled")
         if equity <= 0:
             violations.append("Insufficient account equity (<= 0)")
+        if autonomous_balance_profile and balance_capital <= 0:
+            violations.append("Current MT5 account balance is unavailable for autonomous risk sizing.")
 
         # --- Product scope is an invariant at the final risk boundary ---
         trade_symbol = str(proposal.symbol or "").strip().upper().replace("/", "")
@@ -446,11 +452,16 @@ class RiskEngine:
             return False, "Account equity is zero or negative"
         loss_mag = max(0.0, abs(daily_loss_usd)) if daily_loss_usd < 0 else max(0.0, daily_loss_usd)
         balance = float(account.balance)
-        balance_capital = balance if math.isfinite(balance) and balance > 0 else float(account.equity)
         autonomous_balance_profile = (
             str(getattr(settings, "broker_type", "")).lower() == "mt5_demo"
             and bool(getattr(settings, "autonomous_strategy_radar_execution", False))
         )
+        balance_capital = (
+            balance if math.isfinite(balance) and balance > 0
+            else (0.0 if autonomous_balance_profile else float(account.equity))
+        )
+        if autonomous_balance_profile and balance_capital <= 0:
+            return False, "Current MT5 account balance is unavailable for autonomous risk sizing."
         loss_reference_equity = (
             float(daily_loss_reference_equity)
             if daily_loss_reference_equity is not None and float(daily_loss_reference_equity) > 0
