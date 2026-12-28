@@ -357,7 +357,15 @@ class ExecutionEngine:
                 daily_loss_reference_equity = 0.0
             if daily_loss_reference_equity <= 0:
                 daily_loss_reference_equity = float(live_account.equity)
-            peak_eq = self.journal.update_peak_equity(live_account.equity, account=live_account)
+            if (
+                self.settings.broker_type == "mt5_demo"
+                and getattr(self.settings, "autonomous_strategy_radar_execution", False)
+            ):
+                # The continuous demo profile uses current balance-based sizing
+                # and has no historical peak-equity order blocker.
+                peak_eq = None
+            else:
+                peak_eq = self.journal.update_peak_equity(live_account.equity, account=live_account)
 
             # Measure the proposal against the latest executable side of the quote.
             live_exec_price = live_price.ask if proposal.direction == TradeDirection.BUY else live_price.bid
