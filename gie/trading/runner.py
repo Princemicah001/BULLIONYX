@@ -317,13 +317,10 @@ class AutonomousTrader:
             )
             if not isinstance(prior_evaluation_keys, dict):
                 prior_evaluation_keys = {}
-            evaluation_history = self.journal.get_state(
-                "xau_strategy_brain_evaluation_history", []
-            )
-            if not isinstance(evaluation_history, list):
-                evaluation_history = []
             new_evaluation_events: list[dict[str, Any]] = []
-            for strategy_id, evaluation in evaluations.items() if isinstance(evaluations, dict) else []:
+            for strategy_id, evaluation in (
+                evaluations.items() if isinstance(evaluations, dict) else []
+            ):
                 if not isinstance(evaluation, dict):
                     continue
                 evaluation_key = str(evaluation.get("evaluation_key") or "")
@@ -345,41 +342,58 @@ class AutonomousTrader:
                     "reason": evaluation.get("reason"),
                 }
                 new_evaluation_events.append(event)
-                evaluation_history.append(event)
                 prior_evaluation_keys[str(strategy_id)] = evaluation_key
 
-            evaluation_history = evaluation_history[-1500:]
-            if new_evaluation_events:
+            evaluation_history_summary = self.journal.get_state(
+                "xau_strategy_brain_evaluation_history_summary", None
+            )
+            # Read/rewrite the bounded history only when a strategy changes
+            # state or advances to a new source bar. Stable one-second polls
+            # use the cached summary and do not deserialize 1,500 journal rows.
+            if new_evaluation_events or not isinstance(evaluation_history_summary, dict):
+                evaluation_history = self.journal.get_state(
+                    "xau_strategy_brain_evaluation_history", []
+                )
+                if not isinstance(evaluation_history, list):
+                    evaluation_history = []
+                evaluation_history.extend(new_evaluation_events)
+                evaluation_history = evaluation_history[-1500:]
+                evaluation_history_state_counts: dict[str, int] = {}
+                evaluation_history_strategy_counts: dict[str, int] = {}
+                for event in evaluation_history:
+                    if not isinstance(event, dict):
+                        continue
+                    state_name = str(event.get("state") or "UNKNOWN")
+                    strategy_name = str(event.get("strategy_id") or "unknown")
+                    evaluation_history_state_counts[state_name] = (
+                        evaluation_history_state_counts.get(state_name, 0) + 1
+                    )
+                    evaluation_history_strategy_counts[strategy_name] = (
+                        evaluation_history_strategy_counts.get(strategy_name, 0) + 1
+                    )
+                evaluation_history_summary = {
+                    "retained_events": len(evaluation_history),
+                    "retention_limit": 1500,
+                    "state_counts": evaluation_history_state_counts,
+                    "strategy_counts": evaluation_history_strategy_counts,
+                    "last_event_at": (
+                        evaluation_history[-1].get("evaluated_at")
+                        if evaluation_history else None
+                    ),
+                }
+                if new_evaluation_events:
+                    self.journal.set_state(
+                        "xau_strategy_brain_evaluation_keys", prior_evaluation_keys
+                    )
+                    self.journal.set_state(
+                        "xau_strategy_brain_evaluation_history", evaluation_history
+                    )
                 self.journal.set_state(
-                    "xau_strategy_brain_evaluation_keys", prior_evaluation_keys
-                )
-                self.journal.set_state(
-                    "xau_strategy_brain_evaluation_history", evaluation_history
-                )
-            evaluation_history_state_counts: dict[str, int] = {}
-            evaluation_history_strategy_counts: dict[str, int] = {}
-            for event in evaluation_history:
-                if not isinstance(event, dict):
-                    continue
-                state_name = str(event.get("state") or "UNKNOWN")
-                strategy_name = str(event.get("strategy_id") or "unknown")
-                evaluation_history_state_counts[state_name] = (
-                    evaluation_history_state_counts.get(state_name, 0) + 1
-                )
-                evaluation_history_strategy_counts[strategy_name] = (
-                    evaluation_history_strategy_counts.get(strategy_name, 0) + 1
+                    "xau_strategy_brain_evaluation_history_summary",
+                    evaluation_history_summary,
                 )
             result["evaluation_events"] = new_evaluation_events
-            result["evaluation_history"] = {
-                "retained_events": len(evaluation_history),
-                "retention_limit": 1500,
-                "state_counts": evaluation_history_state_counts,
-                "strategy_counts": evaluation_history_strategy_counts,
-                "last_event_at": (
-                    evaluation_history[-1].get("evaluated_at")
-                    if evaluation_history else None
-                ),
-            }
+            result["evaluation_history"] = evaluation_history_summary
             data_gaps = {
                 sid: item.get("reason", "Strategy input data is unavailable.")
                 for sid, item in evaluations.items()
