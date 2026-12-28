@@ -688,7 +688,18 @@ async def connection_status():
                 else "degraded"
             ),
             "session_ready": session_ready,
-            "system_linked": bool(connected and ((settings.broker_type == "mock" and not is_real_mt5) or (is_real_mt5 and account_server_verified and login_verified and terminal_connected))),
+            "system_linked": bool(
+                connected
+                and (
+                    (settings.broker_type == "mock" and not is_real_mt5)
+                    or (
+                        is_real_mt5
+                        and account_server_verified
+                        and login_verified
+                        and terminal_connected
+                    )
+                )
+            ),
             "market_data_verified": market_data_verified,
             "trading_ready": trading_ready,
             "market": {
