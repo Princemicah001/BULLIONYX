@@ -448,6 +448,9 @@ start_mt5_stack() {
     fi
   fi
 
+  # Mark manager ownership before creating processes so an interrupted or
+  # partially failed manager start is still cleaned by the supervisor EXIT trap.
+  printf 'managed\n' > "$pidfile"
   echo "  MT5 terminal + RPyC bridge: starting via scripts/mt5_bridge.py..."
   if ! env "${bridge_env[@]}" "$PYTHON" "$manager" start >>"$logfile" 2>&1; then
     echo "MT5 terminal/bridge startup failed. Recent log:" >&2
