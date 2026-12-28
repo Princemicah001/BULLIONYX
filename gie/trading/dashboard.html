@@ -1488,7 +1488,7 @@ function renderMT5Session(connection) {
       ' · terminal online · XAUUSD ' + (market.bid ?? '—') + '/' + (market.ask ?? '—') + ' ' + mode;
     return;
   }
-  if (connection.system_linked) {
+  if (connection.system_linked && !connection.session_ready) {
     const account = connection.account || {};
     const market = connection.market || {};
     const quoteAge = market.quote_age_seconds;
