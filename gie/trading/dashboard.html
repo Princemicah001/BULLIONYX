@@ -1054,7 +1054,7 @@ input[type=number] { font-variant-numeric: tabular-nums; }
           <div class="val" id="dailyLoss">—</div>
         </div>
         <div class="acct-stat">
-          <div class="label">Peak equity</div>
+          <div class="label">Risk balance</div>
           <div class="val" id="peakEq">—</div>
         </div>
       </div>
@@ -1985,7 +1985,7 @@ async function refreshAll() {
       document.getElementById('freeMargin').textContent = Number(acc.free_margin).toFixed(2);
       document.getElementById('marginLvl').textContent = `Level: ${acc.margin_level ? Number(acc.margin_level).toFixed(1) + '%' : '—'}`;
       document.getElementById('dailyLoss').textContent = `${Number(acc.daily_loss_usd || 0).toFixed(2)}`;
-      document.getElementById('peakEq').textContent = `${Number(acc.peak_equity || acc.equity).toFixed(2)}`;
+      document.getElementById('peakEq').textContent = `${Number(acc.risk_reference_balance ?? acc.balance).toFixed(2)}`;
     } else {
       for (const id of ['balance','equity','freeMargin','dailyLoss','peakEq']) document.getElementById(id).textContent = '—';
       document.getElementById('acctMeta').textContent = 'Account data unavailable';
