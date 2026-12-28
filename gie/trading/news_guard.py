@@ -1,7 +1,7 @@
 """Official economic-calendar sync and final XAUUSD news veto.
 
-Free official calendars are polled from BLS (iCalendar), BEA (release schedule)
-and the Federal Reserve (FOMC calendar). Only events with an explicit schedule
+Free official calendars are polled from BLS selected-release schedules, BEA
+(release schedule), and the Federal Reserve (FOMC calendar). Only events with an explicit schedule
 time and a trusted .gov source are used. An unavailable/stale calendar fails
 closed for new MT5 demo entries; position management continues independently.
 """
@@ -19,7 +19,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 
-BLS_ICS_URL = "https://www.bls.gov/schedule/news_release/bls.ics"
+BLS_SCHEDULE_URL = "https://www.bls.gov/schedule/{year}/home.htm"
 BEA_FULL_URL = "https://www.bea.gov/news/schedule/full"
 BEA_NEXT_URL = "https://www.bea.gov/news/schedule/next-year"
 FED_FOMC_URL = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
@@ -122,6 +122,62 @@ def _high_impact_bls_events(calendar_text: str) -> list[dict[str, Any]]:
             "currency": "USD",
             "title": summary[:300],
             "source_url": BLS_ICS_URL,
+            "provider": "BLS",
+        })
+    return events
+
+
+def _high_impact_bls_schedule_events(html: str, source_url: str) -> list[dict[str, Any]]:
+    """Parse BLS's public yearly selected-release schedule.
+
+    The BLS iCalendar endpoint can reject automated clients with HTTP 403.
+    The yearly schedule pages are the same agency's public release calendar and
+    include explicit Eastern-time dates/times for the principal indicators.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+    weekdays = "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday"
+    months = "|".join(_MONTHS)
+    row_pattern = re.compile(
+        rf"\b(?:{weekdays}),\s*"
+        rf"(?P<month>{months})\s+(?P<day>\d{{1,2}}),\s*"
+        rf"(?P<year>20\d{{2}})\s+"
+        rf"(?P<hour>\d{{1,2}}):(?P<minute>\d{{2}})\s*"
+        rf"(?P<ampm>AM|PM)\s+"
+        rf"(?P<title>.*?)"
+        rf"(?=\s+(?:{weekdays}),\s*(?:{months})\s+\d{{1,2}},\s*20\d{{2}}\b"
+        rf"|\s+NOTE:|\s+Last Modified Date:|$)",
+        re.IGNORECASE,
+    )
+    events: list[dict[str, Any]] = []
+    for match in row_pattern.finditer(text):
+        title = re.sub(r"\s+", " ", match.group("title")).strip(" |–-")
+        if not title or not any(key in title.casefold() for key in _HIGH_IMPACT_BLS):
+            continue
+        hour = int(match.group("hour"))
+        minute = int(match.group("minute"))
+        ampm = match.group("ampm").upper()
+        if ampm == "PM" and hour != 12:
+            hour += 12
+        elif ampm == "AM" and hour == 12:
+            hour = 0
+        try:
+            local = datetime(
+                int(match.group("year")),
+                _MONTHS[match.group("month").title()],
+                int(match.group("day")),
+                hour,
+                minute,
+                tzinfo=US_EASTERN,
+            )
+        except ValueError:
+            continue
+        events.append({
+            "event_at": local.astimezone(timezone.utc).isoformat(),
+            "impact": "high",
+            "currency": "USD",
+            "title": title[:300],
+            "source_url": source_url,
             "provider": "BLS",
         })
     return events
@@ -240,7 +296,11 @@ async def sync_official_economic_calendar(
     import httpx
 
     headers = {"User-Agent": "BULLIONYX-XAUUSD/1.0 (+https://github.com/Princemicah001/BULLIONYX)"}
-    urls = [BLS_ICS_URL, BEA_FULL_URL, BEA_NEXT_URL, FED_FOMC_URL]
+    bls_years = (now.year, now.year + 1)
+    bls_urls = [BLS_SCHEDULE_URL.format(year=year) for year in bls_years]
+    other_urls = [BEA_FULL_URL, BEA_NEXT_URL, FED_FOMC_URL]
+    urls = [*bls_urls, *other_urls]
+    request_names = [*(f"bls_{year}" for year in bls_years), "bea_full", "bea_next", "fomc"]
     provider_results: dict[str, Any] = {}
     try:
         async with httpx.AsyncClient(
@@ -250,22 +310,57 @@ async def sync_official_economic_calendar(
                 *(client.get(url) for url in urls),
                 return_exceptions=True,
             )
-        for name, response in zip(("bls", "bea_full", "bea_next", "fomc"), responses):
-            if isinstance(response, Exception):
-                provider_results[name] = {"status": "error", "error": f"{type(response).__name__}: {response}"[:300]}
-            elif response.status_code != 200:
-                provider_results[name] = {"status": "error", "http_status": response.status_code}
-            else:
-                provider_results[name] = {"status": "ok", "http_status": response.status_code}
 
-        failed = [name for name, result in provider_results.items() if result["status"] != "ok"]
+        raw_results: dict[str, dict[str, Any]] = {}
+        response_by_name = dict(zip(request_names, responses))
+        for name, response in response_by_name.items():
+            if isinstance(response, Exception):
+                raw_results[name] = {
+                    "status": "error",
+                    "error": f"{type(response).__name__}: {response}"[:300],
+                }
+            elif response.status_code != 200:
+                raw_results[name] = {
+                    "status": "error",
+                    "http_status": response.status_code,
+                }
+            else:
+                raw_results[name] = {
+                    "status": "ok",
+                    "http_status": response.status_code,
+                }
+
+        bls_source_results = {
+            str(year): raw_results[f"bls_{year}"] for year in bls_years
+        }
+        bls_failures = [
+            result for result in bls_source_results.values()
+            if result["status"] != "ok"
+        ]
+        provider_results["bls"] = {
+            "status": "error" if bls_failures else "ok",
+            "http_status": (
+                bls_failures[0].get("http_status") if bls_failures else 200
+            ),
+            "source_results": bls_source_results,
+        }
+        for name in ("bea_full", "bea_next", "fomc"):
+            provider_results[name] = raw_results[name]
+
+        failed = [
+            name for name, result in provider_results.items()
+            if result["status"] != "ok"
+        ]
         if failed:
             raise RuntimeError("Official calendar providers unavailable: " + ", ".join(failed))
 
-        events = _high_impact_bls_events(responses[0].text)
-        events.extend(_parse_bea_schedule(responses[1].text, BEA_FULL_URL, now.year))
-        events.extend(_parse_bea_schedule(responses[2].text, BEA_NEXT_URL, now.year + 1))
-        events.extend(_parse_fomc_calendar(responses[3].text, now))
+        events: list[dict[str, Any]] = []
+        for year, url in zip(bls_years, bls_urls):
+            response = response_by_name[f"bls_{year}"]
+            events.extend(_high_impact_bls_schedule_events(response.text, url))
+        events.extend(_parse_bea_schedule(response_by_name["bea_full"].text, BEA_FULL_URL, now.year))
+        events.extend(_parse_bea_schedule(response_by_name["bea_next"].text, BEA_NEXT_URL, now.year + 1))
+        events.extend(_parse_fomc_calendar(response_by_name["fomc"].text, now))
 
         parsed_providers = {str(event.get("provider")) for event in events}
         required_providers = {"BLS", "BEA", "Federal Reserve"}
