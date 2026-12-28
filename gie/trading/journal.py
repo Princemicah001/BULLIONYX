@@ -936,7 +936,7 @@ class TradeJournal:
                 # BULLIONYX is XAUUSD-only. A single transaction-scoped advisory
                 # lock serializes all capacity reservations from this app.
                 conn.execute(
-                    "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                    "SELECT pg_advisory_xact_lock(hashtext(%s)::bigint)",
                     ("bullionyx:execution-capacity",),
                 )
                 inserted = conn.execute(
