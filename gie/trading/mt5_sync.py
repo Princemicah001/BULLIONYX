@@ -728,6 +728,11 @@ class MT5TradeSynchronizer:
                 ):
                     has_matching_entry = True
                     break
+            # Keep the reservation during the short interval between the
+            # durable claim and order_send. Release only after a healthy broker
+            # snapshot at least one minute later proves there was no fill.
+            if (now - created_at).total_seconds() < 60.0:
+                continue
             if not has_matching_entry and proposal_id:
                 self.journal.release_execution_symbol(proposal_id)
                 self.journal.finish_execution_claim(

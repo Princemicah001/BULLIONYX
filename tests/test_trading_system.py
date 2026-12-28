@@ -962,7 +962,13 @@ def test_news_guard_blocks_high_risk_and_official_calendar_window(tmp_path):
     journal.set_state("xau_news_calendar_status", {
         "status": "ok",
         "last_success_at": datetime.now(timezone.utc).isoformat(),
+        "event_count": 1,
     })
+    journal.set_state("xau_news_blackout_events", [{
+        "event_at": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat(),
+        "impact": "high", "currency": "USD", "title": "Future CPI release",
+        "source_url": "https://www.bls.gov/schedule/news_release/bls.ics",
+    }])
     assert news_blackout_reason(proposal=proposal, journal=journal, settings=settings) is None
 
     proposal.fundamental_assessment.news_risk = "high"
@@ -991,7 +997,13 @@ def test_news_guard_fails_closed_when_demo_assessment_missing(tmp_path):
     journal.set_state("xau_news_calendar_status", {
         "status": "ok",
         "last_success_at": datetime.now(timezone.utc).isoformat(),
+        "event_count": 1,
     })
+    journal.set_state("xau_news_blackout_events", [{
+        "event_at": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat(),
+        "impact": "high", "currency": "USD", "title": "Future CPI release",
+        "source_url": "https://www.bls.gov/schedule/news_release/bls.ics",
+    }])
     assert "missing" in news_blackout_reason(
         proposal=proposal, journal=journal, settings=settings
     ).lower()

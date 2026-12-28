@@ -127,13 +127,15 @@ def _high_impact_bls_events(calendar_text: str) -> list[dict[str, Any]]:
     return events
 
 
-def _parse_bea_schedule(html: str, source_url: str) -> list[dict[str, Any]]:
+def _parse_bea_schedule(
+    html: str, source_url: str, fallback_year: int | None = None
+) -> list[dict[str, Any]]:
     soup = BeautifulSoup(html, "html.parser")
     page_text = soup.get_text(" ", strip=True)
-    year_match = re.search(r"\bYear\s+(20\d{2})\b", page_text)
-    if not year_match:
+    year_match = re.search(r"\bYear\s+(20\d{2})\b", page_text, re.I)
+    year = int(year_match.group(1)) if year_match else int(fallback_year or 0)
+    if year < 2000:
         raise ValueError(f"BEA schedule year could not be read from {source_url}")
-    year = int(year_match.group(1))
     events: list[dict[str, Any]] = []
     date_pattern = re.compile(
         r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})\b",
@@ -261,9 +263,18 @@ async def sync_official_economic_calendar(
             raise RuntimeError("Official calendar providers unavailable: " + ", ".join(failed))
 
         events = _high_impact_bls_events(responses[0].text)
-        events.extend(_parse_bea_schedule(responses[1].text, BEA_FULL_URL))
-        events.extend(_parse_bea_schedule(responses[2].text, BEA_NEXT_URL))
+        events.extend(_parse_bea_schedule(responses[1].text, BEA_FULL_URL, now.year))
+        events.extend(_parse_bea_schedule(responses[2].text, BEA_NEXT_URL, now.year + 1))
         events.extend(_parse_fomc_calendar(responses[3].text, now))
+
+        parsed_providers = {str(event.get("provider")) for event in events}
+        required_providers = {"BLS", "BEA", "Federal Reserve"}
+        missing_parsers = sorted(required_providers - parsed_providers)
+        if missing_parsers:
+            raise RuntimeError(
+                "Official calendar response was received but no high-impact event "
+                "could be parsed for: " + ", ".join(missing_parsers)
+            )
 
         unique: dict[str, dict[str, Any]] = {}
         for event in events:
@@ -323,6 +334,8 @@ def news_blackout_reason(*, proposal, journal, settings, explicitly_active: bool
             return f"News blackout is active ({manual_state.get('event') or 'calendar event'})."
 
     events = journal.get_state("xau_news_blackout_events", [])
+    if not isinstance(events, list) or not events:
+        return "Official USD calendar contains no parsed event inventory; new entries are blocked."
     if isinstance(events, list):
         before = max(0, int(getattr(settings, "news_blackout_minutes_before", 30)))
         after = max(0, int(getattr(settings, "news_blackout_minutes_after", 30)))

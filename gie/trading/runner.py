@@ -554,6 +554,8 @@ class AutonomousTrader:
                         "cleared_at": now.isoformat(),
                         "reason": None,
                     })
+                if str(self.status.last_error or "").startswith("Official BLS/BEA/Federal Reserve calendar"):
+                    self.status.last_error = None
                 legacy_reason = str(self.journal.get_state("ai_risk_pause_reason", "") or "")
                 if (
                     self.journal.get_state("ai_pause_entries", False)
