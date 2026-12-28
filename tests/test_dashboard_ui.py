@@ -158,7 +158,9 @@ def test_dashboard_exposes_full_platform_terminate_and_mt5_session_feedback():
     assert 'id="engineSystemLog"' in html
     assert "logEngineEvent(" in html
     assert "mt5TradingReady" in html
-    assert "|| !mt5TradingReady" in html
+    assert "mt5CanArmAutodriver" in html
+    assert "|| !mt5CanArmAutodriver" in html
+    assert "Autodrader can be armed in standby" in html
     assert "setInterval(refreshMT5Connection, 15000)" in html
     assert "window.confirm(" not in html.split("async function startRunner()", 1)[1].split(
         "async function pauseRunner()", 1
@@ -373,3 +375,19 @@ def test_runner_status_reports_calendar_pause_and_zero_ai_cycles(monkeypatch, tm
         assert body["analysis_cycles"] == 0
     finally:
         reset_dashboard_state()
+
+
+def test_autodriver_can_arm_in_standby_but_waits_for_fresh_quote_and_m1():
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "gie" / "trading" / "dashboard.html").read_text(encoding="utf-8")
+    api = (root / "gie" / "trading" / "dashboard.py").read_text(encoding="utf-8")
+    runner = (root / "gie" / "trading" / "runner.py").read_text(encoding="utf-8")
+
+    assert "market_wait_reason = None" in api
+    assert "allow_stale=True" in api
+    assert "runner.status.waiting_for_market_data = market_wait_reason is not None" in api
+    assert "if market_wait_reason is None:" in api
+    assert "waiting_for_market_data" in runner
+    assert "Fresh XAUUSD M1 data unavailable" in runner
+    assert "entries_enabled" in runner
+    assert "no entries or position mutations until ready" in html

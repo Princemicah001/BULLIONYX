@@ -61,6 +61,9 @@ class RunnerStatus:
     radar_scan_count: int = 0
     actual_cycle_interval_seconds: float | None = None
     last_cycle_duration_seconds: float | None = None
+    market_data_ready: bool = False
+    waiting_for_market_data: bool = False
+    market_data_wait_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +81,9 @@ class RunnerStatus:
             "started_at": self.started_at,
             "last_cycle_at": self.last_cycle_at,
             "last_error": self.last_error,
+            "market_data_ready": self.market_data_ready,
+            "waiting_for_market_data": self.waiting_for_market_data,
+            "market_data_wait_reason": self.market_data_wait_reason,
             "last_signals": self.last_signals,
             "strategy_brain": self.strategy_brain,
             "scan_interval_seconds": self.scan_interval_seconds,
@@ -267,8 +273,86 @@ class AutonomousTrader:
                 pass
         return True, sorted(set(fresh_keys))
 
+    async def _market_data_wait_reason(self) -> str | None:
+        """Gate autonomous XAUUSD analysis until executable quote and M1 data are fresh.
+
+        An armed MT5 demo runner may remain alive through broker maintenance
+        windows. This method is a standby gate, never a freshness bypass:
+        no strategy scan, position mutation or entry is allowed while it
+        returns a reason. Broker/order-level quote checks remain in force.
+        """
+        if not (self.auto_execute and self.settings.broker_type == "mt5_demo"):
+            self.status.market_data_ready = True
+            self.status.waiting_for_market_data = False
+            self.status.market_data_wait_reason = None
+            return None
+
+        reason = None
+        now = datetime.now(timezone.utc)
+        try:
+            quote = await self.broker.get_price("XAUUSD")
+            quote_time = quote.timestamp
+            if quote_time.tzinfo is None:
+                quote_time = quote_time.replace(tzinfo=timezone.utc)
+            quote_age = (now - quote_time).total_seconds()
+            maximum_quote_age = float(self.settings.max_tick_age_seconds)
+            if quote_age < -5.0:
+                reason = f"XAUUSD quote timestamp is {-quote_age:.1f}s in the future."
+            elif quote_age > maximum_quote_age:
+                reason = (
+                    f"XAUUSD quote is stale ({quote_age:.1f}s old; "
+                    f"maximum {maximum_quote_age:.1f}s)."
+                )
+            elif quote.spread_points > float(self.settings.max_spread_points):
+                reason = (
+                    f"XAUUSD spread is {quote.spread_points:.1f} points; "
+                    f"maximum permitted spread is {float(self.settings.max_spread_points):.1f}."
+                )
+        except Exception as exc:
+            reason = f"Fresh XAUUSD quote unavailable: {type(exc).__name__}: {exc}"
+
+        if reason is None:
+            try:
+                m1_bars = await self.broker.get_candles("XAUUSD", "M1", count=2)
+                if not m1_bars:
+                    reason = "Fresh XAUUSD M1 candles are unavailable."
+                else:
+                    latest_bar_time = m1_bars[-1].timestamp
+                    if latest_bar_time.tzinfo is None:
+                        latest_bar_time = latest_bar_time.replace(tzinfo=timezone.utc)
+                    bar_age = (now - latest_bar_time).total_seconds()
+                    maximum_bar_age = 60.0 + float(self.settings.max_tick_age_seconds)
+                    if bar_age < -5.0:
+                        reason = f"XAUUSD M1 candle timestamp is {-bar_age:.1f}s in the future."
+                    elif bar_age > maximum_bar_age:
+                        reason = (
+                            f"XAUUSD M1 candles are stale ({bar_age:.1f}s old; "
+                            f"maximum {maximum_bar_age:.1f}s)."
+                        )
+            except Exception as exc:
+                reason = f"Fresh XAUUSD M1 data unavailable: {type(exc).__name__}: {exc}"
+
+        previous_wait_reason = self.status.market_data_wait_reason
+        self.status.market_data_ready = reason is None
+        self.status.waiting_for_market_data = reason is not None
+        self.status.market_data_wait_reason = reason
+        if reason:
+            self.status.last_error = reason
+        elif previous_wait_reason and self.status.last_error == previous_wait_reason:
+            self.status.last_error = None
+        return reason
+
     async def _scan_strategy_brain(self) -> dict[str, Any] | None:
         """Poll each XAUUSD timeframe at its bar boundary and persist radar states."""
+        if (
+            self.auto_execute
+            and self.settings.broker_type == "mt5_demo"
+            and self.status.waiting_for_market_data
+        ):
+            return {
+                "status": "waiting_for_market_data",
+                "reason": self.status.market_data_wait_reason,
+            }
         from .strategy_brain import SECONDS, scan_strategy_brain, timeframe_bucket
         from .strategy_outcomes import advance_strategy_outcomes
         from .candle_intelligence import analyze_candle_market, CANDLE_STRATEGY_CATALOG
@@ -1254,6 +1338,22 @@ class AutonomousTrader:
         if not await self.broker.is_connected():
             await self.broker.connect()
         self.status.broker_connected = await self.broker.is_connected()
+
+        # Keep the runner armed through closed/paused market sessions, but do
+        # not scan, manage positions or submit orders on stale XAUUSD data.
+        if self.auto_execute and self.settings.broker_type == "mt5_demo":
+            wait_reason = await self._market_data_wait_reason()
+            if wait_reason:
+                self.status.consecutive_errors = 0
+                self.status.broker_connected = True
+                self.status.cycles_completed += 1
+                self.status.last_cycle_at = datetime.now(timezone.utc).isoformat()
+                return {
+                    "status": "waiting_for_market_data",
+                    "symbol": "XAUUSD",
+                    "reason": wait_reason,
+                    "entries_enabled": False,
+                }
 
         # The persistent runner may host a dedicated one-second radar task.
         # Direct run_cycle() callers retain the inline scan for compatibility.

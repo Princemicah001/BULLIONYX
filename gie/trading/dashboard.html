@@ -1440,6 +1440,7 @@ let wsReconnectTimer = null;
 let engineLogRows = [];
 let mt5TradingReady = false;
 let mt5SessionLinked = false;
+let mt5CanArmAutodriver = false;
 let latestRunnerState = null;
 let lastMT5ReadyState = null;
 let wsReconnectDelay = 1500;
@@ -1498,7 +1499,7 @@ function renderMT5Session(connection) {
     node.textContent = 'MT5 terminal online · ' + (account.server || 'demo server') +
       ' · login ****' + (account.login_suffix || '????') +
       ' · XAUUSD feed unavailable' + age +
-      ' · execution disabled: ' + (connection.last_error || 'waiting for fresh market data');
+      ' · Autodrader can be armed in standby; entries wait for fresh quote + M1 data.';
     return;
   }
   node.textContent = 'MT5 synchronization pending · ' +
@@ -1843,18 +1844,22 @@ function renderRunner(r) {
   const stopping = !!r.stopping || r.status === 'stopping';
   const paused = !!r.entry_scanning_paused;
   const b = document.getElementById('runnerBadge');
-  b.textContent = stopping ? 'STOPPING…' : running ? (paused ? 'AUTO · ENTRIES PAUSED' : 'AUTOTRADING ON') : 'AUTOTRADING OFF';
+  const standby = running && !!r.waiting_for_market_data;
+  b.textContent = stopping ? 'STOPPING…' : standby ? 'AUTO · STANDBY' :
+    running ? (paused ? 'AUTO · ENTRIES PAUSED' : 'AUTOTRADING ON') : 'AUTOTRADING OFF';
   b.className = 'badge ' + (running && !paused && !stopping ? 'open' : '');
-  document.getElementById('startAutoBtn').disabled = running || !!r.emergency_shutdown || !mt5TradingReady;
+  document.getElementById('startAutoBtn').disabled = running || !!r.emergency_shutdown || !mt5CanArmAutodriver;
   document.getElementById('pauseEntriesBtn').disabled = !running || paused || stopping;
   document.getElementById('resumeEntriesBtn').disabled = !running || !paused || !!r.emergency_shutdown || stopping;
   document.getElementById('stopAutoBtn').disabled = !running || stopping;
   const stats = `Cycles: ${r.cycles_completed || 0} · Opened: ${r.trades_executed || 0} · Rejected: ${r.trades_rejected || 0}`;
   const state = stopping ? 'Engine stopping after the current cycle · no new entries will be submitted'
     : !running ? 'Engine stopped'
+    : standby ? 'Autodrader armed · waiting for fresh XAUUSD quote and M1 data · no entries or position mutations until ready'
     : paused ? 'Engine running · new entries paused · open positions still managed'
     : 'Engine running continuously · autonomous entries and position management active';
-  document.getElementById('runnerStats').textContent = state + ' · ' + stats + (r.last_error ? ` · ${r.last_error}` : '');
+  const waitDetail = standby && r.market_data_wait_reason ? ` · ${r.market_data_wait_reason}` : '';
+  document.getElementById('runnerStats').textContent = state + ' · ' + stats + waitDetail + (r.last_error && !waitDetail ? ` · ${r.last_error}` : '');
   const radar = r.strategy_brain || {};
   const health = radar.scanner_health || {};
   const coverage = radar.data_coverage || {};
@@ -1878,16 +1883,34 @@ async function refreshMT5Connection() {
     const connection = await api('/connection');
     mt5TradingReady = !!connection.trading_ready;
     mt5SessionLinked = !!connection.system_linked;
+    mt5CanArmAutodriver = !!(
+      connection.system_linked &&
+      connection.login_verified &&
+      connection.account_server_verified &&
+      connection.demo_mode_verified &&
+      connection.terminal_connected &&
+      connection.terminal_trade_allowed &&
+      !connection.terminal_tradeapi_disabled &&
+      !!(connection.account && connection.account.trade_allowed) &&
+      connection.execution_safety_verified &&
+      connection.demo_writes_enabled &&
+      connection.autonomous_demo_enabled &&
+      !connection.human_approval_required &&
+      (connection.ai_trader_enabled || connection.autonomous_strategy_radar_execution) &&
+      !connection.emergency_shutdown
+    );
     renderMT5Session(connection);
     setConnected(mt5SessionLinked);
     if (lastMT5ReadyState !== mt5TradingReady) {
       if (mt5TradingReady) {
-        logEngineEvent('MT5 demo login and XAUUSD feed verified · Start AutoTrading enabled', 'success');
+        logEngineEvent('MT5 demo login and fresh XAUUSD feed verified · armed runner may scan', 'success');
+      } else if (mt5CanArmAutodriver) {
+        logEngineEvent('MT5 demo account verified · Autodrader may be armed in standby; order entry waits for fresh XAUUSD data', 'info');
       } else if (lastMT5ReadyState === true) {
-        logEngineEvent('MT5 trading readiness lost · Start AutoTrading disabled pending recovery', 'error');
+        logEngineEvent('MT5 trading readiness lost · live order entry is blocked pending recovery', 'error');
       } else if (lastMT5ReadyState === null) {
         logEngineEvent(
-          connection.last_error || 'MT5 session has not passed demo login and XAUUSD readiness checks',
+          connection.last_error || 'MT5 demo account and execution permissions are not yet verified',
           'info'
         );
       }
@@ -2233,13 +2256,13 @@ function requestStartConfirmation() {
     triggerId: "startAutoBtn",
     kicker: "Autonomous execution · Demo environment",
     title: "Start AutoTrading?",
-    description: "BULLIONYX will continuously analyse Gold and may open and manage eligible positions automatically. It will keep running until you stop automation or a safety control halts it.",
+    description: "BULLIONYX will arm the XAUUSD demo runner and keep it active until stopped. If the broker feed is closed or stale, the engine waits in standby and resumes only after fresh quote and M1 data return.",
     scope: ["MT5 DEMO ONLY", "XAUUSD", "CONTINUOUS"],
-    note: "Before you proceed: trades are subject to broker connectivity, news protection, AI validation and deterministic risk limits. Confirming does not bypass preflight checks or guarantee an entry.",
+    note: "No order or position mutation is allowed during standby. Every entry still requires fresh broker prices, current candles, spread/slippage checks, news protection and deterministic risk controls.",
     sliderLabel: "Slide to confirm",
     aside: "Cancel by closing this window",
     hint: "Slide all the way to start",
-    foot: "This starts autonomous demo execution. Live trading remains disabled.",
+    foot: "This arms the autonomous XAUUSD demo engine. Live trading remains disabled.",
     ariaLabel: "Slide fully to the right to confirm starting autonomous XAUUSD trading"
   });
 }
@@ -2323,12 +2346,17 @@ async function startRunner() {
   button.disabled = true;
   const label = button.textContent;
   button.textContent = 'Preflight…';
-  logEngineEvent('Start AutoTrading requested · verifying demo account, MT5 permissions and market data');
+  logEngineEvent('Start AutoTrading requested · verifying demo identity and permissions; standby remains available if the feed is stale');
   try {
     const r = await api('/runner/start', {method:'POST', body: JSON.stringify({mode:'both', symbols:['XAUUSD'], poll_seconds:poll, auto_execute:true})});
     renderRunner(r);
-    logEngineEvent('Autonomous XAUUSD runner started · session continues until stopped', 'success');
-    toast('Autonomous XAUUSD trading started', 'success');
+    if (r.waiting_for_market_data) {
+      logEngineEvent('Autodrader armed in standby · waiting for fresh XAUUSD quote and M1 data', 'info');
+      toast('Autodrader armed · waiting for fresh market data', 'success');
+    } else {
+      logEngineEvent('Autonomous XAUUSD runner started · session continues until stopped', 'success');
+      toast('Autonomous XAUUSD trading started', 'success');
+    }
   } catch (e) {
     button.disabled = false;
     logEngineEvent('Start blocked: ' + e.message, 'error');

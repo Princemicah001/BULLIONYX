@@ -509,6 +509,9 @@ async def connection_status():
         "demo_writes_enabled": os.getenv("BULLIONYX_ENABLE_DEMO_TRADING", "false").strip().lower() in {"1", "true", "yes", "on"},
         "autonomous_demo_enabled": _autonomous_demo_enabled(),
         "ai_trader_enabled": bool(settings.ai_trader_enabled),
+        "autonomous_strategy_radar_execution": bool(
+            getattr(settings, "autonomous_strategy_radar_execution", False)
+        ),
         "emergency_shutdown": bool(settings.emergency_shutdown or get_journal().get_state("emergency_shutdown", False)),
         "trading_ready": False,
         "last_error": _broker_last_error,
@@ -1117,6 +1120,7 @@ async def candle_intelligence_outcomes():
 async def runner_start(req: RunnerStartRequest):
     settings = get_settings()
     journal = get_journal()
+    market_wait_reason: str | None = None
 
     # Apply the demo profile before constructing the runner. get_runner()
     # otherwise creates it with auto_execute=False, which skips the profile
@@ -1174,8 +1178,10 @@ async def runner_start(req: RunnerStartRequest):
         if journal.get_state("emergency_shutdown", False) or settings.emergency_shutdown:
             raise HTTPException(status_code=409, detail="Emergency shutdown is active; clear it before starting automation.")
 
-        # Re-verify broker permissions, exact account identity, fresh quote and
-        # sufficient history before allowing the first autonomous cycle.
+        # Re-verify hard demo-account and terminal permissions before arming.
+        # Market-data unavailability is a standby state, not a reason to kill
+        # the supervisor: the runner will wait and re-check fresh quote + M1
+        # data before scanning, position management or any order submission.
         preflight_reason = await runner.execution._demo_write_block_reason()
         if preflight_reason:
             raise HTTPException(status_code=503, detail=f"Autonomous demo preflight failed: {preflight_reason}")
@@ -1191,20 +1197,41 @@ async def runner_start(req: RunnerStartRequest):
                 or terminal.get("tradeapi_disabled")
             ):
                 raise RuntimeError(f"MT5 Algo Trading/API permission is disabled: {terminal}")
-            quote = await runner.broker.get_price("XAUUSD")
-            if quote.is_stale(settings.max_tick_age_seconds):
-                raise RuntimeError("Current XAUUSD broker quote is stale.")
+
             spec = await runner.broker.get_instrument_spec("XAUUSD")
             if not spec.trade_allowed:
                 raise RuntimeError("Broker has disabled trading on XAUUSD.")
-            if quote.spread_points > settings.max_spread_points:
-                raise RuntimeError(
-                    f"Current XAUUSD spread {quote.spread_points:.1f} exceeds "
-                    f"the configured limit {settings.max_spread_points:.1f}."
+
+            market_wait_reason = None
+            try:
+                quote = await runner.broker.get_price("XAUUSD")
+                if quote.is_stale(settings.max_tick_age_seconds):
+                    market_wait_reason = "XAUUSD quote is stale."
+                elif quote.spread_points > settings.max_spread_points:
+                    market_wait_reason = (
+                        f"XAUUSD spread is {quote.spread_points:.1f} points; "
+                        f"maximum permitted is {settings.max_spread_points:.1f}."
+                    )
+            except Exception as exc:
+                market_wait_reason = (
+                    f"Waiting for a fresh XAUUSD quote: {type(exc).__name__}: {exc}"
                 )
+
+            if market_wait_reason is None:
+                try:
+                    await runner.broker.get_candles("XAUUSD", timeframe="M1", count=2)
+                except Exception as exc:
+                    market_wait_reason = (
+                        f"Waiting for fresh XAUUSD M1 data: {type(exc).__name__}: {exc}"
+                    )
+
+            # Historical candles may be read while the market is closed. They
+            # are context only; the runner separately requires fresh M1 data.
             candle_counts = {}
             for timeframe in ("M5", "M15", "H1", "H4"):
-                bars = await runner.broker.get_candles("XAUUSD", timeframe=timeframe, count=120)
+                bars = await runner.broker.get_candles(
+                    "XAUUSD", timeframe=timeframe, count=120, allow_stale=True
+                )
                 candle_counts[timeframe] = len(bars)
                 if len(bars) < 60:
                     raise RuntimeError(f"Insufficient {timeframe} broker history: {len(bars)} candles.")
@@ -1220,7 +1247,8 @@ async def runner_start(req: RunnerStartRequest):
 
             # Reconcile BULLIONYX positions left open after a previous
             # dashboard stop. Do not adopt unrelated/manual positions.
-            await runner.execution.monitor_positions()
+            if market_wait_reason is None:
+                await runner.execution.monitor_positions()
             positions = await runner.broker.get_positions("XAUUSD")
             orders = await runner.broker.get_orders("XAUUSD")
             if orders:
@@ -1311,8 +1339,9 @@ async def runner_start(req: RunnerStartRequest):
                 "category": "AUTONOMOUS_PREFLIGHT",
                 "title": "Persistent autonomous XAUUSD preflight passed",
                 "message": (
-                    f"Verified demo account {account.server}; XAUUSD quote and instrument permissions; "
-                    f"broker history={candle_counts}; execution mode={ai_preflight.get('status')}. "
+                    f"Verified demo account {account.server}; XAUUSD instrument permissions; "
+                    f"broker history={candle_counts}; market_data={'ready' if market_wait_reason is None else 'standby'}; "
+                    f"standby_reason={market_wait_reason or 'none'}; execution mode={ai_preflight.get('status')}. "
                     "The deterministic Strategy Brain sends fresh active TRIGGERED chart candidates directly "
                     "through MT5 demo execution; Groq is not required for entries. "
                     "Every order still passes live quote, position sizing, spread, slippage, news, duplicate "
@@ -1379,6 +1408,11 @@ async def runner_start(req: RunnerStartRequest):
             detail="Another BULLIONYX process already holds the shared XAUUSD session lock.",
         )
 
+    runner.status.market_data_ready = market_wait_reason is None
+    runner.status.waiting_for_market_data = market_wait_reason is not None
+    runner.status.market_data_wait_reason = market_wait_reason
+    runner.status.last_error = market_wait_reason
+    runner.status.broker_connected = await runner.broker.is_connected()
     runner.start_background()
     return {
         **runner.status.to_dict(),
