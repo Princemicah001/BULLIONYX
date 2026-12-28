@@ -435,3 +435,154 @@ def test_s20_first_touch_event_is_deduplicated_for_the_daily_session(monkeypatch
         and item["transition"].endswith("->TRIGGERED")
         for item in second["transitions"]
     )
+
+
+    
+def test_s12_squeeze_only_triggers_on_first_close_through_range(monkeypatch):
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    h1 = [
+        _bar(
+            now - timedelta(hours=45 - index),
+            open_price=3000.0, high=3001.0, low=2999.0,
+            close=3000.0, volume=100.0,
+        )
+        for index in range(45)
+    ]
+    h1[-1] = _bar(
+        h1[-1].timestamp,
+        open_price=3001.0, high=3003.0, low=3000.0,
+        close=3002.0, volume=200.0,
+    )
+    monkeypatch.setattr(brain, "_atr", lambda bars: 1.0)
+
+    first, _ = brain._detect({"H1": h1}, now, 0.0, 0.20)
+    assert any(item["strategy_id"] == "S12" for item in first)
+
+    h1.append(_bar(
+        now,
+        open_price=3003.0, high=3005.0, low=3002.0,
+        close=3004.0, volume=200.0,
+    ))
+    continuation, _ = brain._detect(
+        {"H1": h1}, now + timedelta(hours=1), 0.0, 0.20
+    )
+    assert not any(item["strategy_id"] == "S12" for item in continuation)
+
+
+def test_s21_donchian_breakout_does_not_retrigger_each_higher_daily_close(monkeypatch):
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    d1 = [
+        _bar(
+            now - timedelta(days=60 - index),
+            open_price=3000.0, high=3001.0, low=2999.0, close=3000.0,
+        )
+        for index in range(60)
+    ]
+    d1[-1] = _bar(
+        d1[-1].timestamp,
+        open_price=3000.0, high=3003.0, low=2999.0, close=3002.0,
+    )
+    monkeypatch.setattr(brain, "_atr", lambda bars: 1.0)
+
+    first, _ = brain._detect({"D1": d1}, now, 0.0, 0.20)
+    assert any(item["strategy_id"] == "S21" for item in first)
+
+    d1.append(_bar(
+        now,
+        open_price=3002.0, high=3005.0, low=3001.0, close=3004.0,
+    ))
+    continuation, _ = brain._detect(
+        {"D1": d1}, now + timedelta(days=1), 0.0, 0.20
+    )
+    assert not any(item["strategy_id"] == "S21" for item in continuation)
+
+
+def test_s10_only_triggers_on_first_expansion_beyond_monday_range(monkeypatch):
+    start = datetime(2026, 12, 16, 0, 0, tzinfo=timezone.utc)
+    d1 = [
+        _bar(
+            start + timedelta(days=index),
+            open_price=3000.0, high=3001.0, low=2999.0, close=3000.0,
+        )
+        for index in range(8)
+    ]
+    d1[5] = _bar(
+        start + timedelta(days=5),
+        open_price=3000.0, high=3005.0, low=2995.0, close=3001.0,
+    )
+    d1[6] = _bar(
+        start + timedelta(days=6),
+        open_price=3001.0, high=3008.0, low=3000.0, close=3006.0,
+    )
+    d1[7] = _bar(
+        start + timedelta(days=7),
+        open_price=3006.0, high=3010.0, low=3005.0, close=3007.0,
+    )
+    monkeypatch.setattr(brain, "_atr", lambda bars: 1.0)
+
+    continued, _ = brain._detect(
+        {"D1": d1}, start + timedelta(days=8), 0.0, 0.20
+    )
+    assert not any(item["strategy_id"] == "S10" for item in continued)
+
+    d1[6] = _bar(
+        start + timedelta(days=6),
+        open_price=3000.0, high=3004.0, low=2999.0, close=3000.0,
+    )
+    first_expansion, _ = brain._detect(
+        {"D1": d1}, start + timedelta(days=8), 0.0, 0.20
+    )
+    assert any(
+        item["strategy_id"] == "S10" and item["direction"] == "buy"
+        for item in first_expansion
+    )
+
+
+def test_stable_strategy_event_identity_deduplicates_across_source_bars(monkeypatch):
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    m5 = [
+        _bar(now - timedelta(minutes=5 * index))
+        for index in range(70, 0, -1)
+    ]
+    detail = {
+        "coverage": {},
+        "regime": {"label": "normal_realized_volatility", "risk_multiplier": 1.0},
+        "notes": [],
+    }
+
+    def detect(bars, current, spread, max_spread):
+        return ([{
+            "strategy_id": "S06",
+            "strategy": "Liquidity sweep + displacement + FVG",
+            "direction": "buy",
+            "timeframe": "M5",
+            "state": "TRIGGERED",
+            "source_bar_at": bars["M5"][-1]["time"].isoformat(),
+            "event_identity": "sweep-at-11:30|PDL:2980.00",
+            "reference_entry": 3000.0,
+            "reference_stop": 2990.0,
+            "reference_target": 3030.0,
+            "reference_risk_reward": 3.0,
+            "rationale": "Same sweep event.",
+            "invalidation": "Below 2990.",
+            "data_source": "MT5 broker XAUUSD completed OHLC",
+            "is_order": False,
+        }], detail)
+
+    monkeypatch.setattr(brain, "_detect", detect)
+    first = brain.scan_strategy_brain({"M5": m5}, now=now)
+    next_bar = _bar(now, open_price=3000.0, high=3002.0, low=2999.0, close=3001.0)
+    second = brain.scan_strategy_brain(
+        {"M5": m5 + [next_bar]},
+        previous_state=first,
+        now=now + timedelta(minutes=5),
+    )
+
+    first_candidate = next(x for x in first["candidates"] if x["strategy_id"] == "S06")
+    second_candidate = next(x for x in second["candidates"] if x["strategy_id"] == "S06")
+    assert first_candidate["event_key"] == second_candidate["event_key"]
+    assert not any(
+        item["strategy_id"] == "S06"
+        and item["transition"].endswith("->TRIGGERED")
+        for item in second["transitions"]
+    )
