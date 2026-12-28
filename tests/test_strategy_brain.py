@@ -1,11 +1,23 @@
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 from gie.trading import strategy_brain as brain
 
 
+class _Bar(dict):
+    """Normalized radar candle with attribute access for existing assertions."""
+
+    def __getattr__(self, name):
+        if name == "timestamp":
+            return self["time"]
+        try:
+            return self[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+
 def _bar(stamp, open_price=3000.0, high=3002.0, low=2998.0, close=3001.0, volume=100.0):
-    return SimpleNamespace(
+    return _Bar(
+        time=stamp,
         timestamp=stamp,
         open=open_price,
         high=high,
@@ -550,7 +562,7 @@ def test_stable_strategy_event_identity_deduplicates_across_source_bars(monkeypa
         "notes": [],
     }
 
-    def detect(bars, current, spread, max_spread):
+    def detect(bars, current, spread, max_spread, **kwargs):
         return ([{
             "strategy_id": "S06",
             "strategy": "Liquidity sweep + displacement + FVG",
