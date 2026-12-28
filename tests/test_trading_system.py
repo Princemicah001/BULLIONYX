@@ -743,6 +743,11 @@ async def test_dashboard_runner_stop_leaves_open_positions_at_broker(tmp_path):
     runner.stop()
     await asyncio.wait_for(task, timeout=5)
 
+    session = journal.get_state("ai_session_status", {})
+    assert session["active"] is False
+    assert session["last_runner_status"]["running"] is False
+    assert session["last_runner_status"]["broker_connected"] is False
+
     await broker.connect()
     remaining = await broker.get_positions("XAUUSD")
     assert len(remaining) == 1
