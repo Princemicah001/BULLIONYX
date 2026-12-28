@@ -1672,12 +1672,17 @@ async def get_strategy_performance():
         build_strategy_performance,
     )
     from .strategy_outcomes import summarize_shadow_strategy_outcomes
+    from .candle_intelligence import CANDLE_STRATEGY_CATALOG
 
     journal = get_journal()
     records = await journal.get_all(limit=5000)
     strategy_rows = build_strategy_performance(
         records,
         min_sample_size=DEFAULT_MIN_SAMPLE_SIZE,
+        catalogue=[
+            *__import__("gie.trading.strategy_brain", fromlist=["CATALOG"]).CATALOG,
+            *CANDLE_STRATEGY_CATALOG.values(),
+        ],
     )
     outcome_state = journal.get_state("xau_strategy_outcomes", {})
     outcome_state = outcome_state if isinstance(outcome_state, dict) else {}
@@ -1698,6 +1703,8 @@ async def get_strategy_performance():
         "minimum_sample_size": DEFAULT_MIN_SAMPLE_SIZE,
         "strategies": strategy_rows,
         "shadow_performance": shadow_rows,
+        "candle_intelligence": journal.get_state("xau_candle_intelligence_state", {}),
+        "candle_strategy_catalogue": list(CANDLE_STRATEGY_CATALOG.values()),
         "shadow_tracking": {
             "open_candidates": len(outcome_state.get("open", [])),
             "closed_candidates": len(outcome_state.get("closed", [])),
