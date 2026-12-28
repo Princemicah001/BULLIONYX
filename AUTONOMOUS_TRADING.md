@@ -93,9 +93,9 @@ After these checks, the dashboard starts the continuous runner. There is no time
 
 ## 5. Strategy Brain and free market intelligence
 
-The persistent runner also hosts a deterministic XAUUSD strategy radar. It scans the 25-rule catalogue using completed M5, M15, H1, H4 and D1 MT5 candles, records setup state transitions and exposes candidate counts and scanner health in runner status. Fresh triggered candidates can request an earlier AI review than the ordinary analysis timer, subject to a bounded review throttle. The radar never submits orders.
+The persistent runner hosts a deterministic XAUUSD Strategy Brain. It polls the M5, M15, H1, H4 and D1 candle feeds on an independent one-second target loop, records setup state transitions and exposes per-strategy readiness, data gaps, scan duration and actual scan interval in runner status. Seventeen of the 25 catalogue entries currently have active candle-based detection. Fresh TRIGGERED candidates in the autonomous MT5 demo profile are converted directly into deterministic 3R proposals without requiring a Groq call. All proposals still pass through ExecutionEngine and RiskEngine; the radar cannot bypass demo-only, account, spread, slippage, exposure, position-count or emergency-stop checks.
 
-Only rules with sufficient broker OHLC inputs are active in the initial radar. DXY divergence, silver confirmation/pairs, post-CPI/NFP second-wave logic and LBMA auction anomalies remain data-dependent and are not guessed from unrelated feeds. The volatility overlay is a realized XAUUSD ATR percentile, not GVZ. See docs/XAUUSD_STRATEGY_BRAIN.md for the complete status matrix.
+The current rule states distinguish TRIGGERED, ARMED, NO_SETUP, DATA_UNAVAILABLE, RESEARCH_ONLY, DATA_DEPENDENT and CONTEXT_ONLY. Each active rule has its own minimum candle-history requirements. D1 history allows a five-calendar-day grace period for normal weekend and holiday closures; intraday history retains stricter freshness checks. DXY divergence, silver confirmation/pairs, post-CPI/NFP second-wave logic and LBMA auction anomalies remain unavailable until their required external inputs are validated. The volatility overlay is a realized XAUUSD ATR percentile, not GVZ. See docs/XAUUSD_STRATEGY_BRAIN.md for the complete status matrix.
 
 The autonomous information stack uses free official RSS and public datasets: Federal Reserve, BLS, BEA, ECB, BoJ and BoE RSS; BLS Public Data API; optional free-key FRED series; CFTC public COT data; and GDELT discovery metadata. Twelve Data quote polling is disabled in the autonomous runner. No paid newswire or paid economic calendar is required. See docs/FREE_MARKET_INTELLIGENCE_SOURCES.md for endpoints, limitations, cadence and source licensing notes.
 
@@ -103,18 +103,19 @@ Free government release sources do not provide a complete consensus forecast cal
 
 ## 6. Risk and execution constraints
 
-The autonomous dashboard runner applies these maximum caps even if the general configuration is more permissive:
+The current autonomous MT5 demo profile applies these values:
 
-| Control | Maximum |
+| Control | Configured value |
 |---|---:|
-| Risk per trade | 0.25% of equity |
-| Daily loss | 1.00% |
-| Peak-to-trough drawdown | 2.00% |
-| Concurrent XAUUSD positions | 1 |
-| Total exposure | 10.00% |
+| Risk per trade | 3.00% of equity |
+| Daily loss cutoff | Disabled (0.00%) |
+| Peak-to-trough drawdown | 10.00% |
+| Concurrent XAUUSD positions | 2 |
+| Total exposure | Up to 10.00% |
+| Minimum reward/risk | 3.00R |
 | Stop-loss | Mandatory |
 
-The configured spread, slippage, minimum reward/risk, quote freshness, broker permissions and emergency-stop gates also remain active. These controls are hard limits; AI chat instructions cannot override them.
+The two-position limit is a maximum concurrent exposure setting, not a target trade count. A new position is eligible only when a fresh qualifying trigger exists and all capacity and risk checks pass. With the current 3% per-trade setting, two full-risk positions represent up to 6% combined planned stop risk before costs and execution slippage. The daily-loss cutoff is explicitly disabled by this profile; the 10% drawdown, margin, spread, slippage, quote freshness, broker permissions and emergency-stop gates remain active. These settings are demo configuration, not evidence of profitability.
 
 ## 7. Dashboard controls
 
@@ -160,7 +161,7 @@ Open positions are not force-closed. They remain at the broker with their existi
 
 During a foreground run, all service logs are already streamed into the launcher terminal. Dashboard state is pushed over WebSocket for live market updates; REST controls acknowledge their actual server result and show local command feedback. Server logs record control-route response time in milliseconds as `DASHBOARD CONTROL ... in N.ms`. This is API handling latency, not a promise that broker execution, MT5 terminal IPC or AI inference always completes in milliseconds. Those operations remain bounded by the broker, network, provider and configured timeouts.
 
-The dashboard exposes the runner state at `/api/v1/runner/status`, MT5 synchronization at `/api/v1/connection`, and AI activity at `/api/v1/ai/activity`. The AI Trader chat can explain the current market thesis, analysis decisions, active positions, risk state, entry pauses and execution outcomes.
+The dashboard exposes the runner state at `/api/v1/runner/status`, MT5 synchronization at `/api/v1/connection`, and AI activity at `/api/v1/ai/activity`. Runner status includes target and observed scan intervals, last scan/cycle durations, scanner health, per-strategy evaluations and data gaps. The AI Trader chat can explain the current market thesis, active positions, risk state, entry pauses and execution outcomes; Groq chat availability is separate from the deterministic radar's entry decision path.
 
 ## 10. Interpreting results
 
