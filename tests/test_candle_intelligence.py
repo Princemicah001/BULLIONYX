@@ -117,10 +117,12 @@ def test_market_report_contains_top_down_context_without_fake_probability():
 
 def test_stale_intraday_series_is_not_used():
     now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    latest_stale_bar = now - timedelta(hours=3)
     stale = [
-        _bar(now - timedelta(hours=3) + timedelta(minutes=5 * index))
+        _bar(latest_stale_bar - timedelta(minutes=5 * (39 - index)))
         for index in range(40)
     ]
+    assert stale[-1]["timestamp"] == latest_stale_bar
     assert ci._completed_bars(stale, "M5", now) == []
 
 
