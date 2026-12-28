@@ -213,6 +213,56 @@ def _patterns(bars: list[dict[str, Any]], atr: float | None) -> list[dict[str, A
         found.append({"name": "doji", "family": "indecision", "direction": "neutral",
                       "strength": 1.0 - float(shape["body_fraction"]) / 0.10,
                       "description": "Open and close are close relative to range; indecision, not direction by itself."})
+        if lower / total >= 0.60 and upper / total <= 0.15:
+            found.append({"name": "dragonfly_doji", "family": "indecision", "direction": "neutral",
+                          "strength": lower / total, "description": "Doji with pronounced lower-wick rejection; requires confirmation."})
+        if upper / total >= 0.60 and lower / total <= 0.15:
+            found.append({"name": "gravestone_doji", "family": "indecision", "direction": "neutral",
+                          "strength": upper / total, "description": "Doji with pronounced upper-wick rejection; requires confirmation."})
+
+    if current["high"] > previous["high"] and current["low"] < previous["low"]:
+        outside_direction = "bullish" if float(shape["close_position"]) >= 0.70 else (
+            "bearish" if float(shape["close_position"]) <= 0.30 else "neutral"
+        )
+        found.append({"name": "outside_bar", "family": "outside_bar", "direction": outside_direction,
+                      "strength": abs(float(shape["close_position"]) - 0.5) * 2.0,
+                      "description": "Current completed range engulfs the preceding candle range."})
+
+    # A close beyond the preceding 20-bar range is recorded as a confirmed
+    # breakout observation; execution still requires trend/level context.
+    breakout_window = bars[-21:-1]
+    if len(breakout_window) >= 10:
+        prior_high = max(item["high"] for item in breakout_window)
+        prior_low = min(item["low"] for item in breakout_window)
+        if current["close"] > prior_high:
+            found.append({"name": "range_breakout_up", "family": "range_breakout", "direction": "bullish",
+                          "strength": min(1.0, (current["close"] - prior_high) / max(total, 1e-12)),
+                          "description": "Completed candle closed above the preceding 20-bar range."})
+        elif current["close"] < prior_low:
+            found.append({"name": "range_breakout_down", "family": "range_breakout", "direction": "bearish",
+                          "strength": min(1.0, (prior_low - current["close"]) / max(total, 1e-12)),
+                          "description": "Completed candle closed below the preceding 20-bar range."})
+
+    # Recent directional sequence and body contraction are observations used
+    # to describe momentum/exhaustion, never standalone entry authorization.
+    recent = bars[-5:]
+    bullish_run = 0
+    bearish_run = 0
+    for item in reversed(recent):
+        if item["close"] > item["open"] and bearish_run == 0:
+            bullish_run += 1
+        elif item["close"] < item["open"] and bullish_run == 0:
+            bearish_run += 1
+        else:
+            break
+    if bullish_run >= 3:
+        found.append({"name": "bullish_candle_sequence", "family": "momentum_sequence", "direction": "bullish",
+                      "strength": min(1.0, bullish_run / 5.0),
+                      "description": f"{bullish_run} consecutive bullish completed candles; assess extension/exhaustion before entry."})
+    if bearish_run >= 3:
+        found.append({"name": "bearish_candle_sequence", "family": "momentum_sequence", "direction": "bearish",
+                      "strength": min(1.0, bearish_run / 5.0),
+                      "description": f"{bearish_run} consecutive bearish completed candles; assess extension/exhaustion before entry."})
 
     first_mid = (older["open"] + older["close"]) / 2.0
     middle_small = float(prior_shape["body_fraction"]) <= 0.35
@@ -346,6 +396,92 @@ def _market_context(bars: list[dict[str, Any]], timeframe: str) -> dict[str, Any
                 pullback_fraction = max(0.0, min(2.0, (current["close"] - swing_low) / impulse_size))
                 phase = "impulse" if current["close"] <= swing_low + 0.15 * impulse_size else "retracement"
 
+    # Book-style trendline confluence from the last two confirmed swing
+    # lows in an uptrend or swing highs in a downtrend. Pivots are only used
+    # after their right-hand confirmation bars have closed.
+    trendline = {"status": "unavailable"}
+    if trend == "bullish" and len(all_lows) >= 2:
+        first, second = all_lows[-2:]
+        elapsed = max((second["time"] - first["time"]).total_seconds(), 1.0)
+        slope = (second["price"] - first["price"]) / elapsed
+        projected = second["price"] + slope * max(0.0, (current["time"] - second["time"]).total_seconds())
+        distance = current["close"] - projected
+        trendline = {
+            "status": "ready", "role": "support", "price": round(projected, 5),
+            "slope_per_hour": round(slope * 3600.0, 6),
+            "distance_atr": round(distance / safe_atr, 4),
+            "near": bool(slope > 0 and -0.15 <= distance / safe_atr <= 0.35),
+        }
+    elif trend == "bearish" and len(all_highs) >= 2:
+        first, second = all_highs[-2:]
+        elapsed = max((second["time"] - first["time"]).total_seconds(), 1.0)
+        slope = (second["price"] - first["price"]) / elapsed
+        projected = second["price"] + slope * max(0.0, (current["time"] - second["time"]).total_seconds())
+        distance = projected - current["close"]
+        trendline = {
+            "status": "ready", "role": "resistance", "price": round(projected, 5),
+            "slope_per_hour": round(slope * 3600.0, 6),
+            "distance_atr": round(distance / safe_atr, 4),
+            "near": bool(slope < 0 and -0.15 <= distance / safe_atr <= 0.35),
+        }
+
+    # Fibonacci retracement levels are measured from the most recent confirmed
+    # impulse swing pair. They are confluence references, not exact reversal
+    # prices or standalone trade signals.
+    fibonacci = {"status": "unavailable", "levels": {}, "nearest": None, "near": False}
+    impulse_high = impulse_low = None
+    if trend == "bullish" and all_highs:
+        impulse_high = all_highs[-1]
+        eligible_lows = [item for item in all_lows if item["time"] < impulse_high["time"]]
+        if eligible_lows:
+            impulse_low = eligible_lows[-1]
+    elif trend == "bearish" and all_lows:
+        impulse_low = all_lows[-1]
+        eligible_highs = [item for item in all_highs if item["time"] < impulse_low["time"]]
+        if eligible_highs:
+            impulse_high = eligible_highs[-1]
+    if impulse_high is not None and impulse_low is not None:
+        impulse_range = float(impulse_high["price"] - impulse_low["price"])
+        if impulse_range > safe_atr:
+            ratios = (0.382, 0.5, 0.618, 0.786)
+            levels = {
+                f"{ratio:.3f}": round(
+                    float(impulse_high["price"] - impulse_range * ratio)
+                    if trend == "bullish"
+                    else float(impulse_low["price"] + impulse_range * ratio),
+                    5,
+                )
+                for ratio in ratios
+            }
+            nearest_ratio, nearest_price = min(
+                levels.items(), key=lambda item: abs(float(item[1]) - current["close"])
+            )
+            nearest_distance = abs(float(nearest_price) - current["close"])
+            fibonacci = {
+                "status": "ready", "direction": trend,
+                "impulse_low": round(float(impulse_low["price"]), 5),
+                "impulse_high": round(float(impulse_high["price"]), 5),
+                "levels": levels, "nearest": {"ratio": nearest_ratio, "price": nearest_price,
+                                               "distance_atr": round(nearest_distance / safe_atr, 4)},
+                "near": bool(nearest_distance <= 0.20 * safe_atr),
+            }
+
+    demand_zone = {
+        "low": round(float(support["price"]) - 0.22 * safe_atr, 5),
+        "high": round(float(support["price"]) + 0.22 * safe_atr, 5),
+        "basis": "confirmed swing-low cluster",
+        "touches": int(support["touches"]),
+    } if support else None
+    supply_zone = {
+        "low": round(float(resistance["price"]) - 0.22 * safe_atr, 5),
+        "high": round(float(resistance["price"]) + 0.22 * safe_atr, 5),
+        "basis": "confirmed swing-high cluster",
+        "touches": int(resistance["touches"]),
+    } if resistance else None
+    sequence = {
+        "last_5_bullish": sum(1 for item in bars[-5:] if item["close"] > item["open"]),
+        "last_5_bearish": sum(1 for item in bars[-5:] if item["close"] < item["open"]),
+    }
     patterns = _patterns(bars, atr)
     return {
         "timeframe": timeframe, "status": "ready", "bars": len(bars),
@@ -362,6 +498,11 @@ def _market_context(bars: list[dict[str, Any]], timeframe: str) -> dict[str, Any
         "resistance": {"price": round(resistance["price"], 5), "touches": int(resistance["touches"]),
                        "distance_atr": round(resistance_distance/safe_atr, 4)} if resistance else None,
         "location": location, "patterns": patterns,
+        "trendline": trendline,
+        "fibonacci": fibonacci,
+        "demand_zone": demand_zone,
+        "supply_zone": supply_zone,
+        "candle_sequence": sequence,
         "candle": {key: round(float(value), 5) if isinstance(value, (int, float)) else value
                    for key, value in _candle_shape(current).items()},
     }
@@ -397,8 +538,21 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
         family, direction = str(pattern.get("family") or ""), str(pattern.get("direction") or "")
         if direction not in {"bullish", "bearish"}:
             continue
-        at_level = (direction == "bullish" and context.get("location") == "support") or (
-            direction == "bearish" and context.get("location") == "resistance")
+        trendline = context.get("trendline", {})
+        fibonacci = context.get("fibonacci", {})
+        trendline_rejection = bool(
+            isinstance(trendline, dict) and trendline.get("near")
+            and trendline.get("role") == ("support" if direction == "bullish" else "resistance")
+        )
+        fibonacci_retracement = bool(
+            isinstance(fibonacci, dict) and fibonacci.get("near")
+            and fibonacci.get("direction") == direction
+        )
+        at_level = (
+            (direction == "bullish" and context.get("location") == "support")
+            or (direction == "bearish" and context.get("location") == "resistance")
+            or trendline_rejection or fibonacci_retracement
+        )
         continuation = (family == "engulfing" and context.get("phase") == "retracement"
                         and context.get("trend") == direction
                         and context.get("pullback_fraction") is not None
@@ -448,6 +602,8 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
         score += 0.12 if aligned else 0.03
         score += 0.06 if context.get("regime") == "trending" else 0.02
         score += 0.04 if context.get("phase") == "retracement" else 0.0
+        score += 0.04 if trendline_rejection else 0.0
+        score += 0.04 if fibonacci_retracement else 0.0
         confluence = round(min(0.92, score), 4)
         if confluence < 0.66:
             continue
