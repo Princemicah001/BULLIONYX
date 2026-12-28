@@ -439,6 +439,7 @@ def test_runner_executes_multiple_distinct_triggered_strategies_up_to_capacity(m
     assert events[third["event_key"]]["status"] == "waiting_for_position_capacity"
     assert result["capacity_waiting_count"] == 1
     assert result["capacity_waiting"][0]["strategy_id"] == "S02"
+    assert trader.status.strategy_brain["capacity_waiting_count"] == 1
     assert events[third["event_key"]]["retry_after_at"]
 
 
@@ -714,6 +715,7 @@ def test_capacity_waiting_trigger_retries_when_a_position_slot_frees(monkeypatch
     assert waiting["status"] == "position_capacity_reached"
     assert waiting["capacity_waiting_count"] == 1
     assert events[candidate["event_key"]]["status"] == "waiting_for_position_capacity"
+    assert trader.status.strategy_brain["capacity_waiting_count"] == 1
     assert trader.execution.calls == []
 
     # One of the two open positions closes while the original H1 trigger is fresh.
