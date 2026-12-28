@@ -715,8 +715,9 @@ class MT5TradeSynchronizer:
             "initial_equity_anchor": float(baseline),
         }
         self.journal.set_state("mt5_sync_status", status)
-        if status["status"] == "healthy":
-            self._reconcile_unfilled_symbol_reservations(positions, pending_orders, history, now)
+        # The broker position/order snapshot is authoritative for current exposure.
+        # Historical journal gaps must not strand the XAUUSD symbol reservation.
+        self._reconcile_unfilled_symbol_reservations(positions, pending_orders, history, now)
         log.info(
             "MT5 sync complete: received=%d (bulk=%d targeted=%d) upserted=%d "
             "live_positions=%d closed_updated=%d imported_closed=%d missing_history=%d "
@@ -732,14 +733,15 @@ class MT5TradeSynchronizer:
         self,
         positions: list[BrokerPosition],
         pending_orders: list,
-        history: list[BrokerDeal],
+        _history: list[BrokerDeal],
         now: datetime,
     ) -> None:
-        """Release reservations only when a healthy broker snapshot proves no exposure.
+        """Release aged XAUUSD symbol locks when MT5 confirms no live exposure.
 
-        Any open/closing BULLIONYX deal since the claim timestamp keeps the
-        reservation until the ordinary position/deal reconciliation creates
-        or closes its journal record.
+        The per-proposal execution claim remains durable, so the same proposal
+        cannot be replayed. The symbol-wide lock is only for preventing a
+        second concurrent/live XAUUSD position; it must be released when a
+        fresh broker snapshot shows no XAUUSD position or pending order.
         """
         active_claims = self.journal.list_active_symbol_claims()
         if not active_claims:
@@ -747,58 +749,49 @@ class MT5TradeSynchronizer:
 
         gold_positions = [
             position for position in positions
-            if str(position.symbol).upper().replace("/", "").startswith("XAUUSD")
+            if str(position.symbol).upper().replace("/", "") == XAUUSD_CANONICAL
         ]
         gold_orders = [
             order for order in pending_orders
-            if str(getattr(order, "symbol", "")).upper().replace("/", "").startswith("XAUUSD")
+            if str(getattr(order, "symbol", "")).upper().replace("/", "") == XAUUSD_CANONICAL
         ]
         if gold_positions or gold_orders:
             return
 
-        strategy_magics = {202601, 202602}
         for claim in active_claims:
             proposal_id = str(claim.get("proposal_id") or "")
+            symbol = str(claim.get("symbol") or XAUUSD_CANONICAL).upper().replace("/", "")
+            if symbol != XAUUSD_CANONICAL or not proposal_id:
+                continue
+
             raw_created = claim.get("created_at")
             if isinstance(raw_created, datetime):
                 created_at = _aware(raw_created)
             else:
                 try:
-                    created_at = _aware(datetime.fromisoformat(str(raw_created).replace("Z", "+00:00")))
+                    created_at = _aware(
+                        datetime.fromisoformat(str(raw_created).replace("Z", "+00:00"))
+                    )
                 except (TypeError, ValueError):
                     continue
-            has_matching_entry = False
-            for deal in history:
-                deal_symbol = str(deal.symbol).upper().replace("/", "")
-                if not deal_symbol.startswith("XAUUSD"):
-                    continue
-                comment = str(getattr(deal, "comment", "") or "").upper()
-                magic = int(getattr(deal, "magic", 0) or 0)
-                deal_time = _aware(deal.time)
-                if (
-                    (magic in strategy_magics or comment.startswith("BYX"))
-                    and deal.entry in {"in", "inout"}
-                    and deal_time is not None
-                    and deal_time >= created_at - timedelta(seconds=60)
-                ):
-                    has_matching_entry = True
-                    break
-            # Keep the reservation during the short interval between the
-            # durable claim and order_send. Release only after a healthy broker
-            # snapshot at least one minute later proves there was no fill.
+
+            # Keep the reservation while order_send may still be in flight.
             if (now - created_at).total_seconds() < 60.0:
                 continue
-            if not has_matching_entry and proposal_id:
-                self.journal.release_execution_symbol(proposal_id)
-                self.journal.finish_execution_claim(
-                    proposal_id,
-                    "reconciled_no_broker_exposure",
-                    {
-                        "reconciled_at": now.isoformat(),
-                        "symbol": str(claim.get("symbol") or "XAUUSD"),
-                        "reason": "Healthy MT5 snapshot had no XAUUSD position, pending order or matching entry deal.",
-                    },
-                )
+
+            self.journal.release_execution_symbol(proposal_id)
+            self.journal.finish_execution_claim(
+                proposal_id,
+                "reconciled_no_broker_exposure",
+                {
+                    "reconciled_at": now.isoformat(),
+                    "symbol": XAUUSD_CANONICAL,
+                    "reason": (
+                        "Fresh MT5 snapshot contains no XAUUSD position or pending "
+                        "order; historical journal reconciliation is independent."
+                    ),
+                },
+            )
 
     def _record_from_history(self, position_id: str, rows: list[BrokerDeal]) -> TradeRecord:
         opening = [deal for deal in rows if deal.entry in OPEN_ENTRIES]
