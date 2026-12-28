@@ -591,7 +591,8 @@ def test_stable_strategy_event_identity_deduplicates_across_source_bars(monkeypa
     
 def test_s10_uses_mt5_server_weekday_not_utc_weekday():
     # UTC+2 broker daily bars open at 00:00 server time (22:00 UTC).
-    # The latest candle is Monday 22:00 UTC, i.e. Tuesday 00:00 server time.
+    # The latest completed candle is Wednesday server time, but its UTC
+    # timestamp still falls on Tuesday evening.
     start = datetime(2026, 12, 13, 22, 0, tzinfo=timezone.utc)
     d1 = [
         _bar(
@@ -608,7 +609,7 @@ def test_s10_uses_mt5_server_weekday_not_utc_weekday():
     # Tuesday server candle remains inside Monday's range.
     d1[8] = _bar(
         start + timedelta(days=8),
-        open_price=3001.0, high=3004.0, low=2999.0, close=3000.0,
+        open_price=3001.0, high=3010.0, low=2999.0, close=3000.0,
     )
     # Move the current completed candle to Wednesday server time while its
     # UTC timestamp is still Tuesday evening.
