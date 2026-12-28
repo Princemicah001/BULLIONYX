@@ -12,6 +12,7 @@ SERVER_URL="https://github.com/lucas-campagna/mt5linux/releases/download/server-
 SERVER_EXE=Path(os.environ.get("MT5_SERVER_EXE",str(PREFIX/"drive_c"/"mt5server.exe"))).expanduser()
 STATE_DIR=Path(os.environ.get("XDG_STATE_HOME",str(Path.home()/".local"/"state")))/"bullionyx"
 PID_FILE=STATE_DIR/"mt5server.pid"
+TERMINAL_PID_FILE=STATE_DIR/"mt5terminal.pid"
 LOG_FILE=STATE_DIR/"mt5server.log"
 
 def wine_environment():
@@ -76,9 +77,11 @@ def start():
     terminal=locate_terminal()
     if not SERVER_EXE.is_file(): raise SystemExit("mt5server.exe missing. Run: python scripts/mt5_bridge.py install")
     env=wine_environment()
+    STATE_DIR.mkdir(parents=True,exist_ok=True)
     if not process_running(terminal.name):
-        subprocess.Popen([wine,str(terminal)],cwd=str(terminal.parent),env=env,
+        terminal_proc=subprocess.Popen([wine,str(terminal)],cwd=str(terminal.parent),env=env,
                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+        TERMINAL_PID_FILE.write_text(str(terminal_proc.pid),encoding="ascii")
     if port_open():
         print("MT5 bridge already listening on 127.0.0.1:"+str(PORT)); return
     STATE_DIR.mkdir(parents=True,exist_ok=True)
@@ -103,14 +106,33 @@ def status():
     print("Bridge log:",LOG_FILE)
     return 0 if listening else 1
 
-def stop():
-    if not PID_FILE.is_file(): print("No BULLIONYX bridge PID file."); return
+def _stop_process_group(pid_file: Path, label: str) -> None:
+    if not pid_file.is_file():
+        print(f"No manager-owned {label} PID file; leaving externally started process untouched.")
+        return
     try:
-        pid=int(PID_FILE.read_text(encoding="ascii").strip()); os.killpg(pid,signal.SIGTERM)
-        print("Stopped BULLIONYX bridge process group",pid)
-    except ProcessLookupError: print("Bridge process already stopped.")
-    finally: PID_FILE.unlink(missing_ok=True)
-    print("MT5 terminal left running.")
+        pid=int(pid_file.read_text(encoding="ascii").strip())
+        os.killpg(pid,signal.SIGTERM)
+        deadline=time.monotonic()+8
+        while time.monotonic()<deadline:
+            try: os.kill(pid,0)
+            except ProcessLookupError: break
+            time.sleep(0.2)
+        else:
+            try: os.killpg(pid,signal.SIGKILL)
+            except ProcessLookupError: pass
+        print(f"Stopped manager-owned {label} process group",pid)
+    except ProcessLookupError:
+        print(f"{label} process already stopped.")
+    finally:
+        pid_file.unlink(missing_ok=True)
+
+def stop():
+    # Stop the bridge first so no client can submit new requests, then the
+    # terminal that this manager itself launched. Externally launched MT5
+    # instances are deliberately not killed.
+    _stop_process_group(PID_FILE,"MT5 bridge")
+    _stop_process_group(TERMINAL_PID_FILE,"MT5 terminal")
 
 def main():
     parser=argparse.ArgumentParser(description="BULLIONYX MT5 Wine bridge manager")

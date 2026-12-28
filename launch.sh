@@ -493,7 +493,7 @@ PY
   stop_service dashboard
   stop_service rag-api
   stop_service mt5-bridge
-  echo "BULLIONYX services stopped. MetaTrader desktop is intentionally left open."
+  echo "BULLIONYX services and manager-owned MetaTrader processes stopped."
   echo "Open positions are not force-closed; existing broker-side SL/TP remain at the broker."
 }
 
@@ -566,6 +566,20 @@ case "$ACTION" in
       echo "NOTE: --hours is retired. Dashboard automation now runs continuously until explicitly stopped."
     fi
     start_stack "$USE_RAG" "$USE_MCP"
+    echo "BULLIONYX supervisor is active in the foreground."
+    echo "Press Ctrl+C or run ./launch.sh stop to stop the engine, services, MT5 bridge and manager-owned MT5 terminal."
+    on_shutdown() {
+      trap - INT TERM
+      echo
+      echo "BULLIONYX: shutdown requested."
+      stop_stack
+      exit 0
+    }
+    trap on_shutdown INT TERM
+    while :; do
+      sleep 1 &
+      wait "$!" || true
+    done
     ;;
   stop) stop_stack ;;
   restart) stop_stack; start_stack "$USE_RAG" "$USE_MCP" ;;
