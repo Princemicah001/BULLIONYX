@@ -1316,6 +1316,7 @@ async def mt5_sync_status():
         "closed_journal_rows_updated": status.get("closed_journal_rows_updated", 0),
         "closed_positions_imported": status.get("closed_positions_imported", 0),
         "positions_missing_history": status.get("positions_missing_history", []),
+        "positions_missing_history_details": status.get("positions_missing_history_details", []),
         "account": status.get("account"),
     }
 
