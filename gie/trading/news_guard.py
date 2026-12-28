@@ -411,17 +411,16 @@ async def sync_official_economic_calendar(
 
 def news_blackout_reason(*, proposal, journal, settings, explicitly_active: bool = False,
                          now: datetime | None = None) -> str | None:
-    """Return a blocking reason or None only when the demo news checks pass."""
+    """Apply optional scheduled-news and current AI news-risk vetoes.
+
+    Calendar availability is advisory, not a prerequisite for chart analysis or
+    execution. A recent successful official snapshot still blocks entries
+    inside known high-impact USD release windows. Manual blackouts and a
+    current high-risk AI news assessment remain independent vetoes.
+    """
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if explicitly_active:
         return "High-impact news blackout is active; no new XAUUSD order may be sent."
-
-    status = journal.get_state("xau_news_calendar_status", {})
-    if not isinstance(status, dict) or status.get("status") != "ok":
-        return "Official USD economic calendar is missing or degraded; new entries are blocked."
-    last_success = _utc(status.get("last_success_at"))
-    if last_success is None or (now - last_success).total_seconds() > 3 * 3600:
-        return "Official USD economic calendar is stale; new entries are blocked."
 
     manual_state = journal.get_state("xau_news_blackout", {})
     if isinstance(manual_state, dict) and manual_state.get("active"):
@@ -429,10 +428,17 @@ def news_blackout_reason(*, proposal, journal, settings, explicitly_active: bool
         if until is None or until >= now:
             return f"News blackout is active ({manual_state.get('event') or 'calendar event'})."
 
+    # Keep using the last verified snapshot for up to three hours, even when a
+    # subsequent refresh fails. If no recent verified snapshot exists, do not
+    # let a third-party calendar outage stop a chart-led trading system.
+    status = journal.get_state("xau_news_calendar_status", {})
+    last_success = _utc(status.get("last_success_at")) if isinstance(status, dict) else None
+    snapshot_age = (now - last_success).total_seconds() if last_success else None
+    calendar_snapshot_fresh = (
+        snapshot_age is not None and -30.0 <= snapshot_age <= 3 * 3600
+    )
     events = journal.get_state("xau_news_blackout_events", [])
-    if not isinstance(events, list) or not events:
-        return "Official USD calendar contains no parsed event inventory; new entries are blocked."
-    if isinstance(events, list):
+    if calendar_snapshot_fresh and isinstance(events, list) and events:
         before = max(0, int(getattr(settings, "news_blackout_minutes_before", 30)))
         after = max(0, int(getattr(settings, "news_blackout_minutes_after", 30)))
         for event in events:
@@ -453,6 +459,9 @@ def news_blackout_reason(*, proposal, journal, settings, explicitly_active: bool
                     f"{event.get('title') or 'scheduled USD event'} ({event_at.isoformat()})."
                 )
 
+    # This is a separate assessment from the scheduled calendar. It remains
+    # timestamp-checked so a missing/stale AI risk assessment cannot silently
+    # be treated as a low-risk reading.
     assessment = getattr(proposal, "fundamental_assessment", None)
     if assessment is None:
         return "News assessment is missing; fail-closed execution veto is active."
