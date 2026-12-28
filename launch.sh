@@ -264,9 +264,11 @@ wait_for_port() {
 }
 
 start_database() {
+  local postgres_pidfile="$PID_DIR/postgres.pid"
   echo "BULLIONYX: checking PostgreSQL at $DB_HOST:$DB_PORT..."
   if port_open "$DB_HOST" "$DB_PORT"; then
-    echo "  PostgreSQL: available"
+    printf 'external\n' > "$postgres_pidfile"
+    echo "  PostgreSQL: available (already running; not owned by this launcher)"
     return 0
   fi
   if [[ "$DB_HOST" == "localhost" || "$DB_HOST" == "127.0.0.1" || "$DB_HOST" == "::1" ]]; then
@@ -284,6 +286,8 @@ start_database() {
       return 1
     fi
     echo "  PostgreSQL: starting Docker Compose service..."
+    # Register ownership first so EXIT cleanup handles an interrupted compose up.
+    printf 'managed\n' > "$postgres_pidfile"
     docker compose up -d postgres
     if ! wait_for_port "$DB_HOST" "$DB_PORT" 60; then
       echo "PostgreSQL did not become ready at $DB_HOST:$DB_PORT." >&2
@@ -573,6 +577,12 @@ stop_service() {
     echo "  $name: externally managed; left running"
     return 0
   fi
+  if [[ "$name" == "postgres" && "$pid" == "managed" ]]; then
+    echo "  postgres: stopping Docker Compose service owned by this launcher..."
+    (cd "$ROOT" && docker compose stop postgres) || true
+    rm -f "$pidfile"
+    return 0
+  fi
   if [[ "$name" == "mt5-bridge" && "$pid" == "managed" ]]; then
     echo "  mt5-bridge: stopping through project MT5 manager..."
     env WINEPREFIX="$WINEPREFIX_VALUE" MT5_LINUX_PORT="$MT5_PORT" \
@@ -625,9 +635,11 @@ else:
     print("  Runner is still stopping; inspect dashboard.log before terminating the dashboard.")
 PY
   fi
+  stop_service trader
   stop_service mcp
   stop_service dashboard
   stop_service rag-api
+  stop_service postgres
   stop_service mt5-bridge
   echo "BULLIONYX services and manager-owned MetaTrader processes stopped."
   echo "Open positions are not force-closed; existing broker-side SL/TP remain at the broker."
