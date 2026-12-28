@@ -138,6 +138,10 @@ class Settings(BaseSettings):
     # Subtract this offset from raw MT5 timestamps to normalize them to UTC.
     mt5_server_utc_offset_hours: float = 0.0
 
+    # Remote control-plane access. Blank token permits loopback-only access.
+    api_auth_token: str = ""
+    api_auth_allow_loopback: bool = True
+
     # Common Exness demo server names (optional convenience; not required for other brokers)
     exness_demo_servers: list[str] = [
         "Exness-MT5Demo7",

@@ -21,6 +21,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from ..config import get_settings
+from ..security import LocalOrTokenAuthMiddleware
 from .broker import Broker, BrokerError, MT5Broker, create_broker, timeframe_to_minutes
 from .mt5_sync import MT5TradeSynchronizer
 from .decision import DecisionEngine
@@ -80,6 +81,11 @@ dashboard_app = FastAPI(
     version="1.1.0",
     description="Live XAUUSD trading dashboard: charts, setups, scalps, risk controls, autonomous demo trading.",
     lifespan=_dashboard_lifespan,
+)
+dashboard_app.add_middleware(
+    LocalOrTokenAuthMiddleware,
+    token_getter=lambda: get_settings().api_auth_token,
+    allow_loopback=True,
 )
 
 # ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from .config import get_settings
+from .security import LocalOrTokenAuthMiddleware
 from .db import init_db, stats, list_documents
 from .embeddings import embeddings_configured
 from .rag import answer, retrieve
@@ -25,6 +26,11 @@ app = FastAPI(
     version="0.2.0",
     description="Rights-aware research acquisition, PostgreSQL GIN and DOI-scoped passage retrieval, structured extraction and Groq-grounded XAU/USD research Q&A.",
     lifespan=lifespan,
+)
+app.add_middleware(
+    LocalOrTokenAuthMiddleware,
+    token_getter=lambda: get_settings().api_auth_token,
+    allow_loopback=True,
 )
 
 
