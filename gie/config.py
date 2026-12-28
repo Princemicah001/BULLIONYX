@@ -161,6 +161,8 @@ class Settings(BaseSettings):
     require_strategy_confirmation: bool = False  # autonomous demo profile requires a fresh aligned radar trigger
     autonomous_strategy_radar_execution: bool = False  # direct, deterministic candidate-to-order path
     autonomous_demo_risk_profile: str = "standard"
+    autonomous_demo_max_lot_per_trade: float = 0.50  # soft ceiling; actual size is risk/margin constrained
+    autonomous_demo_max_free_margin_utilization_pct: float = 80.0  # retain at least 20% free margin
     exposure_mode: str = "margin"                # "margin" | "notional"
     min_risk_reward_ratio: float = 1.5           # minimum RR to accept
     max_spread_points: float = 50.0              # max spread in MT5 points (point=0.01 -> $0.50)
@@ -244,6 +246,16 @@ def apply_autonomous_demo_profile(settings: Settings) -> Settings:
     settings.max_drawdown_pct = 0.0
     settings.max_simultaneous_positions = 2
     settings.max_positions_per_symbol = 2
+    # Autonomous volume is calculated from the maximum of the live-balance
+    # risk budget and broker free margin, with a 0.50-lot per-order ceiling.
+    settings.autonomous_demo_max_lot_per_trade = min(
+        max(0.01, float(settings.autonomous_demo_max_lot_per_trade)),
+        0.50,
+    )
+    settings.autonomous_demo_max_free_margin_utilization_pct = min(
+        max(0.0, float(settings.autonomous_demo_max_free_margin_utilization_pct)),
+        80.0,
+    )
     settings.max_total_exposure_pct = min(max(0.0, float(settings.max_total_exposure_pct)), 10.0)
     settings.min_risk_reward_ratio = max(float(settings.min_risk_reward_ratio), 3.0)
     settings.daily_profit_target_pct = 0.0
