@@ -14,6 +14,9 @@ def test_foreground_supervisor_streams_logs_and_uses_one_shutdown_path():
     assert "wait_mt5_session" in launcher
     assert "api/v1/connection" in launcher
     assert "market-data readiness is DEGRADED" in launcher
+    assert 'local mt5_readiness_degraded=false' in launcher
+    assert "platform services are running in DEGRADED mode" in launcher
+    assert "Start Autonomous remains disabled until fresh XAUUSD data is verified" in launcher
     assert 'wait_mt5_session "http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/api/v1/connection" "$expected_server" 45' in launcher
     assert 'printf \'managed\\n\' > "$postgres_pidfile"' in launcher
     assert 'stop_service postgres' in launcher
