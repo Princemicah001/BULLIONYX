@@ -186,7 +186,7 @@ class Settings(BaseSettings):
     breakeven_trigger_r: float = 1.0             # move SL to BE once profit reaches +1.0R
     trailing_stop_atr_multiplier: float = 1.5    # trailing stop distance in ATR
     enable_trailing_stop: bool = True
-    autonomous_poll_seconds: float = 10.0
+    autonomous_poll_seconds: float = 1.0
 
     # Journal persistence backend
     journal_backend: str = "auto"                # "auto" | "postgres" | "sqlite"
@@ -236,13 +236,13 @@ def apply_autonomous_demo_profile(settings: Settings) -> Settings:
     if str(settings.broker_type).strip().lower() != "mt5_demo":
         return settings
 
-    settings.autonomous_demo_risk_profile = "deterministic_strategy_radar_1_to_3"
+    settings.autonomous_demo_risk_profile = "deterministic_strategy_radar_1_to_3_multi"
     settings.autonomous_strategy_radar_execution = True
     settings.max_risk_per_trade_pct = 3.0
     settings.max_daily_loss_pct = 0.0
     settings.max_drawdown_pct = 10.0
-    settings.max_simultaneous_positions = 1
-    settings.max_positions_per_symbol = 1
+    settings.max_simultaneous_positions = 2
+    settings.max_positions_per_symbol = 2
     settings.max_total_exposure_pct = min(max(0.0, float(settings.max_total_exposure_pct)), 10.0)
     settings.min_risk_reward_ratio = max(float(settings.min_risk_reward_ratio), 3.0)
     settings.daily_profit_target_pct = 0.0
