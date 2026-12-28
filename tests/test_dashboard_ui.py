@@ -111,3 +111,29 @@ def test_dashboard_health_is_liveness_only_and_does_not_connect_to_mt5_or_journa
         assert body["broker_type"] == "mt5_demo"
     finally:
         reset_dashboard_state()
+
+
+def test_start_autotrading_uses_accessible_slide_to_confirm_dialog():
+    from pathlib import Path
+
+    html = (
+        Path(__file__).resolve().parents[1]
+        / "gie"
+        / "trading"
+        / "dashboard.html"
+    ).read_text(encoding="utf-8")
+
+    assert 'id="startConfirmDialog"' in html
+    assert 'role="dialog"' in html
+    assert 'aria-modal="true"' in html
+    assert 'id="startConfirmSlider"' in html
+    assert 'type="range"' in html
+    assert "function requestStartConfirmation()" in html
+    assert "progress >= 96" in html
+
+    start_action = html.split("async function startRunner()", 1)[1].split(
+        "async function pauseRunner()", 1
+    )[0]
+    assert "requestStartConfirmation()" in start_action
+    assert "window.confirm(" not in start_action
+    assert "symbols:['XAUUSD']" in start_action
