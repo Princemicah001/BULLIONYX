@@ -269,7 +269,7 @@ class AutonomousTrader:
 
     async def _scan_strategy_brain(self) -> dict[str, Any] | None:
         """Poll each XAUUSD timeframe at its bar boundary and persist radar states."""
-        from .strategy_brain import SECONDS, scan_strategy_brain
+        from .strategy_brain import SECONDS, scan_strategy_brain, timeframe_bucket
         from .strategy_outcomes import advance_strategy_outcomes
 
         now = datetime.now(timezone.utc)
@@ -282,8 +282,11 @@ class AutonomousTrader:
         self._last_brain_scan_started_monotonic = scan_started
         refresh_errors: dict[str, str] = {}
         counts = {"M5": 240, "M15": 240, "H1": 240, "H4": 240, "D1": 240}
+        server_offset = float(
+            getattr(self.settings, "mt5_server_utc_offset_hours", 0.0)
+        )
         for timeframe, count in counts.items():
-            bucket = int(now.timestamp() // SECONDS[timeframe])
+            bucket = timeframe_bucket(now, timeframe, server_offset)
             if timeframe in self._brain_candles and self._brain_last_bucket.get(timeframe) == bucket:
                 continue
             try:
