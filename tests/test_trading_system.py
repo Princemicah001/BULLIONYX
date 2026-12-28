@@ -931,13 +931,13 @@ def test_deterministic_autonomous_demo_profile_enables_radar_execution_and_3r():
         ai_min_confidence=0.62,
     )
     apply_autonomous_demo_profile(demo)
-    assert demo.autonomous_demo_risk_profile == "deterministic_strategy_radar_1_to_3"
+    assert demo.autonomous_demo_risk_profile == "deterministic_strategy_radar_1_to_3_multi"
     assert demo.autonomous_strategy_radar_execution is True
     assert demo.max_risk_per_trade_pct == 3.0
     assert demo.max_daily_loss_pct == 0.0
     assert demo.max_drawdown_pct == 10.0
-    assert demo.max_simultaneous_positions == 1
-    assert demo.max_positions_per_symbol == 1
+    assert demo.max_simultaneous_positions == 2
+    assert demo.max_positions_per_symbol == 2
     assert demo.max_total_exposure_pct == 10.0
     assert demo.min_risk_reward_ratio == 3.0
     assert demo.daily_profit_target_pct == 0.0
@@ -1093,12 +1093,65 @@ def test_news_guard_fails_closed_when_demo_assessment_missing(tmp_path):
 
 
 
-def test_symbol_execution_claim_blocks_distinct_proposals_until_close(tmp_path):
+def test_symbol_execution_claim_allows_two_xauusd_positions_but_enforces_capacity(tmp_path):
     journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "symbol-slots.db")
-    assert journal.claim_execution("proposal-one", "XAUUSD") is True
-    assert journal.claim_execution("proposal-two", "XAUUSD") is False
+    assert journal.claim_execution(
+        "proposal-one", "XAUUSD",
+        max_simultaneous_positions=2, max_positions_per_symbol=2,
+    ) is True
+    assert journal.claim_execution(
+        "proposal-two", "XAUUSD",
+        max_simultaneous_positions=2, max_positions_per_symbol=2,
+    ) is True
+    assert journal.claim_execution(
+        "proposal-three", "XAUUSD",
+        max_simultaneous_positions=2, max_positions_per_symbol=2,
+    ) is False
+
+    # A proposal remains single-use even when a second slot becomes available.
     journal.release_execution_symbol("proposal-one")
-    assert journal.claim_execution("proposal-two", "XAUUSD") is True
+    assert journal.claim_execution(
+        "proposal-one", "XAUUSD",
+        max_simultaneous_positions=2, max_positions_per_symbol=2,
+    ) is False
+    assert journal.claim_execution(
+        "proposal-three", "XAUUSD",
+        max_simultaneous_positions=2, max_positions_per_symbol=2,
+    ) is True
+
+
+def test_legacy_sqlite_symbol_claim_table_migrates_to_multi_position_schema(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "legacy-symbol-claims.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            """CREATE TABLE trade_active_symbol_claims (
+                symbol TEXT PRIMARY KEY,
+                proposal_id TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """INSERT INTO trade_active_symbol_claims(symbol,proposal_id,created_at)
+               VALUES ('XAUUSD','legacy-open-proposal','2026-12-28T10:00:00+00:00')"""
+        )
+
+    journal = TradeJournal(backend="sqlite", sqlite_path=path)
+    claims = journal.list_active_symbol_claims()
+    assert [row["proposal_id"] for row in claims] == ["legacy-open-proposal"]
+
+    with sqlite3.connect(path) as conn:
+        columns = conn.execute("PRAGMA table_info(trade_active_symbol_claims)").fetchall()
+    primary_key_columns = [
+        row[1] for row in sorted(columns, key=lambda row: row[5]) if row[5] > 0
+    ]
+    assert primary_key_columns == ["symbol", "proposal_id"]
+
+    assert journal.claim_execution(
+        "new-concurrent-proposal", "XAUUSD",
+        max_simultaneous_positions=2, max_positions_per_symbol=2,
+    ) is True
 
 
 def test_mt5_sync_releases_aged_symbol_lock_when_broker_is_flat(tmp_path):
