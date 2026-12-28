@@ -716,6 +716,7 @@ class MT5Broker(Broker):
         self._agent_process = None
         self._agent_connection = None
         self._agent_lock = asyncio.Lock()
+        self._agent_start_lock = asyncio.Lock()
         self._agent_config = {
             "symbol": self.symbol, "login": self.login, "password": self.password,
             "server": self.server, "path": self.path,
@@ -750,6 +751,13 @@ class MT5Broker(Broker):
             raise BrokerError(f"MT5 operation timed out after {operation_timeout:.1f}s") from exc
 
     async def _start_agent(self) -> None:
+        """Serialize agent startup so concurrent dashboard/runner connects cannot close each other's pipe."""
+        async with self._agent_start_lock:
+            # Do not replace an agent while an RPC still owns its connection.
+            async with self._agent_lock:
+                await self._start_agent_locked()
+
+    async def _start_agent_locked(self) -> None:
         if self._agent_process is not None and self._agent_process.is_alive() and self._connected:
             return
         self._terminate_agent()
@@ -1063,13 +1071,19 @@ class MT5Broker(Broker):
 
     async def disconnect(self) -> None:
         if self.process_isolated:
-            try:
-                if self._agent_process is not None and self._agent_process.is_alive():
-                    await self._agent_call("__shutdown__", timeout=2.0)
-            except Exception:
-                pass
-            self._terminate_agent()
-            self._connected = False
+            # Serialize shutdown with startup/reconnect. Drain the active RPC
+            # before closing the pipe so a concurrent connect cannot inherit a
+            # half-closed multiprocessing Connection handle.
+            async with self._agent_start_lock:
+                try:
+                    if self._agent_process is not None and self._agent_process.is_alive():
+                        await self._agent_call("__shutdown__", timeout=2.0)
+                except Exception:
+                    pass
+                finally:
+                    async with self._agent_lock:
+                        self._terminate_agent()
+                        self._connected = False
             return
         async with self._lock:
             if self._mt5 is not None and self._connected:
