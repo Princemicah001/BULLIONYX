@@ -13,6 +13,8 @@ def test_foreground_supervisor_streams_logs_and_uses_one_shutdown_path():
     assert "refusing to start a second platform instance" in launcher
     assert "wait_mt5_session" in launcher
     assert "api/v1/connection" in launcher
+    assert "market-data readiness is DEGRADED" in launcher
+    assert 'wait_mt5_session "http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/api/v1/connection" "$expected_server" 45' in launcher
     assert 'printf \'managed\\n\' > "$postgres_pidfile"' in launcher
     assert 'stop_service postgres' in launcher
     assert 'stop_service trader' in launcher

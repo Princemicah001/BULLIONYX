@@ -29,6 +29,87 @@ async def test_demo_connection_fails_closed_when_account_mode_is_unavailable(mon
     finally:
         broker._executor.shutdown(wait=True)
 
+
+@pytest.mark.asyncio
+async def test_connection_endpoint_keeps_terminal_identity_when_xauusd_quote_is_stale(monkeypatch, tmp_path):
+    settings = Settings(
+        _env_file=None,
+        broker_type="mt5_demo",
+        mt5_server="MetaQuotes-Demo",
+        mt5_symbol="XAUUSD",
+        allow_live_trading=False,
+        journal_backend="sqlite",
+        journal_sqlite_path=tmp_path / "degraded-connection.db",
+    )
+
+    class ConnectedButStaleDemoBroker(MT5Broker):
+        def __init__(self):
+            self.demo_only = True
+            self._backend = "mt5linux"
+            self._connected = True
+
+        async def is_connected(self):
+            return True
+
+        async def get_account(self):
+            return SimpleNamespace(
+                login=12348139,
+                server="MetaQuotes-Demo",
+                currency="USD",
+                balance=1000.0,
+                equity=1000.0,
+                trade_allowed=True,
+            )
+
+        async def get_terminal_status(self):
+            return {
+                "connected": True,
+                "trade_allowed": True,
+                "tradeapi_disabled": False,
+                "name": "MetaTrader 5",
+                "company": "MetaQuotes Ltd.",
+                "build": 6416,
+            }
+
+        async def get_instrument_spec(self, symbol):
+            return SimpleNamespace(
+                symbol=symbol, digits=2, point=0.01, tick_size=0.01,
+                contract_size=100.0, min_lot=0.01, max_lot=100.0,
+                lot_step=0.01, trade_allowed=True,
+            )
+
+        async def get_price(self, symbol):
+            raise BrokerError(
+                "MT5 quote is stale (5700.0s old; maximum 30.0s)"
+            )
+
+        async def get_candles(self, symbol, timeframe="M1", count=2, *, allow_stale=False):
+            return []
+
+    broker = ConnectedButStaleDemoBroker()
+    monkeypatch.setattr(dashboard, "get_settings", lambda: settings)
+    monkeypatch.setattr(dashboard, "get_broker", AsyncMock(return_value=broker))
+    monkeypatch.setattr(
+        dashboard,
+        "get_journal",
+        lambda: SimpleNamespace(get_state=lambda key, default=None: default),
+    )
+    monkeypatch.setattr(dashboard, "_ensure_dashboard_mt5_sync_task", lambda: None)
+
+    result = await dashboard.connection_status()
+
+    assert result["status"] == "degraded"
+    assert result["connected"] is True
+    assert result["login_verified"] is True
+    assert result["account_server_verified"] is True
+    assert result["terminal_connected"] is True
+    assert result["terminal_trade_allowed"] is True
+    assert result["market_data_verified"] is False
+    assert result["session_ready"] is False
+    assert result["trading_ready"] is False
+    assert result["market"]["quote_stale"] is True
+    assert "quote is stale" in result["market"]["quote_error"]
+
 def test_connection_endpoint_reports_read_only_market_telemetry(monkeypatch,tmp_path):
     settings=Settings(_env_file=None,broker_type="mock",mt5_symbol="XAUUSD",
         api_read_token="unit-test-read-token",

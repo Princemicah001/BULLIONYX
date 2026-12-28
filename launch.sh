@@ -554,9 +554,14 @@ start_stack() {
     return 1
   fi
   echo "BULLIONYX: verifying terminal login, demo server identity and live XAUUSD feed..."
-  if ! wait_mt5_session "http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/api/v1/connection" "$expected_server" 240; then
-    echo "MT5 session did not synchronize. Automation remains blocked; inspect dashboard and MT5 logs." >&2
-    return 1
+  if ! wait_mt5_session "http://$DASHBOARD_CHECK_HOST:$DASHBOARD_PORT/api/v1/connection" "$expected_server" 45; then
+    echo
+    echo "BULLIONYX WARNING: MT5 market-data readiness is DEGRADED."
+    echo "  The dashboard, MT5 terminal and bridge will remain running."
+    echo "  Autonomous execution remains blocked until the expected demo account"
+    echo "  and fresh XAUUSD quote/candles are verified by the dashboard."
+    echo "  Do not bypass quote-freshness or execution safety checks."
+    echo
   fi
 
   echo
