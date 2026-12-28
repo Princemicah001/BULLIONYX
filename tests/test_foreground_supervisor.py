@@ -10,6 +10,9 @@ def test_foreground_supervisor_streams_logs_and_uses_one_shutdown_path():
     assert "request_supervisor_shutdown" in launcher
     assert "wait_mt5_session" in launcher
     assert "api/v1/connection" in launcher
+    assert 'printf \'managed\\n\' > "$postgres_pidfile"' in launcher
+    assert 'stop_service postgres' in launcher
+    assert 'stop_service trader' in launcher
     assert 'printf \'managed\\n\' > "$pidfile"' in launcher
 
 
