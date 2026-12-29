@@ -22,7 +22,7 @@ The radar detects candidates from completed MT5 XAUUSD candles. In the autonomou
        per-strategy historical-data minimums
                      |
                      v
-       25-rule deterministic strategy radar
+       26-rule deterministic strategy radar plus a separate 33-rule candlestick catalogue
                      |
                      v
       IDLE -> ARMED -> TRIGGERED -> INVALIDATED
@@ -59,15 +59,17 @@ The radar and market-intelligence refresh run separately from the LLM's schedule
 - ARMED candidates are visible before a completed trigger. TRIGGERED candidates include source timestamp, reference entry, stop, target, reward-to-risk and rationale.
 - A candidate expires when its source bar is no longer fresh. An old candidate is not reused as a new trade signal.
 - Missing or stale market data is a scanner-health problem, not a reason to manufacture a price or substitute an unrelated external feed.
-- Each of the 25 catalogue entries exposes an evaluation state and reason: TRIGGERED, ARMED, NO_SETUP, BLOCKED_SPREAD, DATA_UNAVAILABLE, RESEARCH_ONLY, DATA_DEPENDENT or CONTEXT_ONLY. Readiness is evaluated against the minimum candle history required by that specific rule, not only a shared timeframe threshold.
+- Each of the 26 base catalogue entries exposes an evaluation state and reason: TRIGGERED, ARMED, NO_SETUP, BLOCKED_SPREAD, DATA_UNAVAILABLE, RESEARCH_ONLY, DATA_DEPENDENT or CONTEXT_ONLY. Readiness is evaluated against the minimum candle history required by that specific rule, not only a shared timeframe threshold.
+- The separate 33-rule Candlestick Intelligence catalogue evaluates eleven candle-pattern/price-action families across M5, M15 and H1. It records each recognised formation as ARMED, TRIGGERED or REJECTED with a reason code; support/resistance watches remain visible before a candle trigger.
+- H1 candles are fetched at 720 bars (approximately 30 trading days); H1 structural swing, trendline, Fibonacci and support/resistance calculations use up to the complete 720-bar validated series. Other timeframe fetch sizes remain unchanged.
 - Every evaluation has an idempotent key based on its strategy state and source candle/event. The runner persists up to 1,500 changed evaluations in `xau_strategy_brain_evaluation_history`, including timestamps, data gaps, source bars and reasons. Unchanged polling of the same event does not create duplicate history rows.
 - D1 signal expiry uses the same five-calendar-day grace period as D1 history validation, so a Friday daily signal is not discarded solely because the market was closed over a weekend.
 - M5/M15/H1/H4/D1 refresh buckets use the configured MT5 server UTC offset, so H4/D1 refresh timing follows broker candle boundaries instead of assuming all bars roll over on UTC boundaries.
-- Daily weekday logic (S10), session VWAP date grouping (S19) and S20 first-touch deduplication use the configured broker calendar. S11's Asian range remains explicitly UTC-based, and S08 remains New York-local/DST-aware.
+- Daily weekday logic (S10), session VWAP date grouping (S19) and S20 event deduplication use the configured broker calendar. S20 now detects a completed H1 sweep/rejection at a $50/$100 handle with RSI-slope support; it no longer requires a first-ever test across ten daily sessions or an extreme RSI reading. S11's Asian range remains explicitly UTC-based, and S08 remains New York-local/DST-aware.
 
 ## Strategy catalogue and implementation status
 
-The catalogue contains 25 stable strategy identifiers. The first deterministic radar implements the rules that can reasonably be derived from the XAUUSD broker candles already available.
+The base Strategy Brain contains 26 stable strategy identifiers, of which 18 are active deterministic entry rules. The separate Candlestick Intelligence catalogue contains 33 active rules: eleven candle/price-action families on each of M5, M15 and H1. The combined radar therefore reports 59 rules, 51 active. "Active" means deterministic detection code exists; it does not imply profitability or statistical validation.
 
 | ID | Strategy | Radar status | Required data |
 |---|---|---|---|
@@ -77,7 +79,7 @@ The catalogue contains 25 stable strategy identifiers. The first deterministic r
 | S04 | H1 20/50/190 EMA alignment | Active | H1 XAUUSD |
 | S05 | H4 RSI(14) midline continuation | Active | H4 XAUUSD |
 | S06 | Previous-day liquidity sweep + displacement + FVG | Active with ARMED state | M5 and D1 XAUUSD |
-| S07 | Order-block retest + structure-break proxy | Active | H1 XAUUSD |
+| S07 | Stateful displacement + later order-block retest | Active, multi-candle state | H1 XAUUSD |
 | S08 | London / New York kill-zone reversal | Active | M5 XAUUSD and DST-aware New York clock |
 | S09 | 78.6% impulse retracement | Active | H4 XAUUSD |
 | S10 | Monday initial range / Tuesday-Wednesday expansion | Active | D1 XAUUSD |
@@ -90,14 +92,35 @@ The catalogue contains 25 stable strategy identifiers. The first deterministic r
 | S17 | Gold / silver confirmation | Data-dependent | XAG reference series; execution remains XAUUSD-only |
 | S18 | Post-CPI / NFP second-wave response | Data-dependent | Event timestamp, actual, consensus, first print and verified source |
 | S19 | Session VWAP volatility-adjusted reversion | Active, tick-volume proxy | M5 XAUUSD; broker tick volume is not consolidated exchange volume |
-| S20 | First-touch psychological round-number rejection | Active | H1 XAUUSD; no touch in the prior 10 completed D1 sessions |
+| S20 | Psychological handle sweep/rejection | Active | H1 XAUUSD; completed rejection and RSI slope support |
 | S21 | Donchian / Turtle 20- and 55-day breakout | Active | D1 XAUUSD |
 | S22 | LBMA auction-fix anomaly | Data-dependent | Official auction benchmark values and eligible use |
 | S23 | NR7 daily compression breakout | Active | D1 and M15 XAUUSD |
 | S24 | XAU/XAG cointegration / Ornstein-Uhlenbeck spread | Data-dependent | Silver price history, cointegration and stationarity validation |
 | S25 | Volatility-adaptive allocator | Context-only | Realized XAUUSD ATR percentile; explicitly not GVZ |
+| S26 | 20/50/190 EMA-aligned pullback continuation | Active | H1 XAUUSD; established EMA stack and completed EMA20/EMA50 retest/rejection |
 
-“Active” means a rule has deterministic candidate-detection logic and required broker candle inputs. Seventeen of the 25 entries are currently active. This does not mean that a rule is profitable, calibrated or independently validated. They still require realistic backtesting and forward validation.
+“Active” means a rule has deterministic candidate-detection logic and required broker candle inputs. Eighteen of the 26 base strategies and all 33 candle-family/timeframe rules are active. This does not mean that a rule is profitable, calibrated or independently validated. They still require realistic backtesting and forward validation.
+
+### Candlestick Intelligence catalogue
+
+The candle catalogue uses the same completed MT5 OHLC snapshot but maintains its own candidate/watch state and diagnostics. Its 33 entries are eleven directional/confirmation families evaluated independently on M5, M15 and H1:
+
+| Prefix | Pattern family | Confirmation |
+|---|---|---|
+| CB01 | Pin bar | Wick rejection with key-level/trend context |
+| CB02 | Engulfing | Completed real-body engulfing at a key level or qualifying trend pullback |
+| CB03 | Inside-bar false breakout | Sweep beyond a mother-bar boundary and close back inside the entire mother range |
+| CB04 | Inside-bar breakout | Completed close beyond the mother-bar high/low, aligned with trend |
+| CB05 | Tweezer top/bottom | Matched highs/lows and directional confirmation |
+| CB06 | Morning/evening star | Three-candle reversal confirmed beyond the first candle's body midpoint |
+| CB07 | Harami | Smaller real body contained within the preceding real body, with context |
+| CB08 | Range false breakout | Sweep of a 12-bar range extreme and completed close back inside the full range |
+| CB09 | Doji confirmation | A later completed directional candle closes beyond the doji midpoint; doji alone is only an ARMED observation |
+| CB10 | Outside bar | Completed directional outside bar with contextual confirmation |
+| CB11 | 20-bar range breakout | Completed close beyond the prior 20-bar range in the prevailing trend |
+
+Every recognised pattern receives a decision record with ARMED, TRIGGERED or REJECTED, a stable reason code and explanation. Neutral dojis and inside-bar compression remain ARMED until confirmation. Ranging/choppy classification does not suppress a valid range-boundary rejection; mid-range patterns remain ineligible. Structural calculations use up to 720 available H1 bars. The dashboard displays nearby support/resistance watches, candidate states and rejection reasons beside the base Strategy Brain evaluation history.
 
 ## Candidate construction
 
@@ -119,7 +142,7 @@ Every proposal is still subject to the deterministic execution and risk pipeline
 
 The radar reports a distinct `BLOCKED_SPREAD` state for the spread-sensitive M5/M15 rules when the current bid/ask spread exceeds the configured radar ceiling. Such a rule is not reported as an ordinary NO_SETUP while its entry logic is gated by spread. The dashboard exposes the retained evaluation history at `GET /api/v1/strategy/radar/history?limit=100`.
 
-S04 emits a trigger only when its 20/50/190 EMA alignment is newly established. It does not create a new entry on every H1 close while the same EMA stack persists.
+S04 emits a trigger only when its 20/50/190 EMA alignment is newly established. S26 separately detects later completed pullback/rejection entries while that alignment remains established; it allows a preceding H1 close to dip below EMA20 provided it remains above EMA50 (and vice versa for bearish alignment). Neither rule creates an entry on every H1 close.
 
 When all configured position slots are occupied, fresh triggers are recorded as `waiting_for_position_capacity`, with the open/pending counts and a retry timestamp. The runner retries the same event when a slot frees, but only while the completed-bar source remains fresh. Capacity waits are visible in runner status and the activity feed.
 
