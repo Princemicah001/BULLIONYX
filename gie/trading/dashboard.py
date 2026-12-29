@@ -1422,9 +1422,13 @@ async def runner_start(req: RunnerStartRequest):
     )
     runner.status.scan_interval_seconds = runner.poll_seconds
     runner.status.auto_execute = runner.auto_execute
-    runner.status.max_concurrent_positions = min(
-        max(1, int(settings.max_simultaneous_positions)),
-        max(1, int(getattr(settings, "max_positions_per_symbol", 1))),
+    position_limits = (
+        max(0, int(settings.max_simultaneous_positions)),
+        max(0, int(getattr(settings, "max_positions_per_symbol", 1))),
+    )
+    finite_position_limits = [limit for limit in position_limits if limit > 0]
+    runner.status.max_concurrent_positions = (
+        min(finite_position_limits) if finite_position_limits else None
     )
 
     previous_session = journal.get_state("ai_session_status", {})
@@ -2078,8 +2082,20 @@ async def _ai_operational_context() -> dict[str, Any]:
             "strategy_radar_execution": bool(getattr(settings, "autonomous_strategy_radar_execution", False)),
             "autonomous_demo_risk_profile": str(settings.autonomous_demo_risk_profile),
             "groq_required_for_entries": not bool(getattr(settings, "autonomous_strategy_radar_execution", False)),
-            "max_simultaneous_positions": int(settings.max_simultaneous_positions),
-            "max_positions_per_symbol": int(settings.max_positions_per_symbol),
+            "max_simultaneous_positions": (
+                int(settings.max_simultaneous_positions)
+                if int(settings.max_simultaneous_positions) > 0 else None
+            ),
+            "max_positions_per_symbol": (
+                int(settings.max_positions_per_symbol)
+                if int(settings.max_positions_per_symbol) > 0 else None
+            ),
+            "position_count_limits": (
+                "unlimited"
+                if int(settings.max_simultaneous_positions) <= 0
+                and int(settings.max_positions_per_symbol) <= 0
+                else "limited"
+            ),
             "max_total_exposure_pct": (
                 None
                 if settings.broker_type == "mt5_demo"
