@@ -16,7 +16,7 @@ def _bar(stamp, open_price=3000.0, high=3002.0, low=2998.0, close=3001.0, volume
 
 
 def test_candle_catalogue_has_timeframe_specific_executable_rules():
-    assert len(ci.CANDLE_STRATEGY_CATALOG) == 27
+    assert len(ci.CANDLE_STRATEGY_CATALOG) == 33
     assert "CB01_PIN_BAR_M5" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB02_ENGULFING_H1" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB03_INSIDE_FALSE_BREAK_M15" in ci.CANDLE_STRATEGY_CATALOG
@@ -26,6 +26,8 @@ def test_candle_catalogue_has_timeframe_specific_executable_rules():
     assert "CB07_HARAMI_REVERSAL_M5" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB08_RANGE_FALSE_BREAK_H1" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB09_DOJI_CONFIRMATION_H1" in ci.CANDLE_STRATEGY_CATALOG
+    assert "CB10_OUTSIDE_BAR_H1" in ci.CANDLE_STRATEGY_CATALOG
+    assert "CB11_RANGE_BREAKOUT_M5" in ci.CANDLE_STRATEGY_CATALOG
     assert set(ci.CANDLE_STRATEGY_CATALOG).issubset(ACTIVE_IDS)
 
 
@@ -335,6 +337,16 @@ def test_bible_tweezer_and_star_families_can_create_candidates_at_key_levels():
             "direction": "bullish", "strength": 0.8,
             "description": "Bullish candle confirmed a dragonfly doji.",
         }, "CB09_DOJI_CONFIRMATION_H1", "buy", "support", "bullish"),
+        ({
+            "name": "outside_bar", "family": "outside_bar",
+            "direction": "bearish", "strength": 0.9,
+            "description": "Bearish outside bar closed near its low.",
+        }, "CB10_OUTSIDE_BAR_H1", "sell", "resistance", "bearish"),
+        ({
+            "name": "range_breakout_down", "family": "range_breakout",
+            "direction": "bearish", "strength": 0.9,
+            "description": "Completed close below the previous 20-bar range.",
+        }, "CB11_RANGE_BREAKOUT_H1", "sell", "mid_range", "bearish"),
     ):
         entry_context = {
             "status": "ready", "regime": "ranging", "patterns": [pattern],
@@ -423,3 +435,22 @@ def test_countertrend_key_level_reversal_remains_visible_but_not_triggered():
     assert diagnostics[0]["reason_code"] == "HTF_COUNTERTREND_CONFIRMATION"
 
 
+
+
+def test_neutral_doji_is_armed_for_directional_confirmation_not_rejected():
+    stamp = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    entry_context = {
+        "status": "ready", "regime": "ranging", "patterns": [{
+            "name": "doji", "family": "indecision", "direction": "neutral",
+            "strength": 0.9, "description": "Open and close are close.",
+        }],
+        "atr14": 10.0, "last_close": 3000.0,
+        "last_completed_at": stamp.isoformat(), "location": "mid_range",
+        "trend": "neutral", "phase": "unclear", "candle": {},
+    }
+    diagnostics = []
+    assert ci._candidate_for(
+        entry_context, "H1", {"H1": entry_context}, diagnostics
+    ) == []
+    assert diagnostics[0]["state"] == "ARMED"
+    assert diagnostics[0]["reason_code"] == "WAITING_FOR_DIRECTIONAL_CONFIRMATION"
