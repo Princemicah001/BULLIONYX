@@ -65,6 +65,10 @@ chmod +x launch.sh
 
 **Keep this terminal open.** The launcher runs as the foreground supervisor and streams the dashboard, research API, MCP, MT5 bridge and MT5 terminal logs into this terminal. It does not exit into a detached one-second loop. Use a second terminal for independent commands.
 
+The launcher also acquires a `systemd-inhibit` lock by default through `scripts/keep_awake.sh`. While the foreground supervisor is alive, it blocks system sleep, idle suspend, and lid/suspend/hibernate-key sleep handling. The lock is released automatically when the launcher exits, including orderly `./launch.sh stop` and Ctrl+C cleanup. The display may still turn off; the machine remains awake so MT5 and the dashboard can continue processing. Connect the laptop to power: preventing suspend increases battery consumption. This cannot protect against battery depletion, power loss, overheating, a kernel crash, manual shutdown, or network failure.
+
+`BULLIONYX_KEEP_AWAKE=true` is the default. Set `BULLIONYX_KEEP_AWAKE=false` in `.env` only to opt out. If `systemd-inhibit` is unavailable, normal startup fails closed rather than silently running without the requested protection.
+
 Startup does not declare the platform ready merely because the RPyC port is open. It waits for the dashboard connection check to confirm the logged-in account, exact `MT5_SERVER` identity, MT5 terminal connection and fresh XAUUSD market data. It prints an explicit **MT5 LOGIN CONFIRMED** line before announcing readiness. If the terminal needs a manual login, complete it in the MT5 window while the supervisor is waiting. If synchronization times out, the launcher fails closed and cleans up its manager-owned processes.
 
 Open:
