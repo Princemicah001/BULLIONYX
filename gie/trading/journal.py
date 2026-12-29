@@ -928,8 +928,10 @@ class TradeJournal:
         now = datetime.now(timezone.utc)
         proposal_id = str(proposal_id)
         symbol = str(symbol).strip().upper().replace("/", "")
-        max_total = max(1, int(max_simultaneous_positions))
-        max_for_symbol = max(1, int(max_positions_per_symbol))
+        # A zero limit means unlimited concurrent reservations. The transaction
+        # still serializes claims and enforces proposal_id uniqueness.
+        max_total = max(0, int(max_simultaneous_positions))
+        max_for_symbol = max(0, int(max_positions_per_symbol))
 
         if self.backend == "postgres":
             with self._pg_connect() as conn:
@@ -959,7 +961,10 @@ class TradeJournal:
                 ).fetchone()
                 total_count = int(counts["total_count"])
                 symbol_count = int(counts["symbol_count"])
-                if total_count >= max_total or symbol_count >= max_for_symbol:
+                if (
+                    (max_total > 0 and total_count >= max_total)
+                    or (max_for_symbol > 0 and symbol_count >= max_for_symbol)
+                ):
                     conn.execute(
                         "DELETE FROM trade_execution_claims WHERE proposal_id=%s",
                         (proposal_id,),
@@ -1002,7 +1007,10 @@ class TradeJournal:
             ).fetchone()
             total_count = int(counts["total_count"])
             symbol_count = int(counts["symbol_count"])
-            if total_count >= max_total or symbol_count >= max_for_symbol:
+            if (
+                (max_total > 0 and total_count >= max_total)
+                or (max_for_symbol > 0 and symbol_count >= max_for_symbol)
+            ):
                 conn.execute(
                     "DELETE FROM trade_execution_claims WHERE proposal_id=?",
                     (proposal_id,),
