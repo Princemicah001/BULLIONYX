@@ -27,11 +27,12 @@ def _bar(stamp, open_price=3000.0, high=3002.0, low=2998.0, close=3001.0, volume
     )
 
 
-def test_catalogue_contains_26_stable_strategy_identifiers():
-    assert len(brain.CATALOG) == 26
-    assert len({item["id"] for item in brain.CATALOG}) == 26
+def test_catalogue_contains_27_stable_strategy_identifiers():
+    assert len(brain.CATALOG) == 27
+    assert len({item["id"] for item in brain.CATALOG}) == 27
     assert brain.CATALOG_BY_ID["S25"]["status"] == "context_only"
     assert brain.CATALOG_BY_ID["S26"]["status"] == "active"
+    assert brain.CATALOG_BY_ID["S27"]["status"] == "shadow_only"
 
 
 def test_scanner_excludes_forming_candle():
