@@ -57,7 +57,7 @@ STRATEGY_MINIMUM_BARS = {
     "S04": {"H1": 205},
     "S05": {"H4": 210},
     "S26": {"H1": 205},
-    "S27": {"D1": 240, "M15": 5},
+    "S27": {"D1": 244, "M15": 5},
     "S06": {"M5": 20, "D1": 2},
     "S07": {"H1": 30},
     "S08": {"M5": 25},
@@ -887,8 +887,12 @@ def scan_strategy_brain(
                 for tf,item in missing.items()
             )
         elif rule_status == "shadow_only":
-            state="SHADOW_ONLY"
-            reason="S27 is implemented for shadow evaluation only; autonomous execution is disabled."
+            state=str(candidate.get("state")) if candidate else "SHADOW_ONLY"
+            reason=(
+                str(candidate.get("rationale"))
+                if candidate else
+                "S27 is implemented for shadow evaluation only; autonomous execution is disabled."
+            )
         elif rule_status != "active":
             state=rule_status.upper()
             reason={
@@ -941,7 +945,7 @@ def scan_strategy_brain(
             "catalogue_status":rule_status,
             "state":state,
             "timeframe":definition["tf"],
-            "data_ready":rule_status=="active" and not missing,
+            "data_ready":rule_status in {"active", "shadow_only"} and not missing,
             "execution_eligible":rule_status=="active" and not missing,
             "missing_data":missing,
             "source_bars":source_bars,
