@@ -822,13 +822,12 @@ if [[ "$ACTION" == "start" && "${BULLIONYX_SLEEP_INHIBIT_ACTIVE:-false}" != "tru
   KEEP_AWAKE="${KEEP_AWAKE:-true}"
   if truthy "$KEEP_AWAKE"; then
     KEEP_AWAKE_HELPER="$ROOT/scripts/keep_awake.sh"
-    if [[ ! -x "$KEEP_AWAKE_HELPER" ]]; then
-      echo "BULLIONYX sleep-inhibitor helper is missing or not executable: $KEEP_AWAKE_HELPER" >&2
-      echo "Run: chmod +x scripts/keep_awake.sh" >&2
+    if [[ ! -f "$KEEP_AWAKE_HELPER" ]]; then
+      echo "BULLIONYX sleep-inhibitor helper is missing: $KEEP_AWAKE_HELPER" >&2
       exit 1
     fi
     export BULLIONYX_SLEEP_INHIBIT_ACTIVE=true
-    exec "$KEEP_AWAKE_HELPER" "$ROOT/launch.sh" "${LAUNCH_ORIGINAL_ARGS[@]}"
+    exec bash "$KEEP_AWAKE_HELPER" "$ROOT/launch.sh" "${LAUNCH_ORIGINAL_ARGS[@]}"
   fi
 fi
 
