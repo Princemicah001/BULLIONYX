@@ -148,8 +148,27 @@ def build_strategy_radar_proposal(
     broker_lot_ceiling = float(spec.max_lot)
     if not math.isfinite(broker_lot_ceiling) or broker_lot_ceiling <= 0:
         return None, "Broker XAUUSD maximum volume is invalid."
+    preferred_min_lot = max(
+        float(spec.min_lot),
+        float(getattr(settings, "autonomous_demo_preferred_min_lot", 0.10)),
+    )
+    if not math.isfinite(preferred_min_lot) or preferred_min_lot <= 0:
+        preferred_min_lot = float(spec.min_lot)
     raw_lots = min(risk_lot_ceiling, margin_lot_ceiling, broker_lot_ceiling)
+    # The proposal already uses the largest feasible volume. Explicitly retain
+    # 0.10 lots as the preferred floor when every live ceiling supports it;
+    # never force that floor above the balance-risk, free-margin, or broker cap.
     lots = normalize_volume(raw_lots, spec)
+    preferred_min_lot_limiter = None
+    if risk_lot_ceiling + 1e-9 < preferred_min_lot:
+        preferred_min_lot_limiter = "per_trade_risk_budget"
+    elif margin_lot_ceiling + 1e-9 < preferred_min_lot:
+        preferred_min_lot_limiter = "live_free_margin"
+    elif broker_lot_ceiling + 1e-9 < preferred_min_lot:
+        preferred_min_lot_limiter = "broker_max_volume"
+    elif lots + 1e-9 < preferred_min_lot:
+        preferred_min_lot_limiter = "broker_volume_step"
+    preferred_min_lot_met = lots + 1e-9 >= preferred_min_lot
     if lots < float(spec.min_lot):
         minimum_lot_risk = risk_per_lot * float(spec.min_lot)
         if risk_lot_ceiling <= min(margin_lot_ceiling, broker_lot_ceiling):
@@ -176,7 +195,7 @@ def build_strategy_radar_proposal(
         f"Deterministic Strategy Brain {strategy_id} ({strategy_name}) {direction.value.upper()} "
         f"from a completed {timeframe} XAUUSD bar. {rationale} "
         f"Entry uses the current executable broker quote; stop retains the candidate's structural level; "
-        f"target is recalculated at {minimum_rr:.2f}R. No Groq/LLM decision was used."
+        f"target is recalculated at {minimum_rr:.2f}R. Volume prefers {preferred_min_lot:.2f} lots only when live risk, margin, and broker limits permit it. No Groq/LLM decision was used."
     )
     evidence = [
         f"strategy_id={strategy_id}",
@@ -191,6 +210,9 @@ def build_strategy_radar_proposal(
         f"free_margin_budget_usd={margin_budget:.2f}",
         f"free_margin_lot_ceiling={margin_lot_ceiling:.4f}",
         f"broker_lot_ceiling={broker_lot_ceiling:.4f}",
+        f"preferred_min_volume_lots={preferred_min_lot:.4f}",
+        f"preferred_min_volume_met={preferred_min_lot_met}",
+        f"preferred_min_volume_limiter={preferred_min_lot_limiter or 'none'}",
         f"selected_volume_lots={lots:.4f}",
         "source=MT5 broker XAUUSD completed OHLC",
     ]
