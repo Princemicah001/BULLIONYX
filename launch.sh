@@ -99,6 +99,12 @@ if [[ -z "$START_MCP" ]]; then
 fi
 WINEPREFIX_VALUE="${WINEPREFIX:-${WINEPREFIX_CFG:-$HOME/.mt5}}"
 WINEPREFIX_VALUE="${WINEPREFIX_VALUE/#\~/$HOME}"
+# The dashboard's supervised MT5 recovery inherits these exact manager settings.
+export WINEPREFIX="$WINEPREFIX_VALUE"
+export MT5_LINUX_PORT="$MT5_PORT"
+[[ -n "$WINE_BIN_CFG" ]] && export WINE_BIN="$WINE_BIN_CFG"
+[[ -n "$MT5_TERMINAL_EXE" ]] && export MT5_TERMINAL_EXE
+[[ -n "$MT5_SERVER_EXE" ]] && export MT5_SERVER_EXE
 
 usage() {
   cat <<'EOF'
