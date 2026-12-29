@@ -605,6 +605,15 @@ class ExecutionEngine:
             # that every listed strategy independently caused the resulting trade.
             "strategy_context_ids": extract_strategy_ids(proposal.evidence or []),
             "strategy_attribution_model": "strategy_context_co_occurrence",
+            "strategy_radar_managed": bool(
+                proposal.technical_signal
+                and str(proposal.technical_signal.source).casefold() == "strategy_brain"
+            ),
+            "strategy_id": next((
+                str(item).split("=", 1)[1]
+                for item in (proposal.evidence or [])
+                if str(item).startswith("strategy_id=")
+            ), None),
         }
         if extra_meta:
             meta.update(extra_meta)
@@ -648,6 +657,21 @@ class ExecutionEngine:
             open_trades = await self.journal.get_open_trades()
             now = datetime.now(timezone.utc)
             updated_or_closed: list[TradeRecord] = []
+            radar_managed = any(
+                bool((record.metadata or {}).get("strategy_radar_managed"))
+                for record in open_trades
+            )
+            market_quote = None
+            if (
+                radar_managed
+                and bool(getattr(self.settings, "autonomous_demo_take_profit_capture_enabled", True))
+            ):
+                try:
+                    # Profit-capture decisions use a validated, fresh broker quote;
+                    # never make an exit decision from an old cached position price.
+                    market_quote = await self.broker.get_price("XAUUSD")
+                except BrokerError as exc:
+                    log.warning("Near-target profit capture paused until XAUUSD quote recovers: %s", exc)
 
             broker_map = {str(p.ticket): p for p in positions}
 
@@ -660,6 +684,26 @@ class ExecutionEngine:
                 record.metadata["unrealized_pnl_usd"] = round(pos.profit, 2)
                 record.metadata["price_current"] = pos.price_current
                 record.metadata["swap"] = pos.swap
+
+                if (
+                    market_quote is not None
+                    and bool(record.metadata.get("strategy_radar_managed"))
+                    and bool(getattr(self.settings, "autonomous_demo_take_profit_capture_enabled", True))
+                ):
+                    capture_reason = self._target_approach_reversal_reason(
+                        pos, record, market_quote
+                    )
+                    if capture_reason:
+                        try:
+                            closed = await self.close_position(record.trade_id, reason=capture_reason)
+                            if closed:
+                                updated_or_closed.append(closed)
+                                continue
+                        except Exception as exc:
+                            log.warning(
+                                "Near-target profit capture failed for XAUUSD ticket=%s: %s",
+                                pos.ticket, exc,
+                            )
 
                 # Max hold time exit for SCALP positions
                 setup_type = str(record.metadata.get("setup_type") or "setup")
@@ -700,6 +744,66 @@ class ExecutionEngine:
         finally:
             if not already_connected:
                 await self.broker.disconnect()
+
+    def _target_approach_reversal_reason(self, pos, record: TradeRecord, quote) -> str | None:
+        """Lock a strategy trade when it nearly reaches TP and then reverses.
+
+        A broker-side TP remains the primary exit. This fallback prevents a
+        position from giving back a near-complete target run merely because the
+        market turns a few ticks before the exact TP price.
+        """
+        meta = record.metadata or {}
+        if not bool(meta.get("strategy_radar_managed")):
+            return None
+        entry = float(record.entry_price or pos.price_open or 0.0)
+        target = float(record.take_profit or pos.tp or 0.0)
+        risk = float(meta.get("initial_risk_distance") or abs(entry - float(record.stop_loss or pos.sl or 0.0)))
+        if not all(math.isfinite(value) and value > 0 for value in (entry, target, risk)):
+            return None
+
+        direction = str(getattr(record.direction, "value", record.direction)).casefold()
+        if direction == "buy":
+            current = float(quote.bid)
+            if target <= entry:
+                return None
+            previous_best = float(meta.get("target_capture_best_price") or entry)
+            best = max(entry, previous_best, current)
+            near_target = best >= target - risk * float(
+                getattr(self.settings, "autonomous_demo_tp_near_target_r", 0.10)
+            )
+            reversal_distance = best - current
+            still_profitable = current > entry
+        elif direction == "sell":
+            current = float(quote.ask)
+            if target >= entry:
+                return None
+            previous_best = float(meta.get("target_capture_best_price") or entry)
+            best = min(entry, previous_best, current)
+            near_target = best <= target + risk * float(
+                getattr(self.settings, "autonomous_demo_tp_near_target_r", 0.10)
+            )
+            reversal_distance = current - best
+            still_profitable = current < entry
+        else:
+            return None
+
+        meta["target_capture_best_price"] = round(best, 5)
+        meta["target_capture_near_seen"] = bool(
+            meta.get("target_capture_near_seen") or near_target
+        )
+        meta["target_capture_last_quote_at"] = datetime.now(timezone.utc).isoformat()
+        if not meta["target_capture_near_seen"] or not still_profitable:
+            return None
+
+        reversal_r = max(
+            0.05,
+            float(getattr(self.settings, "autonomous_demo_tp_reversal_r", 0.15)),
+        )
+        spread_buffer = max(0.0, float(getattr(quote, "spread_price", 0.0))) * 2.0
+        required_reversal = max(risk * reversal_r, spread_buffer)
+        if reversal_distance + 1e-9 >= required_reversal:
+            return "near_take_profit_reversal_profit_capture"
+        return None
 
     async def _manage_trailing_stop(self, pos, record: TradeRecord) -> None:
         if not self.settings.enable_trailing_stop:
