@@ -14,7 +14,7 @@ from .strategy_brain import SECONDS, SIGNAL_MAX_AGE_SECONDS
 
 ENTRY_TIMEFRAMES = ("M5", "M15", "H1")
 MAX_CANDIDATES = 90
-STRUCTURE_LOOKBACK_BARS = 240
+STRUCTURE_LOOKBACK_BARS = 600
 
 CANDLE_STRATEGY_CATALOG: dict[str, dict[str, str]] = {
     f"{prefix}_{timeframe}": {
