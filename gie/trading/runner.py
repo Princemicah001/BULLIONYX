@@ -643,6 +643,18 @@ class AutonomousTrader:
                 "candle_new_candidate_count": result.get(
                     "candle_intelligence", {}
                 ).get("new_candidate_count", 0),
+                "candle_pattern_evaluations": result.get(
+                    "candle_intelligence", {}
+                ).get("pattern_evaluations", []),
+                "candle_pattern_evaluation_counts": result.get(
+                    "candle_intelligence", {}
+                ).get("pattern_evaluation_counts", {}),
+                "candle_pattern_rejection_counts": result.get(
+                    "candle_intelligence", {}
+                ).get("pattern_rejection_counts", {}),
+                "candle_level_watches": result.get(
+                    "candle_intelligence", {}
+                ).get("level_watches", []),
                 "orders_submitted": False,
             }
 
