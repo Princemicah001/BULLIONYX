@@ -192,9 +192,9 @@ def test_inside_bar_false_breakout_must_close_inside_the_full_mother_range():
 def test_tweezer_top_is_recognised_as_a_book_reversal_family():
     stamp = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
     bars = [
-        _bar(stamp, open_price=3000.0, high=3010.0, low=2998.0, close=3008.0),
-        _bar(stamp + timedelta(hours=1), open_price=3008.0, high=3010.0, low=2998.0, close=3001.0),
-        _bar(stamp + timedelta(hours=2), open_price=3002.0, high=3007.0, low=2999.0, close=3000.0),
+        _bar(stamp, open_price=3001.0, high=3006.0, low=2998.0, close=3002.0),
+        _bar(stamp + timedelta(hours=1), open_price=3000.0, high=3010.0, low=2998.0, close=3008.0),
+        _bar(stamp + timedelta(hours=2), open_price=3008.0, high=3010.0, low=2998.0, close=3001.0),
     ]
     patterns = ci._patterns(bars, atr=6.0)
     assert any(
