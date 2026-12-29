@@ -1364,7 +1364,16 @@ class AutonomousTrader:
                 self.status.consecutive_errors = 0
                 self.status.broker_connected = True
                 self.status.cycles_completed += 1
-                self.status.last_cycle_at = datetime.now(timezone.utc).isoformat()
+                market_wait_at = datetime.now(timezone.utc)
+                self.status.last_cycle_at = market_wait_at.isoformat()
+                session_state = self.journal.get_state("ai_session_status", {})
+                if isinstance(session_state, dict) and session_state.get("active"):
+                    session_state.update({
+                        "analysis_cycles": self.status.cycles_completed,
+                        "last_cycle_at": market_wait_at.isoformat(),
+                        "last_status": f"Waiting for fresh XAUUSD market data: {wait_reason}",
+                    })
+                    self.journal.set_state("ai_session_status", session_state)
                 return {
                     "status": "waiting_for_market_data",
                     "symbol": "XAUUSD",
@@ -1529,6 +1538,14 @@ class AutonomousTrader:
                     cycle_summary["position_management"] = "still_active"
                     self.status.cycles_completed += 1
                     self.status.last_cycle_at = now.isoformat()
+                    session_state = self.journal.get_state("ai_session_status", {})
+                    if isinstance(session_state, dict) and session_state.get("active"):
+                        session_state.update({
+                            "analysis_cycles": self.status.cycles_completed,
+                            "last_cycle_at": now.isoformat(),
+                            "last_status": "Daily profit objective reached; position management remains active",
+                        })
+                        self.journal.set_state("ai_session_status", session_state)
                     return cycle_summary
 
             daily_loss = await self.journal.get_daily_loss_usd()
@@ -1605,8 +1622,12 @@ class AutonomousTrader:
 
             # Release a previous risk block as soon as the current live check passes.
             # The account-owner pause is deliberately independent.
-            if self.auto_execute and self.journal.get_state("ai_risk_pause_reason", None):
-                self.journal.set_state("ai_risk_pause_reason", None)
+            if self.auto_execute:
+                recovered_risk_reason = self.journal.get_state("ai_risk_pause_reason", None)
+                if recovered_risk_reason:
+                    self.journal.set_state("ai_risk_pause_reason", None)
+                    if self.status.last_error == str(recovered_risk_reason):
+                        self.status.last_error = None
 
             # A wide but fresh quote is not a market-data outage. Existing
             # XAUUSD positions have already passed through monitor_positions()
@@ -1622,6 +1643,17 @@ class AutonomousTrader:
                 cycle_summary["position_management"] = "still_active"
                 self.status.cycles_completed += 1
                 self.status.last_cycle_at = now.isoformat()
+                session_state = self.journal.get_state("ai_session_status", {})
+                if isinstance(session_state, dict) and session_state.get("active"):
+                    session_state.update({
+                        "analysis_cycles": self.status.cycles_completed,
+                        "last_cycle_at": now.isoformat(),
+                        "last_status": (
+                            f"Waiting for XAUUSD spread to normalize: "
+                            f"{self.status.spread_block_reason}"
+                        ),
+                    })
+                    self.journal.set_state("ai_session_status", session_state)
                 return cycle_summary
 
             # A user pause blocks new entries but deliberately keeps this
