@@ -83,11 +83,14 @@ def _install_conversion_helper(connection, helper_code, obtain):
     """
     bootstrap = f"exec({helper_code!r}, globals(), globals())"
     connection.execute(bootstrap)
-    helper = connection.eval("_mt5linux_to_plain")
-    if not callable(helper):
-        raise RuntimeError("The MT5 RPyC server did not expose _mt5linux_to_plain as a callable.")
+    # Evaluate the probe expression remotely. Passing a client-side dict as
+    # an argument would make RPyC expose it as a BaseNetref proxy; the converter
+    # recursively reconstructs tuples/lists and would then try to instantiate
+    # that proxy type (which requires RPyC's internal id_pack). A server-side
+    # literal exercises the conversion helper using native remote objects.
     probe = {"__bullionyx_probe__": [1, 2, {"ok": True}]}
-    converted = obtain(helper(probe))
+    probe_expression = "_mt5linux_to_plain({'__bullionyx_probe__': [1, 2, {'ok': True}]})"
+    converted = obtain(connection.eval(probe_expression))
     if converted != probe:
         raise RuntimeError("The MT5 RPyC conversion-helper round-trip returned unexpected data.")
 
