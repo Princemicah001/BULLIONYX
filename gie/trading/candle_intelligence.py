@@ -32,6 +32,7 @@ CANDLE_STRATEGY_CATALOG: dict[str, dict[str, str]] = {
         ("CB06_STAR_REVERSAL", "Book method: morning-star/evening-star reversal"),
         ("CB07_HARAMI_REVERSAL", "Book method: harami reversal at a key level"),
         ("CB08_RANGE_FALSE_BREAK", "Book method: range-boundary false-breakout rejection"),
+        ("CB09_DOJI_CONFIRMATION", "Book method: confirmed doji reversal at a key level"),
     )
     for timeframe in ENTRY_TIMEFRAMES
 }
@@ -175,6 +176,35 @@ def _patterns(bars: list[dict[str, Any]], atr: float | None) -> list[dict[str, A
     if previous_bull and bearish and current_top >= previous_top and current_bottom <= previous_bottom:
         found.append({"name": "bearish_engulfing", "family": "engulfing", "direction": "bearish",
                       "strength": min(1.0, body / previous_body), "description": "Bearish real body engulfs the prior bullish real body."})
+
+    # A doji is not directional on its own. Only the next completed candle
+    # crossing the doji's midpoint creates a directional confirmation signal.
+    if float(prior_shape["body_fraction"]) <= 0.10:
+        previous_range = max(previous["high"] - previous["low"], 1e-12)
+        previous_upper = previous["high"] - max(previous["open"], previous["close"])
+        previous_lower = min(previous["open"], previous["close"]) - previous["low"]
+        midpoint = (previous["high"] + previous["low"]) / 2.0
+        doji_name = (
+            "dragonfly_doji" if previous_lower / previous_range >= 0.60
+            and previous_upper / previous_range <= 0.15 else
+            "gravestone_doji" if previous_upper / previous_range >= 0.60
+            and previous_lower / previous_range <= 0.15 else
+            "doji"
+        )
+        if bullish and current["close"] > midpoint:
+            found.append({
+                "name": f"{doji_name}_bullish_confirmation",
+                "family": "doji_confirmation", "direction": "bullish",
+                "strength": min(1.0, (current["close"] - midpoint) / max(total, 1e-12)),
+                "description": f"A completed bullish candle closed above the midpoint of the preceding {doji_name}; confirmation is distinct from the doji itself.",
+            })
+        elif bearish and current["close"] < midpoint:
+            found.append({
+                "name": f"{doji_name}_bearish_confirmation",
+                "family": "doji_confirmation", "direction": "bearish",
+                "strength": min(1.0, (midpoint - current["close"]) / max(total, 1e-12)),
+                "description": f"A completed bearish candle closed below the midpoint of the preceding {doji_name}; confirmation is distinct from the doji itself.",
+            })
 
     if current["high"] < previous["high"] and current["low"] > previous["low"]:
         found.append({"name": "inside_bar", "family": "inside_bar", "direction": "neutral",
@@ -580,6 +610,7 @@ def _candidate_for(
         "three_candle_reversal": ("CB06_STAR_REVERSAL", "Book method: morning-star/evening-star reversal"),
         "harami": ("CB07_HARAMI_REVERSAL", "Book method: harami reversal at a key level"),
         "false_breakout": ("CB08_RANGE_FALSE_BREAK", "Book method: range-boundary false-breakout rejection"),
+        "doji_confirmation": ("CB09_DOJI_CONFIRMATION", "Book method: confirmed doji reversal at a key level"),
     }
 
     def record(pattern: dict[str, Any], state: str, reason_code: str, reason: str,
