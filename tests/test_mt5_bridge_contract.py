@@ -439,6 +439,35 @@ async def test_isolated_mt5_quote_restarts_manager_owned_terminal_only_when_term
 
 
 @pytest.mark.asyncio
+async def test_concurrent_stale_quote_recovery_requests_coalesce_into_one_worker_restart():
+    broker = MT5Broker(demo_only=True, process_isolated=True)
+    restarts = 0
+
+    def terminate_agent():
+        broker._connected = False
+        broker._agent_process = None
+        broker._agent_connection = None
+
+    async def start_agent_locked():
+        nonlocal restarts
+        restarts += 1
+        broker._connected = True
+        broker._agent_process = SimpleNamespace(is_alive=lambda: True)
+
+    broker._terminate_agent = terminate_agent
+    broker._start_agent_locked = start_agent_locked
+    try:
+        assert await broker._restart_agent_for_stale_quote("XAUUSD") is True
+        # A concurrent caller that observed the same stale tick must not restart
+        # the newly-created worker again within the coalescing window.
+        assert await broker._restart_agent_for_stale_quote("XAUUSD") is False
+        assert restarts == 1
+    finally:
+        broker._agent_process = None
+        broker._executor.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
 async def test_isolated_mt5_quote_reconnects_after_rpc_worker_loss():
     broker = MT5Broker(demo_only=True, process_isolated=True)
     broker._connected = False
