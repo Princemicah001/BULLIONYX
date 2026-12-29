@@ -508,6 +508,34 @@ def test_s14_does_not_repeat_daily_entry_while_breakout_persists(monkeypatch):
     assert not any(item["strategy_id"] == "S14" for item in continued)
 
 
+def test_s20_detects_handle_rejection_without_ten_day_no_touch_or_extreme_rsi(monkeypatch):
+    now = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
+    h1 = [
+        _bar(
+            now - timedelta(hours=35 - index),
+            open_price=3000.0, high=3002.0, low=2998.0, close=3001.0,
+        )
+        for index in range(34)
+    ]
+    h1.append(_bar(
+        now - timedelta(hours=1),
+        open_price=3001.0, high=3006.0, low=2990.0, close=3005.0,
+    ))
+    monkeypatch.setattr(brain, "_atr", lambda bars, period=14: 10.0)
+    monkeypatch.setattr(
+        brain, "_rsi",
+        lambda values, n=14: 49.0 if len(values) == 34 else 50.0,
+    )
+
+    detected, _ = brain._detect(
+        {"H1": h1}, now, spread=0.10, max_scalp_spread=0.20
+    )
+    candidate = next(item for item in detected if item["strategy_id"] == "S20")
+    assert candidate["direction"] == "buy"
+    assert candidate["trigger_level"] == 3000.0
+    assert "RSI was recovering" in candidate["rationale"]
+
+
 def test_s20_first_touch_event_is_deduplicated_for_the_daily_session(monkeypatch):
     now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
     h1 = [
