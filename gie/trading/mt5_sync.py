@@ -619,6 +619,9 @@ class MT5TradeSynchronizer:
                 await self.journal.update(record)
             else:
                 record.metadata = record.metadata or {}
+                was_already_flagged_needs_review = (
+                    record.metadata.get("mt5_reconciliation_status") == "needs_review"
+                )
                 record.status = TradeStatus.CLOSED
                 if record.closed_at is None or record.metadata.get("mt5_reconciliation_status") != "needs_review":
                     record.closed_at = now
@@ -674,11 +677,14 @@ class MT5TradeSynchronizer:
                         "and no matching closing deal has been confirmed."
                     ),
                 })
-                log.error(
+                message = (
                     "MT5 position %s is absent from live positions but has no closing deal; "
-                    "journal row %s closed as needs_review with NULL P&L.",
-                    record.broker_position_ticket, record.trade_id,
+                    "journal row %s remains needs_review with NULL P&L."
                 )
+                if was_already_flagged_needs_review:
+                    log.debug(message, record.broker_position_ticket, record.trade_id)
+                else:
+                    log.warning(message, record.broker_position_ticket, record.trade_id)
 
         snapshot = _account_snapshot(account)
         baseline = self.journal.get_state("mt5_sync_initial_equity", None)
