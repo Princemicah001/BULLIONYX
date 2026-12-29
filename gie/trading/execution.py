@@ -685,25 +685,33 @@ class ExecutionEngine:
                 record.metadata["price_current"] = pos.price_current
                 record.metadata["swap"] = pos.swap
 
-                if (
-                    market_quote is not None
-                    and self._is_strategy_radar_managed(record)
-                    and bool(getattr(self.settings, "autonomous_demo_take_profit_capture_enabled", True))
-                ):
-                    capture_reason = self._target_approach_reversal_reason(
+                if market_quote is not None and self._is_strategy_radar_managed(record):
+                    # Bring older radar trades onto the same timeframe target
+                    # horizon used for new proposals. This shortens legacy 3R
+                    # targets where appropriate without widening any nearer TP.
+                    target_update = await self._apply_strategy_target_horizon(
                         pos, record, market_quote
                     )
-                    if capture_reason:
-                        try:
-                            closed = await self.close_position(record.trade_id, reason=capture_reason)
-                            if closed:
-                                updated_or_closed.append(closed)
-                                continue
-                        except Exception as exc:
-                            log.warning(
-                                "Near-target profit capture failed for XAUUSD ticket=%s: %s",
-                                pos.ticket, exc,
-                            )
+                    if target_update:
+                        updated_or_closed.append(target_update)
+                        if target_update.status == TradeStatus.CLOSED:
+                            continue
+
+                    if bool(getattr(self.settings, "autonomous_demo_take_profit_capture_enabled", True)):
+                        capture_reason = self._target_approach_reversal_reason(
+                            pos, record, market_quote
+                        )
+                        if capture_reason:
+                            try:
+                                closed = await self.close_position(record.trade_id, reason=capture_reason)
+                                if closed:
+                                    updated_or_closed.append(closed)
+                                    continue
+                            except Exception as exc:
+                                log.warning(
+                                    "Near-target profit capture failed for XAUUSD ticket=%s: %s",
+                                    pos.ticket, exc,
+                                )
 
                 # Max hold time exit for SCALP positions
                 setup_type = str(record.metadata.get("setup_type") or "setup")
@@ -744,6 +752,101 @@ class ExecutionEngine:
         finally:
             if not already_connected:
                 await self.broker.disconnect()
+
+    async def _apply_strategy_target_horizon(self, pos, record: TradeRecord, quote) -> TradeRecord | None:
+        """Tighten an older strategy-radar TP to the current timeframe horizon.
+
+        This only moves a TP closer. If the recalculated target is already
+        traded through, the position is closed at the current broker quote
+        rather than waiting for a target now behind price.
+        """
+        meta = record.metadata or {}
+        timeframe = str(meta.get("timeframe") or "H1").upper()
+        defaults = {"M5": 1.50, "M15": 1.75, "H1": 2.00, "H4": 2.50}
+        try:
+            target_cap = float(getattr(
+                self.settings,
+                f"autonomous_demo_target_rr_{timeframe.lower()}",
+                defaults.get(timeframe, 2.00),
+            ))
+        except (TypeError, ValueError):
+            target_cap = defaults.get(timeframe, 2.00)
+        if not math.isfinite(target_cap) or target_cap <= 0:
+            return None
+
+        entry = float(record.entry_price or pos.price_open or 0.0)
+        stop = float(meta.get("initial_stop_loss") or record.stop_loss or pos.sl or 0.0)
+        risk = float(meta.get("initial_risk_distance") or abs(entry - stop))
+        old_target = float(record.take_profit or pos.tp or 0.0)
+        if not all(math.isfinite(value) and value > 0 for value in (entry, risk, old_target)):
+            return None
+        direction = str(getattr(record.direction, "value", record.direction)).casefold()
+        if direction == "buy":
+            if old_target <= entry:
+                return None
+        elif direction == "sell":
+            if old_target >= entry:
+                return None
+        else:
+            return None
+
+        current_rr = abs(old_target - entry) / risk
+        if current_rr <= target_cap + 1e-6:
+            return None
+
+        digits = max(0, int(meta.get("digits") or 2))
+        new_target = round(
+            entry + risk * target_cap if direction == "buy"
+            else entry - risk * target_cap,
+            digits,
+        )
+        current_exit_quote = float(quote.bid if direction == "buy" else quote.ask)
+        crossed = (
+            current_exit_quote >= new_target
+            if direction == "buy"
+            else current_exit_quote <= new_target
+        )
+        if crossed:
+            try:
+                closed = await self.close_position(
+                    record.trade_id,
+                    reason="timeframe_target_already_reached_after_target_recalibration",
+                )
+                return closed
+            except Exception as exc:
+                log.warning(
+                    "Could not capture already-reached recalibrated TP for ticket=%s: %s",
+                    pos.ticket, exc,
+                )
+                return None
+
+        try:
+            updated = await self.broker.modify_position(
+                pos.ticket,
+                stop_loss=pos.sl,
+                take_profit=new_target,
+            )
+        except BrokerError as exc:
+            log.warning(
+                "Could not tighten legacy radar TP for ticket=%s from %.2f to %.2f: %s",
+                pos.ticket, old_target, new_target, exc,
+            )
+            return None
+
+        record.take_profit = float(updated.tp if getattr(updated, "tp", None) is not None else new_target)
+        pos.tp = record.take_profit
+        meta.update({
+            "previous_take_profit_before_horizon_cap": old_target,
+            "target_horizon_cap_r": target_cap,
+            "target_horizon_adjusted_at": datetime.now(timezone.utc).isoformat(),
+            "target_horizon_adjusted": True,
+        })
+        await self.journal.update(record)
+        log.info(
+            "Adjusted legacy XAUUSD radar TP: ticket=%s timeframe=%s %.2fR -> %.2fR (%.2f -> %.2f)",
+            pos.ticket, timeframe, current_rr, target_cap, old_target, record.take_profit,
+        )
+        return record
 
     @staticmethod
     def _is_strategy_radar_managed(record: TradeRecord) -> bool:
