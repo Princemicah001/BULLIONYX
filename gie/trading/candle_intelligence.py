@@ -33,6 +33,8 @@ CANDLE_STRATEGY_CATALOG: dict[str, dict[str, str]] = {
         ("CB07_HARAMI_REVERSAL", "Book method: harami reversal at a key level"),
         ("CB08_RANGE_FALSE_BREAK", "Book method: range-boundary false-breakout rejection"),
         ("CB09_DOJI_CONFIRMATION", "Book method: confirmed doji reversal at a key level"),
+        ("CB10_OUTSIDE_BAR", "Book method: outside-bar reversal/continuation at a key level"),
+        ("CB11_RANGE_BREAKOUT", "Book method: completed 20-bar range breakout with trend confirmation"),
     )
     for timeframe in ENTRY_TIMEFRAMES
 }
@@ -611,6 +613,8 @@ def _candidate_for(
         "harami": ("CB07_HARAMI_REVERSAL", "Book method: harami reversal at a key level"),
         "false_breakout": ("CB08_RANGE_FALSE_BREAK", "Book method: range-boundary false-breakout rejection"),
         "doji_confirmation": ("CB09_DOJI_CONFIRMATION", "Book method: confirmed doji reversal at a key level"),
+        "outside_bar": ("CB10_OUTSIDE_BAR", "Book method: outside-bar reversal/continuation at a key level"),
+        "range_breakout": ("CB11_RANGE_BREAKOUT", "Book method: completed 20-bar range breakout with trend confirmation"),
     }
 
     def record(pattern: dict[str, Any], state: str, reason_code: str, reason: str,
@@ -640,6 +644,20 @@ def _candidate_for(
                 "Inside-bar compression detected; waiting for a completed close beyond the mother-bar high or low.",
                 trigger_up=pattern.get("mother_high"),
                 trigger_down=pattern.get("mother_low"),
+            )
+            continue
+        if family == "momentum_sequence":
+            record(
+                pattern, "ARMED", "WAITING_FOR_PULLBACK_OR_LEVEL",
+                "A directional candle sequence is present; waiting for a pullback, key-level interaction or a separate completed entry pattern.",
+            )
+            continue
+        if family == "indecision" or (
+            family == "outside_bar" and direction not in {"bullish", "bearish"}
+        ):
+            record(
+                pattern, "ARMED", "WAITING_FOR_DIRECTIONAL_CONFIRMATION",
+                "The observed candle is non-directional; waiting for a completed confirmation candle before evaluating an entry.",
             )
             continue
         if direction not in {"bullish", "bearish"}:
@@ -681,15 +699,18 @@ def _candidate_for(
             and context.get("pullback_fraction") is not None
             and 0.15 <= float(context["pullback_fraction"]) <= 0.70
         )
-        inside_breakout = family == "inside_bar_breakout" and context.get("trend") == direction
+        directional_breakout = (
+            family in {"inside_bar_breakout", "range_breakout"}
+            and context.get("trend") == direction
+        )
 
-        if context.get("regime") == "choppy" and not (at_level or inside_breakout):
+        if context.get("regime") == "choppy" and not (at_level or directional_breakout):
             record(
                 pattern, "REJECTED", "CHOPPY_MID_RANGE",
                 "The formation is inside a choppy range rather than at a confirmed range boundary; boundary reversals remain eligible.",
             )
             continue
-        if not at_level and not continuation and not inside_breakout:
+        if not at_level and not continuation and not directional_breakout:
             record(
                 pattern, "REJECTED", "NO_KEY_LEVEL",
                 "The completed formation is not at support, resistance, a confirmed trendline/Fibonacci confluence, or a qualifying trend continuation.",
