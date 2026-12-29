@@ -159,6 +159,14 @@ def _advance_shadow_legs(
     else:
         exit_reason = "mixed_leg_exits"
 
+    item["max_favourable_r"] = round(max(
+        [float(item.get("max_favourable_r", 0.0))]
+        + [float(leg.get("max_favourable_r", 0.0)) for leg in valid_legs]
+    ), 5)
+    item["max_adverse_r"] = round(max(
+        [float(item.get("max_adverse_r", 0.0))]
+        + [float(leg.get("max_adverse_r", 0.0)) for leg in valid_legs]
+    ), 5)
     completed = {
         **item,
         "status": "closed",
@@ -344,8 +352,13 @@ def advance_strategy_outcomes(
                 seen.append(event_key)
                 seen_set.add(event_key)
                 continue
-            expiry_at = source_at + timedelta(
-                seconds=SIGNAL_MAX_AGE_SECONDS.get(timeframe, 2 * bar_seconds)
+            shadow_hold_seconds = _finite(candidate.get("shadow_max_hold_seconds"))
+            expiry_at = (
+                current + timedelta(seconds=max(60.0, shadow_hold_seconds))
+                if shadow_hold_seconds is not None and shadow_hold_seconds > 0
+                else source_at + timedelta(
+                    seconds=SIGNAL_MAX_AGE_SECONDS.get(timeframe, 2 * bar_seconds)
+                )
             )
             if current >= expiry_at:
                 expired_signals += 1
