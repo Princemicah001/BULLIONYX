@@ -585,10 +585,18 @@ def evaluate_s27(
                 if held:
                     post = list(cycle.get("post_rejection_bars") or [])
                     post.append(bar)
+                    stop_pivot = _pivot(
+                        m15_bars,
+                        "low" if direction == "buy" else "high",
+                    )
                     structural_stop = (
-                        min(float(item["low"]) for item in post)
-                        if direction == "buy"
-                        else max(float(item["high"]) for item in post)
+                        float(stop_pivot["price"])
+                        if stop_pivot is not None
+                        else (
+                            min(float(item["low"]) for item in post)
+                            if direction == "buy"
+                            else max(float(item["high"]) for item in post)
+                        )
                     )
                     entry = float(bar["close"])
                     target = float(cycle["fib_0"])
