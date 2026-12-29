@@ -831,6 +831,22 @@ class AutonomousTrader:
             "mt5 history sync timestamp is invalid",
         ))
 
+    @staticmethod
+    def _is_retryable_market_execution_rejection(reason: str | None) -> bool:
+        """Retry a fresh radar event only when the adapter confirms no order was executed."""
+        text = str(reason or "").casefold()
+        return any(marker in text for marker in (
+            "slippage ",
+            "final mt5 spread",
+            "spread points exceeds",
+            "quote is stale",
+            "tick is stale",
+            "tick timestamp is",
+            "fresh xauusd quote unavailable",
+            "order_send was not called",
+            "no order was sent",
+        ))
+
     async def _execute_strategy_radar_candidates(
         self,
         account,
@@ -975,9 +991,9 @@ class AutonomousTrader:
                 continue
             seen_event_keys.add(event_key)
 
-            # A history-health rejection can be retried only while the original
-            # completed-bar event remains fresh. Any started/uncertain submission
-            # remains locked and is never blindly replayed.
+            # A confirmed no-send market/sync rejection may be retried only
+            # while the original completed-bar event remains fresh. Any
+            # started/uncertain broker submission remains permanently locked.
             previous_attempt = event_history.get(event_key)
             if previous_attempt is not None:
                 if not isinstance(previous_attempt, dict):
@@ -986,12 +1002,16 @@ class AutonomousTrader:
                 previous_reason = str(previous_attempt.get("rejection_reason") or "")
                 prior_transient_block = (
                     previous_status in {
+                        "waiting_for_market_reprice",
                         "waiting_for_mt5_history_sync",
                         "waiting_for_position_capacity",
                     }
                     or (
                         previous_status == "rejected_risk"
-                        and self._is_retryable_mt5_sync_rejection(previous_reason)
+                        and (
+                            self._is_retryable_mt5_sync_rejection(previous_reason)
+                            or self._is_retryable_market_execution_rejection(previous_reason)
+                        )
                     )
                 )
                 if not prior_transient_block:
@@ -1210,6 +1230,10 @@ class AutonomousTrader:
                 record.status != TradeStatus.OPEN
                 and self._is_retryable_mt5_sync_rejection(record.rejection_reason)
             )
+            market_retryable = (
+                record.status != TradeStatus.OPEN
+                and self._is_retryable_market_execution_rejection(record.rejection_reason)
+            )
             capacity_retryable = (
                 record.status == TradeStatus.CANCELLED
                 and "execution capacity is already reserved"
@@ -1222,14 +1246,22 @@ class AutonomousTrader:
                     else (
                         "waiting_for_position_capacity"
                         if capacity_retryable
-                        else ("opened" if record.status == TradeStatus.OPEN else record.status.value)
+                        else (
+                            "waiting_for_market_reprice"
+                            if market_retryable
+                            else ("opened" if record.status == TradeStatus.OPEN else record.status.value)
+                        )
                     )
                 ),
                 "attempted_at": now.isoformat(),
                 "retry_after_at": (
                     (now + timedelta(seconds=60)).isoformat()
                     if sync_retryable
-                    else ((now + timedelta(seconds=1)).isoformat() if capacity_retryable else None)
+                    else (
+                        (now + timedelta(seconds=1)).isoformat()
+                        if capacity_retryable
+                        else ((now + timedelta(seconds=10)).isoformat() if market_retryable else None)
+                    )
                 ),
                 "strategy_id": candidate.get("strategy_id"),
                 "proposal_id": proposal.proposal_id,
