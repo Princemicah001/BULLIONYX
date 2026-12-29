@@ -230,6 +230,7 @@ def _new_daily_cycle(d1: list[dict[str, Any]]) -> dict[str, Any] | None:
         "direction": direction,
         "phase": "WAIT_REJECTION",
         "breakout_at": breakout_at.isoformat(),
+        "ready_after": (breakout_at + timedelta(days=1)).isoformat(),
         "origin_swing_at": origin["time"].isoformat(),
         "origin_swing_price": round(float(origin["price"]), 5),
         "breakout_high": round(float(breakout["high"]), 5),
@@ -303,7 +304,7 @@ def evaluate_s27(
             )
             if crossed:
                 cycle["phase"] = "WAIT_LIMIT_FILL"
-                cycle["limit_armed_at"] = bar["time"].isoformat()
+                cycle["limit_armed_at"] = (bar["time"] + timedelta(days=1)).isoformat()
                 cycle["pending_touch"] = None
                 break
 
@@ -373,9 +374,11 @@ def evaluate_s27(
     # Process each newly completed M15 candle once. State is retained in the
     # journal-backed strategy radar between polls and process restarts.
     last_processed = _stamp(cycle.get("last_processed_m15_at"))
+    ready_after = _stamp(cycle.get("ready_after"))
     new_bars = [
         bar for bar in m15_bars
-        if last_processed is None or bar["time"] > last_processed
+        if (last_processed is None or bar["time"] > last_processed)
+        and (ready_after is None or bar["time"] > ready_after)
     ]
     for bar in new_bars:
         level = float(cycle["fib_075"])
