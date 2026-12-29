@@ -179,6 +179,7 @@ def _patterns(bars: list[dict[str, Any]], atr: float | None) -> list[dict[str, A
     if current["high"] < previous["high"] and current["low"] > previous["low"]:
         found.append({"name": "inside_bar", "family": "inside_bar", "direction": "neutral",
                       "strength": 1.0 - total / max(previous["high"] - previous["low"], 1e-12),
+                      "mother_high": previous["high"], "mother_low": previous["low"],
                       "description": "Current range is contained inside the preceding mother bar."})
 
     # Inside-bar false-breakout: the middle candle is the inside bar and the
