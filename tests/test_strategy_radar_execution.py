@@ -1203,3 +1203,126 @@ def test_risk_engine_does_not_enforce_position_count_when_demo_limits_are_zero()
     assert checked.passed, checked.violations
     assert checked.open_positions_count == 8
     assert checked.max_positions == 0
+
+
+def test_runner_reprices_fresh_radar_event_after_confirmed_slippage_rejection(monkeypatch):
+    now = datetime.now(timezone.utc)
+    candidate = _candidate()
+    candidate["source_bar_at"] = now.isoformat()
+    candidate["event_key"] = "S04|sell|H1|market-reprice|TRIGGERED"
+    brain = {
+        "candidates": [candidate],
+        "data_coverage": {"H1": {"ready": True}},
+        "scanner_health": {
+            "status": "healthy",
+            "last_scan_at": now.isoformat(),
+            "last_fetch_at": {"H1": now.isoformat()},
+        },
+    }
+
+    class MemoryJournal:
+        def __init__(self):
+            self.state = {"xau_strategy_brain_state": brain}
+
+        def get_state(self, key, default=None):
+            return self.state.get(key, default)
+
+        def set_state(self, key, value):
+            self.state[key] = value
+
+        def account_state_key(self, prefix, account):
+            return f"{prefix}:account:{account.login}"
+
+        def save_proposal(self, proposal):
+            self.state[f"proposal:{proposal.proposal_id}"] = proposal
+
+    class FakeBroker:
+        current_time = now
+
+        async def get_positions(self, symbol=None):
+            return []
+
+        async def get_orders(self, symbol=None):
+            return []
+
+        async def get_account(self):
+            return _demo_account()
+
+        async def get_price(self, symbol):
+            return BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, self.current_time)
+
+        async def get_instrument_spec(self, symbol):
+            return _spec()
+
+    class FakeExecution:
+        def __init__(self):
+            self.calls = 0
+
+        async def execute_proposal(self, proposal, account, daily_loss_usd):
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    trade_id="no-fill-1",
+                    symbol="XAUUSD",
+                    direction=TradeDirection.SELL,
+                    status=TradeStatus.REJECTED_RISK,
+                    entry_price=proposal.entry_price,
+                    stop_loss=proposal.stop_loss,
+                    take_profit=proposal.take_profit,
+                    position_size_lots=proposal.position_size_lots,
+                    risk_amount_usd=proposal.risk_amount_usd,
+                    broker_order_id=None,
+                    rejection_reason=(
+                        "Slippage 68.0 adverse points exceeds maximum 10.0; "
+                        "No order was sent."
+                    ),
+                )
+            return SimpleNamespace(
+                trade_id="opened-after-reprice",
+                symbol="XAUUSD",
+                direction=TradeDirection.SELL,
+                status=TradeStatus.OPEN,
+                entry_price=proposal.entry_price,
+                stop_loss=proposal.stop_loss,
+                take_profit=proposal.take_profit,
+                position_size_lots=proposal.position_size_lots,
+                risk_amount_usd=proposal.risk_amount_usd,
+                broker_order_id="99002",
+                rejection_reason=None,
+            )
+
+    monkeypatch.setattr("gie.trading.runner.record_activity", lambda *args, **kwargs: None)
+    trader = object.__new__(AutonomousTrader)
+    trader.settings = _settings()
+    trader.journal = MemoryJournal()
+    trader.broker = FakeBroker()
+    trader.execution = FakeExecution()
+    trader.status = RunnerStatus()
+    trader.poll_seconds = 1.0
+
+    async def attempt(at):
+        trader.broker.current_time = at
+        return await trader._execute_strategy_radar_candidates(
+            account=_demo_account(),
+            daily_loss_usd=0.0,
+            now=at,
+            cycle_summary={"proposals": [], "executions": []},
+        )
+
+    first = asyncio.run(attempt(now))
+    assert first["status"] == "candidate_rejected"
+    assert first["executions"][0]["status"] == TradeStatus.REJECTED_RISK.value
+    events = trader.journal.get_state("xau_strategy_brain_execution_events:account:8139")
+    assert events[candidate["event_key"]]["status"] == "waiting_for_market_reprice"
+    assert trader.execution.calls == 1
+
+    too_early = asyncio.run(attempt(now + timedelta(seconds=5)))
+    assert too_early["status"] == "no_fresh_unattempted_trigger"
+    assert trader.execution.calls == 1
+
+    retried = asyncio.run(attempt(now + timedelta(seconds=11)))
+    assert retried["status"] == "opened"
+    assert retried["orders_submitted"] is True
+    assert trader.execution.calls == 2
+    events = trader.journal.get_state("xau_strategy_brain_execution_events:account:8139")
+    assert events[candidate["event_key"]]["status"] == "opened"
