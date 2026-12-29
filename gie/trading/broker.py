@@ -723,6 +723,7 @@ class MT5Broker(Broker):
         self._agent_stale_recovery_failures = 0
         self._agent_stale_recovery_retry_after = 0.0
         self._last_local_bridge_restart_monotonic = 0.0
+        self._last_local_stack_restart_monotonic = 0.0
         self._agent_config = {
             "symbol": self.symbol, "login": self.login, "password": self.password,
             "server": self.server, "path": self.path,
@@ -820,6 +821,51 @@ class MT5Broker(Broker):
                     process.join(timeout=0)
             except Exception as exc:
                 log.debug("MT5 agent cleanup warning: %s", exc)
+
+    async def _restart_local_mt5linux_managed_stack(self) -> bool:
+        """Last-resort restart of only BULLIONYX-owned terminal/bridge processes.
+
+        This is called only after MT5 itself reports terminal_info.connected=false.
+        The bridge manager verifies process-group ownership before signalling;
+        an externally managed terminal or server is left untouched.
+        """
+        host = str(self.mt5linux_host or "").strip().casefold()
+        if not self.demo_only or host not in {"localhost", "127.0.0.1", "::1"}:
+            return False
+        now = time.monotonic()
+        if now - self._last_local_stack_restart_monotonic < 300.0:
+            return False
+        manager = Path(__file__).resolve().parents[2] / "scripts" / "mt5_bridge.py"
+        if not manager.is_file():
+            return False
+        self._last_local_stack_restart_monotonic = now
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(manager),
+            "restart-managed",
+            cwd=str(manager.parent.parent),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            output, _ = await asyncio.wait_for(
+                process.communicate(),
+                timeout=max(75.0, self.connect_timeout_seconds + 30.0),
+            )
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            log.warning("Managed MT5 terminal/bridge restart command timed out")
+            return False
+        detail = output.decode(errors="replace")[-1500:] if output else ""
+        if process.returncode != 0:
+            log.warning(
+                "Managed MT5 terminal/bridge restart failed (exit=%s): %s",
+                process.returncode, detail,
+            )
+            return False
+        log.warning("Restarted manager-owned MT5 terminal/bridge after terminal disconnect: %s", detail.strip())
+        return True
 
     async def _restart_local_mt5linux_bridge_server(self) -> bool:
         """Restart a failed loopback RPyC service without closing MT5 terminal.
@@ -1346,12 +1392,40 @@ class MT5Broker(Broker):
                                 bridge_restarted = await self._restart_local_mt5linux_bridge_server()
                                 if bridge_restarted:
                                     agent_restarted = await self._restart_agent_for_stale_quote(symbol)
-                                    if agent_restarted:
-                                        price = await self._agent_call("get_price", symbol)
-                                    else:
+                                    if not agent_restarted:
                                         raise retry_error
+                                    try:
+                                        price = await self._agent_call("get_price", symbol)
+                                    except BrokerError as service_retry_error:
+                                        service_message = str(service_retry_error).casefold()
+                                        if "quote is stale" not in service_message and "tick is stale" not in service_message:
+                                            raise
+                                        # Only restart the terminal if MT5 itself
+                                        # reports that its broker connection is down.
+                                        terminal_status = await self._agent_call("get_terminal_status")
+                                        if bool((terminal_status or {}).get("connected")):
+                                            raise service_retry_error
+                                        stack_restarted = await self._restart_local_mt5linux_managed_stack()
+                                        if not stack_restarted:
+                                            raise service_retry_error
+                                        terminal_agent_restarted = await self._restart_agent_for_stale_quote(symbol)
+                                        if not terminal_agent_restarted:
+                                            raise service_retry_error
+                                        price = await self._agent_call("get_price", symbol)
                                 else:
-                                    raise retry_error
+                                    # The terminal status can still reveal a lost
+                                    # broker session even when the bridge process is
+                                    # externally managed and cannot be restarted here.
+                                    terminal_status = await self._agent_call("get_terminal_status")
+                                    if bool((terminal_status or {}).get("connected")):
+                                        raise retry_error
+                                    stack_restarted = await self._restart_local_mt5linux_managed_stack()
+                                    if not stack_restarted:
+                                        raise retry_error
+                                    terminal_agent_restarted = await self._restart_agent_for_stale_quote(symbol)
+                                    if not terminal_agent_restarted:
+                                        raise retry_error
+                                    price = await self._agent_call("get_price", symbol)
                             except BrokerError:
                                 self._mark_stale_quote_recovery_failed()
                                 raise
