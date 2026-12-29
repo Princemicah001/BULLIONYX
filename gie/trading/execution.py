@@ -14,7 +14,13 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from ..config import get_settings
-from .broker import Broker, BrokerError, MT5Broker
+from .broker import (
+    Broker,
+    BrokerError,
+    BrokerOrderNotExecuted,
+    MT5Broker,
+    adverse_slippage_points,
+)
 from .journal import TradeJournal
 from .risk import RiskEngine
 from .strategy_performance import extract_strategy_ids
@@ -370,7 +376,12 @@ class ExecutionEngine:
             # Measure the proposal against the latest executable side of the quote.
             live_exec_price = live_price.ask if proposal.direction == TradeDirection.BUY else live_price.bid
             if proposal.entry_price is not None and spec.point > 0:
-                proposal.slippage_points = round(abs(live_exec_price - proposal.entry_price) / spec.point, 2)
+                proposal.slippage_points = adverse_slippage_points(
+                    proposal.direction,
+                    float(proposal.entry_price),
+                    live_exec_price,
+                    float(spec.point),
+                )
                 if proposal.slippage_points > float(self.settings.max_slippage_points):
                     details = {
                         "expected_price": float(proposal.entry_price),
@@ -386,7 +397,7 @@ class ExecutionEngine:
                         f"{float(self.settings.max_slippage_points):.1f}; no order was sent."
                     )
                     log.warning(
-                        "XAUUSD entry rejected for slippage: expected_price=%.5f "
+                        "XAUUSD entry rejected for adverse slippage: expected_price=%.5f "
                         "live_bid=%.5f live_ask=%.5f tick_time=%s spread_price=%.5f "
                         "spread_points=%.1f slippage_points=%.1f maximum=%.1f",
                         proposal.entry_price, live_price.bid, live_price.ask,
@@ -557,6 +568,37 @@ class ExecutionEngine:
                 order.ticket, proposal.direction.value, filled_volume, requested_volume,
                 order.price_open, record.stop_loss, record.take_profit, order.state,
             )
+            return record
+        except BrokerOrderNotExecuted as exc:
+            # The MT5 adapter has positively established that order_send was
+            # not executed (or MT5 returned a definitive rejection). This is
+            # retryable after fresh market/account validation, not an uncertain fill.
+            reason = str(exc)
+            log.warning(
+                "MT5 confirmed no execution for proposal %s: %s",
+                proposal.proposal_id,
+                reason,
+            )
+            proposal.status = TradeStatus.REJECTED_RISK
+            proposal.rejection_reason = reason
+            self.journal.save_proposal(proposal)
+            record = self._make_record(
+                proposal,
+                status=TradeStatus.REJECTED_RISK,
+                rejection_reason=reason,
+                extra_meta={
+                    "execution_outcome_uncertain": False,
+                    "broker_order_sent": False,
+                    "retry_requires_fresh_quote_and_risk_recheck": True,
+                },
+            )
+            await self.journal.write(record)
+            self.journal.finish_execution_claim(
+                proposal.proposal_id,
+                "rejected_before_execution",
+                {"error": reason, "broker_order_sent": False},
+            )
+            self.journal.release_execution_symbol(proposal.proposal_id)
             return record
         except Exception as exc:
             log.exception("Order execution failed for proposal %s", proposal.proposal_id)
