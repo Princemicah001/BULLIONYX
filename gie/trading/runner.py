@@ -477,6 +477,7 @@ class AutonomousTrader:
                     "event_key": evaluation.get("event_key"),
                     "evaluation_key": evaluation_key,
                     "direction": evaluation.get("direction"),
+                    "reason_code": evaluation.get("reason_code"),
                     "reason": evaluation.get("reason"),
                 }
                 new_evaluation_events.append(event)
