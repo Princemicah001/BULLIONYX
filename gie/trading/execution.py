@@ -780,7 +780,9 @@ class ExecutionEngine:
         entry = float(record.entry_price or pos.price_open or 0.0)
         stop = float(meta.get("initial_stop_loss") or record.stop_loss or pos.sl or 0.0)
         risk = float(meta.get("initial_risk_distance") or abs(entry - stop))
-        old_target = float(record.take_profit or pos.tp or 0.0)
+        # The live broker-side TP is authoritative; never widen a manual
+        # tightening merely because the journal contains an older, farther TP.
+        old_target = float(pos.tp or record.take_profit or 0.0)
         if not all(math.isfinite(value) and value > 0 for value in (entry, risk, old_target)):
             return None
         direction = str(getattr(record.direction, "value", record.direction)).casefold()
@@ -874,7 +876,7 @@ class ExecutionEngine:
         if not bool(meta.get("strategy_radar_managed")):
             return None
         entry = float(record.entry_price or pos.price_open or 0.0)
-        target = float(record.take_profit or pos.tp or 0.0)
+        target = float(pos.tp or record.take_profit or 0.0)
         risk = float(meta.get("initial_risk_distance") or abs(entry - float(record.stop_loss or pos.sl or 0.0)))
         if not all(math.isfinite(value) and value > 0 for value in (entry, target, risk)):
             return None
