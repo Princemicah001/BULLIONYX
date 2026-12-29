@@ -717,6 +717,9 @@ class MT5Broker(Broker):
         self._agent_connection = None
         self._agent_lock = asyncio.Lock()
         self._agent_start_lock = asyncio.Lock()
+        self._agent_recovery_lock = asyncio.Lock()
+        self._agent_stale_recovery_failures = 0
+        self._agent_stale_recovery_retry_after = 0.0
         self._agent_config = {
             "symbol": self.symbol, "login": self.login, "password": self.password,
             "server": self.server, "path": self.path,
@@ -814,6 +817,54 @@ class MT5Broker(Broker):
                     process.join(timeout=0)
             except Exception as exc:
                 log.debug("MT5 agent cleanup warning: %s", exc)
+
+    async def _restart_agent_for_stale_quote(self, symbol: str) -> bool:
+        """Rebuild the isolated MT5 client after a frozen/stale quote.
+
+        A terminal/account heartbeat can remain healthy while its market-data
+        subscription stops advancing (for example after laptop sleep or a
+        network interruption). Recreating only the supervised Python client
+        forces MT5 initialize + symbol selection again without blindly
+        restarting the user's Wine terminal. Retries use bounded backoff so a
+        legitimately closed market cannot cause a process-restart loop.
+        """
+        if not self.process_isolated:
+            return False
+        async with self._agent_recovery_lock:
+            now = time.monotonic()
+            if now < self._agent_stale_recovery_retry_after:
+                return False
+            async with self._agent_start_lock:
+                async with self._agent_lock:
+                    self._terminate_agent()
+                    try:
+                        await self._start_agent_locked()
+                    except Exception:
+                        self._agent_stale_recovery_failures += 1
+                        delay = min(
+                            120.0,
+                            15.0 * (2 ** min(self._agent_stale_recovery_failures - 1, 3)),
+                        )
+                        self._agent_stale_recovery_retry_after = time.monotonic() + delay
+                        raise
+            log.warning(
+                "Restarted supervised MT5 client after stale %s quote; "
+                "fresh quote validation will determine whether recovery succeeded.",
+                symbol,
+            )
+            return True
+
+    def _mark_stale_quote_recovery_failed(self) -> None:
+        self._agent_stale_recovery_failures += 1
+        delay = min(
+            120.0,
+            15.0 * (2 ** min(self._agent_stale_recovery_failures - 1, 3)),
+        )
+        self._agent_stale_recovery_retry_after = time.monotonic() + delay
+
+    def _mark_stale_quote_recovery_succeeded(self) -> None:
+        self._agent_stale_recovery_failures = 0
+        self._agent_stale_recovery_retry_after = 0.0
 
     async def _agent_call(self, method: str, *args, timeout: float | None = None, **kwargs):
         async with self._agent_lock:
@@ -1187,7 +1238,51 @@ class MT5Broker(Broker):
         return await self._run(_fetch)
 
     async def get_price(self, symbol: str) -> BrokerPrice:
-        if self.process_isolated: return await self._agent_call("get_price", symbol)
+        if self.process_isolated:
+            # Recover a killed worker before the next quote request. This path
+            # is also used by dashboard/WebSocket readers that do not pass
+            # through the runner's connection loop.
+            if not self._connected or self._agent_process is None or not self._agent_process.is_alive():
+                await self.connect()
+            try:
+                price = await self._agent_call("get_price", symbol)
+            except BrokerNotConnected:
+                # The RPC pipe was lost or its worker exited. _agent_call has
+                # already invalidated the dead worker; start a verified client
+                # and retry the same read once.
+                await self.connect()
+                price = await self._agent_call("get_price", symbol)
+            except BrokerError as exc:
+                message = str(exc).casefold()
+                if "quote is stale" in message or "tick is stale" in message:
+                    try:
+                        await self._restart_agent_for_stale_quote(symbol)
+                        # One immediate retry proves whether rebuilding the
+                        # isolated client restored the market-data subscription.
+                        price = await self._agent_call("get_price", symbol)
+                    except BrokerError:
+                        self._mark_stale_quote_recovery_failed()
+                        raise
+                elif "timed out" in message or "timeout" in message:
+                    # The worker may be alive but its RPyC/terminal call is
+                    # wedged. _agent_call terminates it on timeout.
+                    await self.connect()
+                    price = await self._agent_call("get_price", symbol)
+                else:
+                    raise
+            if not isinstance(price, BrokerPrice):
+                raise BrokerError("MT5 agent returned an invalid XAUUSD quote payload")
+            age = (datetime.now(timezone.utc) - price.timestamp).total_seconds()
+            max_age = float(get_settings().max_tick_age_seconds)
+            if age < -5.0:
+                raise BrokerError(f"MT5 quote timestamp is {-age:.1f}s in the future")
+            if age > max_age:
+                # The worker validates as well; retain a parent-side invariant
+                # in case an older or alternate worker returns unchecked data.
+                self._mark_stale_quote_recovery_failed()
+                raise BrokerError(f"MT5 quote is stale ({age:.1f}s old; maximum {max_age:.1f}s)")
+            self._mark_stale_quote_recovery_succeeded()
+            return price
         if not self._connected:
             raise BrokerNotConnected("MT5 broker is not connected")
 
