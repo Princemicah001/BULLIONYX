@@ -1055,7 +1055,22 @@ class ExecutionEngine:
             try:
                 await self.broker.modify_position(pos.ticket, stop_loss=new_sl, take_profit=pos.tp)
                 record.stop_loss = new_sl
-                meta["trailing_sl_updated_at"] = datetime.now(timezone.utc).isoformat()
+                changed_at = datetime.now(timezone.utc).isoformat()
+                meta["trailing_sl_updated_at"] = changed_at
+                history = meta.setdefault("stop_management_history", [])
+                if isinstance(history, list):
+                    history.append({
+                        "at": changed_at,
+                        "actor": "bullionyx",
+                        "reason": "break_even_or_atr_trailing",
+                        "previous_stop_loss": cur_sl,
+                        "new_stop_loss": new_sl,
+                        "market_price": current,
+                        "entry_price": entry,
+                        "initial_risk_distance": init_risk,
+                    })
+                    del history[:-100]
+                record.metadata = meta
                 log.info("Trailing/BE SL updated for ticket=%s: %s -> %.2f", pos.ticket, cur_sl, new_sl)
             except BrokerError as exc:
                 log.debug("Could not update trailing SL for ticket=%s: %s", pos.ticket, exc)
@@ -1080,6 +1095,24 @@ class ExecutionEngine:
             )
             now = datetime.now(timezone.utc)
             meta = record.metadata or {}
+            intervention_actor = (
+                "manual"
+                if str(reason).casefold().startswith(("manual", "client", "mobile", "web", "user"))
+                else "bullionyx"
+            )
+            close_events = meta.setdefault("close_events", [])
+            if isinstance(close_events, list):
+                close_events.append({
+                    "at": now.isoformat(),
+                    "actor": intervention_actor,
+                    "reason": str(reason),
+                    "volume": float(order.volume or 0.0),
+                    "price": float(order.price_open),
+                })
+                del close_events[:-100]
+            meta["last_close_actor"] = intervention_actor
+            meta["last_close_reason"] = str(reason)
+            record.metadata = meta
             digits = int(meta.get("digits") or 2)
             closed_volume = float(order.volume or 0.0)
             if not math.isfinite(closed_volume) or closed_volume <= 0:
