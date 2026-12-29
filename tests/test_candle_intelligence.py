@@ -454,3 +454,27 @@ def test_neutral_doji_is_armed_for_directional_confirmation_not_rejected():
     ) == []
     assert diagnostics[0]["state"] == "ARMED"
     assert diagnostics[0]["reason_code"] == "WAITING_FOR_DIRECTIONAL_CONFIRMATION"
+
+
+def test_h1_structure_uses_the_full_extended_broker_history(monkeypatch):
+    now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    bars = [
+        {
+            "time": now - timedelta(hours=720 - index),
+            "open": 3000.0 + index * 0.01,
+            "high": 3002.0 + index * 0.01,
+            "low": 2998.0 + index * 0.01,
+            "close": 3001.0 + index * 0.01,
+            "volume": 100.0,
+        }
+        for index in range(720)
+    ]
+    seen_lengths = []
+
+    def capture(points, left=2, right=2):
+        seen_lengths.append(len(points))
+        return [], []
+
+    monkeypatch.setattr(ci, "_swing_points", capture)
+    ci._market_context(bars, "H1")
+    assert seen_lengths == [720]
