@@ -379,7 +379,7 @@ def test_doji_requires_a_later_completed_directional_confirmation():
         _bar(stamp, open_price=3001.0, high=3004.0, low=2998.0, close=3002.0),
         _bar(
             stamp + timedelta(hours=1),
-            open_price=3008.0, high=3010.0, low=2990.0, close=3008.0,
+            open_price=3008.0, high=3010.0, low=2990.0, close=3009.0,
         ),
         _bar(
             stamp + timedelta(hours=2),
