@@ -21,6 +21,8 @@ import multiprocessing as mp
 import random
 import time
 import uuid
+import sys
+from pathlib import Path
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -720,6 +722,7 @@ class MT5Broker(Broker):
         self._agent_recovery_lock = asyncio.Lock()
         self._agent_stale_recovery_failures = 0
         self._agent_stale_recovery_retry_after = 0.0
+        self._last_local_bridge_restart_monotonic = 0.0
         self._agent_config = {
             "symbol": self.symbol, "login": self.login, "password": self.password,
             "server": self.server, "path": self.path,
@@ -817,6 +820,51 @@ class MT5Broker(Broker):
                     process.join(timeout=0)
             except Exception as exc:
                 log.debug("MT5 agent cleanup warning: %s", exc)
+
+    async def _restart_local_mt5linux_bridge_server(self) -> bool:
+        """Restart a failed loopback RPyC service without closing MT5 terminal.
+
+        This is a last-resort recovery for a dead/unresponsive local mt5server.exe.
+        The manager uses its PID ownership file and refuses to kill externally
+        managed Wine processes. It preserves the terminal whenever possible.
+        """
+        host = str(self.mt5linux_host or "").strip().casefold()
+        if not self.demo_only or host not in {"localhost", "127.0.0.1", "::1"}:
+            return False
+        now = time.monotonic()
+        if now - self._last_local_bridge_restart_monotonic < 60.0:
+            return False
+        manager = Path(__file__).resolve().parents[2] / "scripts" / "mt5_bridge.py"
+        if not manager.is_file():
+            return False
+        self._last_local_bridge_restart_monotonic = now
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(manager),
+            "restart-server",
+            cwd=str(manager.parent.parent),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            output, _ = await asyncio.wait_for(
+                process.communicate(),
+                timeout=max(45.0, self.connect_timeout_seconds + 15.0),
+            )
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            log.warning("MT5 RPyC service restart command timed out")
+            return False
+        detail = output.decode(errors="replace")[-1500:] if output else ""
+        if process.returncode != 0:
+            log.warning(
+                "MT5 RPyC service restart failed (exit=%s): %s",
+                process.returncode, detail,
+            )
+            return False
+        log.warning("Restarted local MT5 RPyC service while preserving the terminal: %s", detail.strip())
+        return True
 
     async def _restart_agent_for_stale_quote(self, symbol: str) -> bool:
         """Rebuild the isolated MT5 client after a frozen/stale quote.
@@ -1098,7 +1146,27 @@ class MT5Broker(Broker):
 
     async def connect(self) -> None:
         if self.process_isolated:
-            await self._start_agent()
+            try:
+                await self._start_agent()
+            except Exception as initial_error:
+                # If the local RPyC server itself died, rebuilding only its
+                # Python client cannot work. Restart the manager-owned server
+                # once, keep the terminal running, then retry agent startup.
+                try:
+                    bridge_restarted = await self._restart_local_mt5linux_bridge_server()
+                except Exception as bridge_error:
+                    log.warning("Local MT5 bridge auto-recovery failed: %s", bridge_error)
+                    bridge_restarted = False
+                if not bridge_restarted:
+                    raise
+                try:
+                    await self._start_agent()
+                except Exception as retry_error:
+                    raise BrokerError(
+                        "MT5 agent startup failed before and after restarting the local RPyC service: "
+                        f"initial={type(initial_error).__name__}: {initial_error}; "
+                        f"retry={type(retry_error).__name__}: {retry_error}"
+                    ) from retry_error
             return
         async with self._lock:
             if self._connected and self._mt5 is not None:
