@@ -623,6 +623,7 @@ class AutonomousTrader:
                 "active_rule_count": result.get("active_rule_count", 0),
                 "candle_catalogue_size": len(CANDLE_STRATEGY_CATALOG),
                 "combined_catalogue_size": int(result.get("catalogue_size", 0)) + len(CANDLE_STRATEGY_CATALOG),
+                "combined_active_rule_count": int(result.get("active_rule_count", 0)) + len(CANDLE_STRATEGY_CATALOG),
                 "candidate_count": len(result.get("candidates", [])),
                 "strategy_evaluations": evaluations,
                 "strategy_evaluation_counts": evaluation_counts,
