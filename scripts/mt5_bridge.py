@@ -72,6 +72,45 @@ def install(force=False):
         ) from exc
     print("Installed MT5 bridge server:",SERVER_EXE)
 
+def _install_conversion_helper(connection, helper_code, obtain):
+    """Install mt5linux's result converter in the server's persistent globals.
+
+    The upstream server's exposed_execute() calls exec(code) in a temporary
+    method-local namespace. A plain function definition therefore disappears
+    before the next exposed_eval() request. Executing the helper explicitly
+    against globals() makes it available to subsequent requests and to every
+    RPyC session handled by this server process.
+    """
+    bootstrap = f"exec({helper_code!r}, globals(), globals())"
+    connection.execute(bootstrap)
+    helper = connection.eval("_mt5linux_to_plain")
+    if not callable(helper):
+        raise RuntimeError("The MT5 RPyC server did not expose _mt5linux_to_plain as a callable.")
+    probe = {"__bullionyx_probe__": [1, 2, {"ok": True}]}
+    converted = obtain(helper(probe))
+    if converted != probe:
+        raise RuntimeError("The MT5 RPyC conversion-helper round-trip returned unexpected data.")
+
+
+def _verify_rpyc_server():
+    """Verify the RPyC protocol and repair mt5linux's helper namespace before clients connect."""
+    try:
+        import rpyc
+        from mt5linux._container_manager import HELPER_CODE
+    except Exception as exc:
+        raise RuntimeError(
+            "Cannot verify the MT5 RPyC bridge because rpyc/mt5linux is unavailable "
+            f"({type(exc).__name__}: {exc}). Install requirements-mt5-linux.txt."
+        ) from exc
+
+    connection = rpyc.classic.connect("127.0.0.1", PORT)
+    try:
+        connection._config["sync_request_timeout"] = 10
+        _install_conversion_helper(connection, HELPER_CODE, rpyc.classic.obtain)
+    finally:
+        connection.close()
+
+
 def start():
     wine=shutil.which(WINE)
     if not wine: raise SystemExit("Wine executable not found: "+WINE)
@@ -96,15 +135,43 @@ def start():
     else:
         print("MT5 terminal process already exists; preserving its existing ownership.", flush=True)
     if port_open():
-        print("MT5 bridge already listening on 127.0.0.1:"+str(PORT)); return
+        try:
+            _verify_rpyc_server()
+        except Exception as exc:
+            raise SystemExit(
+                "MT5 bridge TCP port is open, but its RPyC/mt5linux compatibility "
+                f"check failed: {type(exc).__name__}: {exc}"
+            ) from exc
+        print("MT5 bridge already listening; RPyC protocol and conversion helper verified at 127.0.0.1:"+str(PORT))
+        return
     STATE_DIR.mkdir(parents=True,exist_ok=True)
     with LOG_FILE.open("ab") as log:
-        proc=subprocess.Popen([wine,str(SERVER_EXE),"--port",str(PORT)],cwd=str(SERVER_EXE.parent),
-            env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,close_fds=True)
+        # The upstream RPyC server defaults to 0.0.0.0 and has no authentication.
+        # Keep this trading bridge reachable only from the local host.
+        proc=subprocess.Popen(
+            [wine,str(SERVER_EXE),"--host","127.0.0.1","--port",str(PORT)],
+            cwd=str(SERVER_EXE.parent),
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            close_fds=True,
+        )
     PID_FILE.write_text(str(proc.pid),encoding="ascii")
     deadline=time.monotonic()+35
     while time.monotonic()<deadline:
-        if port_open(): print("MT5 bridge ready at 127.0.0.1:"+str(PORT)); print("Log:",LOG_FILE); return
+        if port_open():
+            try:
+                _verify_rpyc_server()
+            except Exception as exc:
+                raise SystemExit(
+                    "MT5 bridge opened its TCP port but failed the RPyC/mt5linux "
+                    f"compatibility check: {type(exc).__name__}: {exc}. "
+                    "Inspect "+str(LOG_FILE)
+                ) from exc
+            print("MT5 bridge ready: loopback RPyC and mt5linux conversion helper verified at 127.0.0.1:"+str(PORT))
+            print("Log:",LOG_FILE)
+            return
         if proc.poll() is not None: break
         time.sleep(0.5)
     raise SystemExit("MT5 bridge did not start. Inspect "+str(LOG_FILE))
