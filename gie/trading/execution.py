@@ -682,7 +682,16 @@ class ExecutionEngine:
                 record.metadata["price_current"] = pos.price_current
                 record.metadata["swap"] = pos.swap
 
-                if market_quote is not None and self._is_strategy_radar_managed(record):
+                radar_managed_position = self._is_strategy_radar_managed(record)
+                if radar_managed_position and market_quote is None:
+                    # The position snapshot's price_current may itself be stale.
+                    # Do not trail, recalculate targets, capture reversals, or
+                    # apply a time exit without a separately validated live quote.
+                    # The broker-side SL/TP remains active until the feed recovers.
+                    await self.journal.update(record)
+                    continue
+
+                if market_quote is not None and radar_managed_position:
                     # Bring older radar trades onto the same timeframe target
                     # horizon used for new proposals. This shortens legacy 3R
                     # targets where appropriate without widening any nearer TP.
