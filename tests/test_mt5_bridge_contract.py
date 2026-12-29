@@ -382,7 +382,7 @@ async def test_isolated_mt5_quote_restarts_manager_owned_terminal_only_when_term
         quote = await broker.get_price("XAUUSD")
         assert quote.bid == 3600.0
         assert calls == 4
-        assert agent_restarts == 2
+        assert agent_restarts == 3
         assert bridge_restarts == 1
         assert stack_restarts == 1
     finally:
