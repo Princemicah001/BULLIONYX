@@ -1355,6 +1355,10 @@ class AutonomousTrader:
         if not await self.broker.is_connected():
             await self.broker.connect()
         self.status.broker_connected = await self.broker.is_connected()
+        # A connected broker starts a fresh cycle; failures below are counted
+        # from this point, and completed standby/risk cycles do not inherit an
+        # obsolete error streak.
+        self.status.consecutive_errors = 0
 
         # Keep the runner armed through closed/paused market sessions, but do
         # not scan, manage positions or submit orders on stale XAUUSD data.
