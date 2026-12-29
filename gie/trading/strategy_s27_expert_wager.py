@@ -426,8 +426,18 @@ def evaluate_s27(
             point_size=point,
         )
 
-    if cycle.get("used") or cycle.get("phase") in {"COMPLETE", "INVALIDATED"}:
-        cycle["phase"] = "COMPLETE" if cycle.get("used") else "INVALIDATED"
+    if cycle.get("phase") == "INVALIDATED":
+        return _candidate(
+            state="INVALIDATED",
+            source_bar=m15_bars[-1] if m15_bars else daily_bars[-1],
+            cycle=cycle,
+            direction=direction,
+            rationale="The daily cycle was invalidated by a completed close beyond its originating swing or by expiry.",
+            point_size=point,
+        )
+
+    if cycle.get("used") or cycle.get("phase") == "COMPLETE":
+        cycle["phase"] = "COMPLETE"
         return _candidate(
             state="ARMED",
             source_bar=m15_bars[-1] if m15_bars else daily_bars[-1],
