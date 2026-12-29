@@ -1784,7 +1784,7 @@ class AutonomousTrader:
                 priority_ready, priority_keys = self._strategy_brain_priority(now) if self.settings.ai_trader_enabled else (False, [])
                 priority_used = False
                 for st in self._active_types():
-                    if len(open_positions) >= max_pos:
+                    if max_pos > 0 and len(open_positions) >= max_pos:
                         break
                     if not self._cooldown_ready(sym, st, now):
                         if not priority_ready or priority_used:
