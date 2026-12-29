@@ -1881,7 +1881,7 @@ function renderRunner(r) {
   const radarStatus = health.status || (running ? 'warming up' : 'stopped');
   const radarStats = 'Strategy radar ' + radarStatus + ' · ' +
     (radar.combined_active_rule_count || radar.active_rule_count || 0) + '/' +
-    (radar.combined_catalogue_size || radar.catalogue_size || 25) +
+    (radar.combined_catalogue_size || radar.catalogue_size || 26) +
     ' active rules · ' + (radar.candidate_count || 0) + ' candidates (' +
     (radar.armed_count || 0) + ' ARMED / ' + (radar.triggered_count || 0) +
     ' TRIGGERED) · data ' + readyFrames + '/' + frameCount +
