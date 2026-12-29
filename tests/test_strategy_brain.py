@@ -221,11 +221,15 @@ def test_s26_detects_pullback_rejection_after_ema_alignment_is_established(monke
         )
         for index in range(204)
     ]
-    # Prior close remains above the already aligned EMA stack; the latest
-    # completed bar pulls back to EMA20, rejects lower prices and closes above.
+    # The prior bar pulled below EMA20 but held above EMA50. The latest
+    # completed bar retests EMA20, rejects lower prices and closes back above.
+    h1.append(_bar(
+        now - timedelta(hours=2),
+        open_price=3031.0, high=3036.0, low=3024.0, close=3026.0,
+    ))
     h1.append(_bar(
         now - timedelta(hours=1),
-        open_price=3032.0, high=3040.0, low=3025.0, close=3038.0,
+        open_price=3035.0, high=3040.0, low=3025.0, close=3038.0,
     ))
 
     result = brain.scan_strategy_brain({"H1": h1}, now=now)
