@@ -111,6 +111,29 @@ def start():
 
 def restart_managed_stack():
     """Restart only terminal/bridge processes owned by this manager."""
+    terminal_owned = False
+    bridge_owned = False
+    try:
+        if TERMINAL_PID_FILE.is_file():
+            terminal_owned = _managed_process_group_matches(
+                int(TERMINAL_PID_FILE.read_text(encoding="ascii").strip()),
+                ("terminal64.exe", "terminal.exe"),
+            )
+    except (OSError, ValueError):
+        terminal_owned = False
+    try:
+        if PID_FILE.is_file():
+            bridge_owned = _managed_process_group_matches(
+                int(PID_FILE.read_text(encoding="ascii").strip()),
+                "mt5server.exe",
+            )
+    except (OSError, ValueError):
+        bridge_owned = False
+    if not terminal_owned and not bridge_owned:
+        raise SystemExit(
+            "No manager-owned MT5 terminal or RPyC process was found; "
+            "refusing to restart externally managed MT5 processes."
+        )
     stop()
     start()
 
