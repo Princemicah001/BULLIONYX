@@ -14,6 +14,8 @@ from statistics import mean, pstdev
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .strategy_s27_expert_wager import evaluate_s27
+
 SECONDS = {"M1":60,"M5":300,"M15":900,"H1":3600,"H4":14400,"D1":86400}
 CATALOG = (
  {"id":"S01","name":"50/100 SMA crossover","status":"active","tf":"D1"},
@@ -42,6 +44,7 @@ CATALOG = (
  {"id":"S24","name":"XAU/XAG cointegration / OU spread","status":"data_dependent","tf":"D1"},
  {"id":"S25","name":"Volatility-adaptive allocator","status":"context_only","tf":"H4"},
  {"id":"S26","name":"20/50/190 EMA aligned pullback continuation","status":"active","tf":"H1"},
+ {"id":"S27","name":"Expert Wager Daily Fibonacci Continuation","status":"shadow_only","tf":"M15"},
 )
 CATALOG_BY_ID = {x["id"]: x for x in CATALOG}
 
@@ -54,6 +57,7 @@ STRATEGY_MINIMUM_BARS = {
     "S04": {"H1": 205},
     "S05": {"H4": 210},
     "S26": {"H1": 205},
+    "S27": {"D1": 240, "M15": 5},
     "S06": {"M5": 20, "D1": 2},
     "S07": {"H1": 30},
     "S08": {"M5": 25},
@@ -87,6 +91,7 @@ STRATEGY_NO_SETUP_REASONS = {
     "S21": "The latest completed D1 close did not break either the prior 20-day or 55-day Donchian range.",
     "S23": "No narrowest-of-seven D1 range was followed by a completed M15 breakout.",
     "S26": "No completed H1 pullback to EMA20/EMA50 produced a bullish/bearish rejection while the prior 20/50/190 EMA stack remained aligned.",
+    "S27": "No complete Expert Wager D1 LWMA240 breakout, 0.75 rejection, confirmed swing break and M15 stop-hunt sequence is currently active.",
 }
 
 # Gold normally has a weekend closure and occasional multi-day holidays.
@@ -222,6 +227,7 @@ def _detect(
     spread:float,
     max_scalp_spread:float,
     server_utc_offset_hours:float=0.0,
+    point_size:float=0.01,
     previous_strategy_states:dict[str,Any]|None=None,
 )->tuple[list[dict[str,Any]],dict[str,Any]]:
     out=[];notes=[]
@@ -231,6 +237,12 @@ def _detect(
     server_offset=timedelta(hours=float(server_utc_offset_hours))
     server_now=now+server_offset
     m5,m15,h1,h4,d1=(b.get(x,[]) for x in ("M5","M15","H1","H4","D1"))
+    s27_candidate = evaluate_s27(
+        d1, m15, previous_strategy_states.get("S27", {}),
+        now=now, point_size=point_size,
+    )
+    if s27_candidate is not None:
+        out.append(s27_candidate)
     # S01: daily 50/100 SMA directional cross.
     if len(d1)>=105:
         c=[x["close"] for x in d1];f0,f1=_sma(c[:-1],50),_sma(c,50);s0,s1=_sma(c[:-1],100),_sma(c,100);a=_atr(d1)
@@ -786,6 +798,7 @@ def scan_strategy_brain(
     spread_price:float=0.0,
     max_scalp_spread_price:float=.20,
     server_utc_offset_hours:float=0.0,
+    point_size:float=0.01,
 )->dict[str,Any]:
     """Evaluate the catalogue; emit one state transition per source candle."""
     now=_utc(now)
@@ -793,6 +806,9 @@ def scan_strategy_brain(
     server_offset=float(server_utc_offset_hours)
     if not math.isfinite(server_offset) or not -14.0<=server_offset<=14.0:
         raise ValueError("MT5 server UTC offset must be finite and between -14 and +14 hours")
+    point_value = float(point_size)
+    if not math.isfinite(point_value) or point_value <= 0:
+        raise ValueError("XAUUSD point size must be a finite positive number")
     bars={tf:_bars(candles.get(tf),tf,now) for tf in SECONDS if tf in candles}
     spread_value=max(0.0,float(spread_price))
     scalp_spread_ceiling=max(0.0,float(max_scalp_spread_price))
@@ -800,6 +816,7 @@ def scan_strategy_brain(
     raw,detail=_detect(
         bars,now,spread_value,scalp_spread_ceiling,
         server_utc_offset_hours=server_offset,
+        point_size=point_value,
         previous_strategy_states=old,
     )
     detected={x["strategy_id"]:x for x in raw};states={};transitions=[];visible=[]
@@ -837,7 +854,8 @@ def scan_strategy_brain(
         try:stamp=datetime.fromisoformat(str(prior.get("source_bar_at","")).replace("Z","+00:00"))
         except (TypeError,ValueError):pass
         tf=str(prior.get("timeframe") or definition.get("tf") or "M15")
-        max_age=SIGNAL_MAX_AGE_SECONDS.get(tf,2*SECONDS.get(tf,900))
+        max_age=(7 * 86400 if sid == "S27" and pstate == "ARMED"
+                 else SIGNAL_MAX_AGE_SECONDS.get(tf,2*SECONDS.get(tf,900)))
         expired=bool(stamp and (now-stamp).total_seconds()>max_age)
         if pstate in {"ARMED","TRIGGERED"} and expired:
             current={**prior,"state":"INVALIDATED","last_transition_at":now.isoformat(),"rationale":"Signal source bar expired without a new confirming trigger."}
@@ -862,7 +880,16 @@ def scan_strategy_brain(
             if len(bars.get(tf,[])) < minimum
         }
         candidate=visible_by_id.get(sid)
-        if rule_status != "active":
+        if rule_status == "shadow_only" and missing:
+            state="DATA_UNAVAILABLE"
+            reason="S27 shadow scanner needs " + ", ".join(
+                f"{tf} needs {item[\'required\']}, has {item[\'available\']}"
+                for tf,item in missing.items()
+            )
+        elif rule_status == "shadow_only":
+            state="SHADOW_ONLY"
+            reason="S27 is implemented for shadow evaluation only; autonomous execution is disabled."
+        elif rule_status != "active":
             state=rule_status.upper()
             reason={
                 "research_only":"Rule is not implemented for deterministic entry detection.",
@@ -915,6 +942,7 @@ def scan_strategy_brain(
             "state":state,
             "timeframe":definition["tf"],
             "data_ready":rule_status=="active" and not missing,
+            "execution_eligible":rule_status=="active" and not missing,
             "missing_data":missing,
             "source_bars":source_bars,
             "evaluation_key":evaluation_key,
