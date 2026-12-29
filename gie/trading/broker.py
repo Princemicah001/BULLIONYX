@@ -1255,8 +1255,14 @@ class MT5Broker(Broker):
             except BrokerError as exc:
                 message = str(exc).casefold()
                 if "quote is stale" in message or "tick is stale" in message:
+                    restarted = await self._restart_agent_for_stale_quote(symbol)
+                    if not restarted:
+                        # Recovery is in cooldown (for example, the market is
+                        # still closed). Preserve the original fail-closed stale
+                        # quote rather than restarting or extending backoff on
+                        # every dashboard poll.
+                        raise
                     try:
-                        await self._restart_agent_for_stale_quote(symbol)
                         # One immediate retry proves whether rebuilding the
                         # isolated client restored the market-data subscription.
                         price = await self._agent_call("get_price", symbol)
