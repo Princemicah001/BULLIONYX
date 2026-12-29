@@ -35,7 +35,7 @@ CATALOG = (
  {"id":"S17","name":"Gold / silver confirmation","status":"data_dependent","tf":"H1"},
  {"id":"S18","name":"Post-CPI / NFP second wave","status":"data_dependent","tf":"M5"},
  {"id":"S19","name":"Session VWAP mean reversion","status":"active","tf":"M5"},
- {"id":"S20","name":"First-touch round-number rejection","status":"active","tf":"H1"},
+ {"id":"S20","name":"Psychological handle rejection","status":"active","tf":"H1"},
  {"id":"S21","name":"Donchian / Turtle 20- and 55-day breakout","status":"active","tf":"D1"},
  {"id":"S22","name":"LBMA auction-fix anomaly","status":"data_dependent","tf":"M5"},
  {"id":"S23","name":"NR7 daily compression breakout","status":"active","tf":"D1"},
@@ -63,7 +63,7 @@ STRATEGY_MINIMUM_BARS = {
     "S12": {"H1": 45},
     "S14": {"D1": 205},
     "S19": {"M5": 65},
-    "S20": {"H1": 35, "D1": 12},
+    "S20": {"H1": 35},
     "S21": {"D1": 60},
     "S23": {"D1": 8, "M15": 30},
 }
@@ -83,7 +83,7 @@ STRATEGY_NO_SETUP_REASONS = {
     "S12": "No H1 volatility squeeze followed by a volume-confirmed 20-bar range break was found.",
     "S14": "No D1 swing breakout met the EMA190 and RSI direction filters.",
     "S19": "No M5 VWAP-proxy extreme beyond 2.5 weighted deviations produced the required rejection candle.",
-    "S20": "No qualifying first-touch psychological handle rejection met the RSI and prior-session filters.",
+    "S20": "No completed H1 rejection of a 50/100 psychological handle was confirmed with directional candle and RSI-slope support.",
     "S21": "The latest completed D1 close did not break either the prior 20-day or 55-day Donchian range.",
     "S23": "No narrowest-of-seven D1 range was followed by a completed M15 breakout.",
     "S26": "No completed H1 pullback to EMA20/EMA50 produced a bullish/bearish rejection while the prior 20/50/190 EMA stack remained aligned.",
@@ -692,25 +692,36 @@ def _detect(
                 elif z["close"]>vwap+2.5*sd and _reject(z,"sell"):
                     q=_signal("S19","sell","M5",z,z["close"],z["high"]+.5*a,"M5 price extended above VWAP+2.5 weighted SD and printed bearish rejection; tick-volume VWAP proxy.",max(.8,(z["close"]-vwap)/a))
                     if q and q["reference_target"]>=vwap-0.1*a:out.append(q)
-    # S20: first observed test of $100/$50 handle not traded during prior 10 D1 sessions.
-    if len(h1)>=35 and len(d1)>=12:
-        z=h1[-1];r=_rsi([x["close"] for x in h1]);a=_atr(h1)
-        if a and r is not None:
+    # S20: completed H1 rejection at a $50/$100 psychological handle.
+    # The candle must actually trade through the handle and close back on the
+    # rejecting side. RSI direction is confluence; an extreme RSI is not required.
+    if len(h1)>=35:
+        z=h1[-1]
+        closes=[x["close"] for x in h1]
+        r0,r1=_rsi(closes[:-1]),_rsi(closes)
+        a=_atr(h1)
+        if a and r0 is not None and r1 is not None:
             proposed=[round(z["close"]/step)*step for step in (100.0,50.0)]
             levels=sorted(set(proposed),key=lambda level:abs(z["close"]-level))
             for level in levels:
-                step=100.0 if level%100==0 else 50.0
-                touched_before=any(x["low"]<=level<=x["high"] for x in d1[-11:-1])
-                near=abs(z["close"]-level)<=.25*a or z["low"]<=level<=z["high"]
-                if not near:
+                touched=z["low"]<=level<=z["high"]
+                if not touched:
                     continue
-                if touched_before:
-                    break
-                if r<25 and _reject(z,"buy"):
-                    q=_signal("S20","buy","H1",z,z["close"],min(z["low"],level-.35*a),"First observed H1 test of a psychological handle with no touch in the prior 10 completed D1 sessions, RSI<25 and bullish rejection; testable hypothesis, not evidence of institutional orders.",2.5,level)
+                if z["close"]>level and _reject(z,"buy") and r1>=30 and r1>=r0:
+                    q=_signal(
+                        "S20","buy","H1",z,z["close"],
+                        min(z["low"],level-.35*a),
+                        "Completed H1 candle swept a $50/$100 psychological handle, closed bullishly back above it, and RSI was recovering without requiring an extreme reading.",
+                        2.5,level,
+                    )
                     if q:out.append(q)
-                elif r>75 and _reject(z,"sell"):
-                    q=_signal("S20","sell","H1",z,z["close"],max(z["high"],level+.35*a),"First observed H1 test of a psychological handle with no touch in the prior 10 completed D1 sessions, RSI>75 and bearish rejection; testable hypothesis, not evidence of institutional orders.",2.5,level)
+                elif z["close"]<level and _reject(z,"sell") and r1<=70 and r1<=r0:
+                    q=_signal(
+                        "S20","sell","H1",z,z["close"],
+                        max(z["high"],level+.35*a),
+                        "Completed H1 candle swept a $50/$100 psychological handle, closed bearishly back below it, and RSI was weakening without requiring an extreme reading.",
+                        2.5,level,
+                    )
                     if q:out.append(q)
                 break
     # S21: Donchian/Turtle close beyond previous 20/55 D1 range.
