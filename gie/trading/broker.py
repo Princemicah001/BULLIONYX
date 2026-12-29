@@ -1334,9 +1334,36 @@ class MT5Broker(Broker):
                         # One immediate retry proves whether rebuilding the
                         # isolated client restored the market-data subscription.
                         price = await self._agent_call("get_price", symbol)
-                    except BrokerError:
-                        self._mark_stale_quote_recovery_failed()
-                        raise
+                    except BrokerError as retry_error:
+                        retry_message = str(retry_error).casefold()
+                        if "quote is stale" in retry_message or "tick is stale" in retry_message:
+                            # If a fresh client still sees the frozen quote,
+                            # restart the manager-owned local RPyC service once
+                            # (when available), then rebuild the worker again.
+                            # The bridge manager has its own 60s throttle; the
+                            # quote-recovery path adds exponential backoff.
+                            try:
+                                bridge_restarted = await self._restart_local_mt5linux_bridge_server()
+                                if bridge_restarted:
+                                    agent_restarted = await self._restart_agent_for_stale_quote(symbol)
+                                    if agent_restarted:
+                                        price = await self._agent_call("get_price", symbol)
+                                    else:
+                                        self._mark_stale_quote_recovery_failed()
+                                        raise retry_error
+                                else:
+                                    self._mark_stale_quote_recovery_failed()
+                                    raise retry_error
+                            except BrokerError:
+                                self._mark_stale_quote_recovery_failed()
+                                raise
+                            except Exception as bridge_error:
+                                self._mark_stale_quote_recovery_failed()
+                                log.warning("Second-stage MT5 bridge recovery failed: %s", bridge_error)
+                                raise retry_error
+                        else:
+                            self._mark_stale_quote_recovery_failed()
+                            raise
                 elif "timed out" in message or "timeout" in message:
                     # The worker may be alive but its RPyC/terminal call is
                     # wedged. _agent_call terminates it on timeout.
