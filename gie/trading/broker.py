@@ -1349,10 +1349,8 @@ class MT5Broker(Broker):
                                     if agent_restarted:
                                         price = await self._agent_call("get_price", symbol)
                                     else:
-                                        self._mark_stale_quote_recovery_failed()
                                         raise retry_error
                                 else:
-                                    self._mark_stale_quote_recovery_failed()
                                     raise retry_error
                             except BrokerError:
                                 self._mark_stale_quote_recovery_failed()
