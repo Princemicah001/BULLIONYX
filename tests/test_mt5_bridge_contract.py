@@ -579,17 +579,18 @@ async def test_mt5_broker_preserves_partial_market_fill_volume_and_position_tick
         broker._executor.shutdown(wait=True)
 
 
-def test_mt5linux_conversion_helper_is_installed_in_persistent_server_globals():
+def test_mt5linux_conversion_helper_is_installed_and_probed_inside_server_globals():
     class FakeConnection:
         def __init__(self):
             self.executed = None
+            self.evaluated = None
 
         def execute(self, code):
             self.executed = code
 
         def eval(self, expression):
-            assert expression == "_mt5linux_to_plain"
-            return lambda value: value
+            self.evaluated = expression
+            return {"__bullionyx_probe__": [1, 2, {"ok": True}]}
 
     connection = FakeConnection()
     mt5_bridge._install_conversion_helper(
@@ -601,6 +602,9 @@ def test_mt5linux_conversion_helper_is_installed_in_persistent_server_globals():
     assert connection.executed is not None
     assert "globals(), globals()" in connection.executed
     assert "_mt5linux_to_plain" in connection.executed
+    assert connection.evaluated == (
+        "_mt5linux_to_plain({'__bullionyx_probe__': [1, 2, {'ok': True}]})"
+    )
 
 
 def test_mt5_bridge_binds_server_to_loopback_and_verifies_helper(monkeypatch, tmp_path):
