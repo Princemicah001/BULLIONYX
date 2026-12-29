@@ -14,6 +14,7 @@ from .strategy_brain import SECONDS, SIGNAL_MAX_AGE_SECONDS
 
 ENTRY_TIMEFRAMES = ("M5", "M15", "H1")
 MAX_CANDIDATES = 90
+STRUCTURE_LOOKBACK_BARS = 240
 
 CANDLE_STRATEGY_CATALOG: dict[str, dict[str, str]] = {
     f"{prefix}_{timeframe}": {
@@ -27,6 +28,10 @@ CANDLE_STRATEGY_CATALOG: dict[str, dict[str, str]] = {
         ("CB02_ENGULFING", "Book method: engulfing reversal/continuation at a key level"),
         ("CB03_INSIDE_FALSE_BREAK", "Book method: inside-bar false-breakout rejection"),
         ("CB04_INSIDE_BREAKOUT", "Book method: inside-bar directional breakout"),
+        ("CB05_TWEEZER_REVERSAL", "Book method: tweezer-top/bottom reversal at a key level"),
+        ("CB06_STAR_REVERSAL", "Book method: morning-star/evening-star reversal"),
+        ("CB07_HARAMI_REVERSAL", "Book method: harami reversal at a key level"),
+        ("CB08_RANGE_FALSE_BREAK", "Book method: range-boundary false-breakout rejection"),
     )
     for timeframe in ENTRY_TIMEFRAMES
 }
@@ -192,14 +197,24 @@ def _patterns(bars: list[dict[str, Any]], atr: float | None) -> list[dict[str, A
                       "direction": "bearish", "strength": 0.9,
                       "mother_high": older["high"], "mother_low": older["low"],
                       "description": "Completed candle closed below the mother-bar low after an inside-bar compression."})
-    if previous_is_inside and current["low"] < older["low"] and current["close"] > older["low"]:
+    if (
+        previous_is_inside
+        and current["low"] < older["low"]
+        and older["low"] < current["close"] <= older["high"]
+    ):
         found.append({"name": "inside_bar_false_break_down", "family": "inside_false_break",
                       "direction": "bullish", "strength": 0.9,
-                      "description": "The inside-bar setup swept below the mother-bar low and closed back inside."})
-    if previous_is_inside and current["high"] > older["high"] and current["close"] < older["high"]:
+                      "level": older["low"], "mother_high": older["high"], "mother_low": older["low"],
+                      "description": "The inside-bar setup swept below the mother-bar low and closed back inside the full mother-bar range."})
+    if (
+        previous_is_inside
+        and current["high"] > older["high"]
+        and older["low"] <= current["close"] < older["high"]
+    ):
         found.append({"name": "inside_bar_false_break_up", "family": "inside_false_break",
                       "direction": "bearish", "strength": 0.9,
-                      "description": "The inside-bar setup swept above the mother-bar high and closed back inside."})
+                      "level": older["high"], "mother_high": older["high"], "mother_low": older["low"],
+                      "description": "The inside-bar setup swept above the mother-bar high and closed back inside the full mother-bar range."})
 
     tolerance = max((atr or total) * 0.12, total * 0.04)
     if abs(current["high"] - previous["high"]) <= tolerance and bearish and previous_bull:
@@ -282,12 +297,14 @@ def _patterns(bars: list[dict[str, Any]], atr: float | None) -> list[dict[str, A
     if len(prior_window) >= 6:
         range_high = max(item["high"] for item in prior_window)
         range_low = min(item["low"] for item in prior_window)
-        if current["high"] > range_high and current["close"] < range_high:
+        if range_low <= current["close"] < range_high and current["high"] > range_high:
             found.append({"name": "false_breakout_above_range", "family": "false_breakout", "direction": "bearish",
-                          "strength": 0.9, "description": "Price traded above the prior range high but the completed candle closed back inside."})
-        if current["low"] < range_low and current["close"] > range_low:
+                          "strength": 0.9, "level": range_high, "range_high": range_high, "range_low": range_low,
+                          "description": "Price traded above the prior range high but the completed candle closed back inside the full prior range."})
+        if range_low < current["close"] <= range_high and current["low"] < range_low:
             found.append({"name": "false_breakout_below_range", "family": "false_breakout", "direction": "bullish",
-                          "strength": 0.9, "description": "Price traded below the prior range low but the completed candle closed back inside."})
+                          "strength": 0.9, "level": range_low, "range_high": range_high, "range_low": range_low,
+                          "description": "Price traded below the prior range low but the completed candle closed back inside the full prior range."})
     return found
 
 
@@ -326,7 +343,10 @@ def _market_context(bars: list[dict[str, Any]], timeframe: str) -> dict[str, Any
     current = bars[-1]
     atr = _atr(bars)
     safe_atr = max(atr or current["high"] - current["low"], 1e-8)
-    swing_highs, swing_lows = _swing_points(bars[-100:])
+    # Use the full validated broker history for structural pivots. The recent
+    # 20-bar window below remains the local regime/range measure.
+    structural_bars = bars[-STRUCTURE_LOOKBACK_BARS:]
+    swing_highs, swing_lows = _swing_points(structural_bars)
     highs, lows = [x["price"] for x in swing_highs[-2:]], [x["price"] for x in swing_lows[-2:]]
     hh = len(highs) == 2 and highs[-1] > highs[-2] + 0.10 * safe_atr
     lh = len(highs) == 2 and highs[-1] < highs[-2] - 0.10 * safe_atr
@@ -363,7 +383,7 @@ def _market_context(bars: list[dict[str, Any]], timeframe: str) -> dict[str, Any
     else:
         regime = "transitional"
 
-    all_highs, all_lows = _swing_points(bars[-120:])
+    all_highs, all_lows = swing_highs, swing_lows
     resistance_levels = _cluster_levels(all_highs, safe_atr * 0.22)
     support_levels = _cluster_levels(all_lows, safe_atr * 0.22)
     below = [item for item in support_levels if item["price"] <= current["close"]]
@@ -521,23 +541,90 @@ def _aligned_context(contexts: dict[str, dict[str, Any]], timeframe: str, direct
     return False, f"Higher-timeframe context does not confirm {direction} ({', '.join(known)})."
 
 
-def _candidate_for(context: dict[str, Any], timeframe: str,
-                   contexts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    if context.get("status") != "ready" or context.get("regime") == "choppy":
+def _candidate_for(
+    context: dict[str, Any],
+    timeframe: str,
+    contexts: dict[str, dict[str, Any]],
+    diagnostics: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Evaluate every recognised pattern and retain an auditable decision."""
+    evaluations = diagnostics if diagnostics is not None else []
+    if context.get("status") != "ready":
         return []
     patterns = context.get("patterns", [])
     atr, close = float(context.get("atr14") or 0.0), float(context.get("last_close") or 0.0)
-    if not patterns or atr <= 0 or close <= 0:
+    if not patterns:
         return []
+    if atr <= 0 or close <= 0:
+        for pattern in patterns:
+            evaluations.append({
+                "timeframe": timeframe, "pattern": pattern.get("name"),
+                "family": pattern.get("family"), "direction": pattern.get("direction"),
+                "state": "REJECTED", "reason_code": "INVALID_MARKET_METRICS",
+                "reason": "ATR or latest completed close is unavailable or invalid.",
+            })
+        return []
+
     support, resistance = context.get("support"), context.get("resistance")
     source_at = _utc(context.get("last_completed_at"))
     if source_at is None:
         return []
     accepted: list[dict[str, Any]] = []
+    prefixes = {
+        "pin_bar": ("CB01_PIN_BAR", "Book method: pin-bar rejection at support/resistance"),
+        "engulfing": ("CB02_ENGULFING", "Book method: engulfing reversal/continuation at a key level"),
+        "inside_false_break": ("CB03_INSIDE_FALSE_BREAK", "Book method: inside-bar false-breakout rejection"),
+        "inside_bar_breakout": ("CB04_INSIDE_BREAKOUT", "Book method: inside-bar directional breakout"),
+        "two_candle_reversal": ("CB05_TWEEZER_REVERSAL", "Book method: tweezer-top/bottom reversal at a key level"),
+        "three_candle_reversal": ("CB06_STAR_REVERSAL", "Book method: morning-star/evening-star reversal"),
+        "harami": ("CB07_HARAMI_REVERSAL", "Book method: harami reversal at a key level"),
+        "false_breakout": ("CB08_RANGE_FALSE_BREAK", "Book method: range-boundary false-breakout rejection"),
+    }
+
+    def record(pattern: dict[str, Any], state: str, reason_code: str, reason: str,
+               **extra: Any) -> None:
+        evaluations.append({
+            "timeframe": timeframe,
+            "source_bar_at": source_at.isoformat(),
+            "pattern": pattern.get("name"),
+            "family": pattern.get("family"),
+            "direction": pattern.get("direction"),
+            "state": state,
+            "reason_code": reason_code,
+            "reason": reason,
+            **extra,
+        })
+
     for pattern in patterns:
-        family, direction = str(pattern.get("family") or ""), str(pattern.get("direction") or "")
-        if direction not in {"bullish", "bearish"}:
+        family = str(pattern.get("family") or "")
+        direction = str(pattern.get("direction") or "")
+        name = str(pattern.get("name") or "unknown_pattern")
+
+        # An inside bar is a valid compression observation, not a directional
+        # order signal. Keep it ARMED with both mother-bar breakout levels.
+        if family == "inside_bar":
+            record(
+                pattern, "ARMED", "WAITING_FOR_MOTHER_BAR_BREAK",
+                "Inside-bar compression detected; waiting for a completed close beyond the mother-bar high or low.",
+                trigger_up=pattern.get("mother_high"),
+                trigger_down=pattern.get("mother_low"),
+            )
             continue
+        if direction not in {"bullish", "bearish"}:
+            record(
+                pattern, "REJECTED", "NON_DIRECTIONAL_PATTERN",
+                "The recognised formation is non-directional and needs a separate completed confirmation candle.",
+            )
+            continue
+
+        definition = prefixes.get(family)
+        if definition is None:
+            record(
+                pattern, "REJECTED", "PATTERN_NOT_ENTRY_MAPPED",
+                "The formation is recognised for observation but has no directional entry rule in the active book catalogue.",
+            )
+            continue
+
         trendline = context.get("trendline", {})
         fibonacci = context.get("fibonacci", {})
         trendline_rejection = bool(
@@ -548,34 +635,63 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
             isinstance(fibonacci, dict) and fibonacci.get("near")
             and fibonacci.get("direction") == direction
         )
+        # A sweep-and-close-back-inside formation proves its own local range
+        # boundary interaction; it does not need a second pivot-cluster test.
+        pattern_boundary = family in {"inside_false_break", "false_breakout"}
         at_level = (
             (direction == "bullish" and context.get("location") == "support")
             or (direction == "bearish" and context.get("location") == "resistance")
-            or trendline_rejection or fibonacci_retracement
+            or trendline_rejection or fibonacci_retracement or pattern_boundary
         )
-        continuation = (family == "engulfing" and context.get("phase") == "retracement"
-                        and context.get("trend") == direction
-                        and context.get("pullback_fraction") is not None
-                        and 0.15 <= float(context["pullback_fraction"]) <= 0.70)
+        continuation = (
+            family == "engulfing" and context.get("phase") == "retracement"
+            and context.get("trend") == direction
+            and context.get("pullback_fraction") is not None
+            and 0.15 <= float(context["pullback_fraction"]) <= 0.70
+        )
         inside_breakout = family == "inside_bar_breakout" and context.get("trend") == direction
-        if not at_level and not continuation and not inside_breakout:
+
+        if context.get("regime") == "choppy" and not (at_level or inside_breakout):
+            record(
+                pattern, "REJECTED", "CHOPPY_MID_RANGE",
+                "The formation is inside a choppy range rather than at a confirmed range boundary; boundary reversals remain eligible.",
+            )
             continue
+        if not at_level and not continuation and not inside_breakout:
+            record(
+                pattern, "REJECTED", "NO_KEY_LEVEL",
+                "The completed formation is not at support, resistance, a confirmed trendline/Fibonacci confluence, or a qualifying trend continuation.",
+            )
+            continue
+
         aligned, alignment_reason = _aligned_context(contexts, timeframe, direction)
         reversal = at_level and context.get("trend") not in (direction, "neutral")
-        if not aligned and not (reversal and at_level):
+        major = [
+            contexts[tf]["trend"] for tf in ("D1", "H4")
+            if tf in contexts and contexts[tf].get("status") == "ready"
+        ]
+        major_all_opposing = bool(major) and all(
+            item not in ("neutral", direction) for item in major
+        )
+        range_boundary_reversal = (
+            at_level and context.get("regime") in {"ranging", "choppy"}
+            and not major_all_opposing
+        )
+        if not aligned and not (reversal and at_level) and not range_boundary_reversal:
+            record(
+                pattern, "REJECTED", "HTF_CONFLICT",
+                f"Higher-timeframe context does not confirm {direction}; {alignment_reason}",
+            )
             continue
-        major = [contexts[tf]["trend"] for tf in ("D1", "H4")
-                 if tf in contexts and contexts[tf].get("status") == "ready"]
-        if reversal and major and all(item not in ("neutral", direction) for item in major):
+        if reversal and major_all_opposing:
+            record(
+                pattern, "REJECTED", "HTF_OPPOSITION",
+                f"Both available major timeframes oppose this reversal ({', '.join(major)}).",
+            )
             continue
-        prefix = ("CB01_PIN_BAR" if family == "pin_bar" else
-                  "CB02_ENGULFING" if family == "engulfing" else
-                  "CB03_INSIDE_FALSE_BREAK" if family == "inside_false_break" else
-                  "CB04_INSIDE_BREAKOUT" if family == "inside_bar_breakout" else None)
-        if prefix is None:
-            continue
-        strategy_id = f"{prefix}_{timeframe}"
-        definition = CANDLE_STRATEGY_CATALOG[strategy_id]
+
+        strategy_prefix, strategy_name = definition
+        strategy_id = f"{strategy_prefix}_{timeframe}"
         shape = context.get("candle", {})
         lower, upper = float(shape.get("lower_wick", 0.0)), float(shape.get("upper_wick", 0.0))
         buffer = max(0.12 * atr, 0.02)
@@ -611,6 +727,10 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
             stop = structural + buffer
             risk = stop - close
         if not (math.isfinite(risk) and 0 < risk <= 3.5 * atr):
+            record(
+                pattern, "REJECTED", "INVALID_STRUCTURAL_RISK",
+                "The candle/level invalidation stop is non-positive, non-finite, or wider than 3.5 ATR.",
+            )
             continue
 
         score = 0.48 + min(0.12, 0.12 * float(pattern.get("strength") or 0.0))
@@ -622,22 +742,33 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
         score += 0.04 if fibonacci_retracement else 0.0
         confluence = round(min(0.92, score), 4)
         if confluence < 0.66:
+            record(
+                pattern, "REJECTED", "INSUFFICIENT_CONFLUENCE",
+                f"Rule confluence score {confluence:.2f} is below the required 0.66.",
+                confluence_score=confluence,
+            )
             continue
+
         target = close + 2.5 * risk if direction == "bullish" else close - 2.5 * risk
         level = support if direction == "bullish" else resistance
-        level_price = float(level["price"]) if level else None
-        identity = "|".join((pattern["name"], timeframe, source_at.isoformat(),
-                             f"level:{level_price:.2f}" if level_price is not None else "continuation"))
+        level_price = float(level["price"]) if level else (
+            float(pattern["level"]) if pattern.get("level") is not None else None
+        )
+        identity = "|".join((
+            name, timeframe, source_at.isoformat(),
+            f"level:{level_price:.2f}" if level_price is not None else "continuation",
+        ))
         event_key = f"{strategy_id}|{direction}|{identity}"
-        accepted.append({
-            "strategy_id": strategy_id, "strategy": definition["name"], "state": "TRIGGERED",
-            "direction": "buy" if direction == "bullish" else "sell", "timeframe": timeframe,
-            "source_bar_at": source_at.isoformat(), "event_identity": identity, "event_key": event_key,
+        candidate = {
+            "strategy_id": strategy_id, "strategy": strategy_name, "state": "TRIGGERED",
+            "direction": "buy" if direction == "bullish" else "sell",
+            "timeframe": timeframe, "source_bar_at": source_at.isoformat(),
+            "event_identity": identity, "event_key": event_key,
             "reference_entry": round(close, 5), "reference_stop": round(stop, 5),
             "reference_target": round(target, 5), "reference_risk_reward": 2.5,
             "trigger_level": round(level_price, 5) if level_price is not None else None,
             "rationale": (
-                f"{pattern['name']} on a completed {timeframe} candle. Market regime={context.get('regime')}; "
+                f"{name} on a completed {timeframe} candle. Market regime={context.get('regime')}; "
                 f"structure={context.get('structure')}; location={context.get('location')}. "
                 f"{alignment_reason} {pattern.get('description')} Structural invalidation is beyond "
                 f"the candle wick/key level with a volatility buffer. Confluence={confluence:.2f}; "
@@ -645,14 +776,60 @@ def _candidate_for(context: dict[str, Any], timeframe: str,
             ),
             "invalidation": f"Close beyond structural stop {stop:.2f}; invalidates the candle/level thesis.",
             "data_source": "MT5 broker XAUUSD completed OHLC", "is_order": False,
-            "confluence_score": confluence, "pattern": pattern["name"],
+            "confluence_score": confluence, "pattern": name,
             "location": context.get("location"), "higher_timeframe_alignment": alignment_reason,
             "ranking_score": confluence * 100.0,
-        })
+        }
+        accepted.append(candidate)
+        record(
+            pattern, "TRIGGERED", "ENTRY_RULES_CONFIRMED",
+            "The recognised candle, key-level/range condition, timeframe context and structural risk all passed.",
+            strategy_id=strategy_id, event_key=event_key,
+            confluence_score=confluence,
+        )
+
     accepted.sort(key=lambda item: float(item["confluence_score"]), reverse=True)
     return accepted[:2]
 
 
+def _build_level_watches(
+    contexts: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Expose nearby H1/M15/M5 levels before a candle entry has triggered."""
+    watches: list[dict[str, Any]] = []
+    for timeframe in ENTRY_TIMEFRAMES:
+        context = contexts.get(timeframe, {})
+        if context.get("status") != "ready":
+            continue
+        for side, label, level_data in (
+            ("buy", "support", context.get("support")),
+            ("sell", "resistance", context.get("resistance")),
+        ):
+            if not isinstance(level_data, dict):
+                continue
+            distance = float(level_data.get("distance_atr", math.inf))
+            if not math.isfinite(distance) or distance > 0.75:
+                continue
+            level_price = float(level_data["price"])
+            watches.append({
+                "timeframe": timeframe,
+                "state": "ARMED",
+                "direction": side,
+                "level_type": label,
+                "level": round(level_price, 5),
+                "distance_atr": round(distance, 4),
+                "touches": int(level_data.get("touches", 0)),
+                "last_close": context.get("last_close"),
+                "reason_code": "AWAITING_CANDLE_CONFIRMATION",
+                "reason": (
+                    f"Price is within 0.75 ATR of {label} at {level_price:.2f}; "
+                    "waiting for a completed directional rejection, engulfing, or valid false-breakout candle."
+                ),
+                "data_source": "MT5 broker completed XAUUSD OHLC",
+                "is_order": False,
+            })
+    watches.sort(key=lambda item: (float(item["distance_atr"]), item["timeframe"]))
+    return watches[:12]
 def analyze_candle_market(candles: dict[str, list[Any]], previous_state: dict[str, Any] | None = None,
                           *, now: datetime | None = None) -> dict[str, Any]:
     """Read XAUUSD market structure top-down and emit fresh candle-based candidates."""
@@ -680,8 +857,11 @@ def analyze_candle_market(candles: dict[str, list[Any]], previous_state: dict[st
                 retained.append(dict(item))
     retained_keys = {str(item.get("event_key")) for item in retained}
     fresh: list[dict[str, Any]] = []
+    pattern_evaluations: list[dict[str, Any]] = []
     for timeframe in ENTRY_TIMEFRAMES:
-        for candidate in _candidate_for(contexts[timeframe], timeframe, contexts):
+        for candidate in _candidate_for(
+            contexts[timeframe], timeframe, contexts, diagnostics=pattern_evaluations
+        ):
             key = str(candidate["event_key"])
             if key in seen_set or key in retained_keys:
                 continue
@@ -721,6 +901,19 @@ def analyze_candle_market(candles: dict[str, list[Any]], previous_state: dict[st
         "candidates": candidates_out,
         "transitions": [{**item, "transition": "IDLE->TRIGGERED"} for item in fresh],
         "observed_patterns": {tf: ctx.get("patterns", []) for tf, ctx in contexts.items() if ctx.get("status") == "ready"},
+        "pattern_evaluations": pattern_evaluations,
+        "pattern_evaluation_counts": {
+            state: sum(1 for item in pattern_evaluations if item.get("state") == state)
+            for state in ("ARMED", "TRIGGERED", "REJECTED")
+        },
+        "pattern_rejection_counts": {
+            code: sum(1 for item in pattern_evaluations if item.get("state") == "REJECTED" and item.get("reason_code") == code)
+            for code in sorted({
+                str(item.get("reason_code")) for item in pattern_evaluations
+                if item.get("state") == "REJECTED"
+            })
+        },
+        "level_watches": _build_level_watches(contexts),
         "data_health": {tf: {"status": ctx.get("status"), "completed_bars": ctx.get("bars", 0),
                              "last_completed_at": ctx.get("last_completed_at")} for tf, ctx in contexts.items()},
         "seen_event_keys": seen[-5000:],
