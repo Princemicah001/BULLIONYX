@@ -134,7 +134,14 @@ def restart_managed_stack():
             "No manager-owned MT5 terminal or RPyC process was found; "
             "refusing to restart externally managed MT5 processes."
         )
-    stop()
+    # Stop only the manager-owned process groups. Do not call wineserver -k:
+    # that prefix-wide action could affect unrelated Wine applications.
+    if bridge_owned:
+        _stop_process_group(PID_FILE,"MT5 bridge","mt5server.exe")
+    if terminal_owned:
+        _stop_process_group(
+            TERMINAL_PID_FILE,"MT5 terminal",("terminal64.exe", "terminal.exe")
+        )
     start()
 
 def restart_server():
