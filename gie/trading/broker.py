@@ -722,6 +722,7 @@ class MT5Broker(Broker):
         self._agent_recovery_lock = asyncio.Lock()
         self._agent_stale_recovery_failures = 0
         self._agent_stale_recovery_retry_after = 0.0
+        self._last_agent_stale_restart_monotonic = 0.0
         self._last_local_bridge_restart_monotonic = 0.0
         self._last_local_stack_restart_monotonic = 0.0
         self._agent_config = {
@@ -928,6 +929,11 @@ class MT5Broker(Broker):
             now = time.monotonic()
             if now < self._agent_stale_recovery_retry_after:
                 return False
+            # Several dashboard/scanner tasks may observe the same frozen tick.
+            # Recheck under the shared recovery lock so they coalesce into one
+            # worker restart instead of repeatedly killing a healthy new worker.
+            if now - self._last_agent_stale_restart_monotonic < 10.0:
+                return False
             async with self._agent_start_lock:
                 async with self._agent_lock:
                     self._terminate_agent()
@@ -941,6 +947,7 @@ class MT5Broker(Broker):
                         )
                         self._agent_stale_recovery_retry_after = time.monotonic() + delay
                         raise
+                    self._last_agent_stale_restart_monotonic = time.monotonic()
             log.warning(
                 "Restarted supervised MT5 client after stale %s quote; "
                 "fresh quote validation will determine whether recovery succeeded.",
