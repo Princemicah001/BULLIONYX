@@ -16,7 +16,7 @@ def _bar(stamp, open_price=3000.0, high=3002.0, low=2998.0, close=3001.0, volume
 
 
 def test_candle_catalogue_has_timeframe_specific_executable_rules():
-    assert len(ci.CANDLE_STRATEGY_CATALOG) == 24
+    assert len(ci.CANDLE_STRATEGY_CATALOG) == 27
     assert "CB01_PIN_BAR_M5" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB02_ENGULFING_H1" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB03_INSIDE_FALSE_BREAK_M15" in ci.CANDLE_STRATEGY_CATALOG
@@ -25,6 +25,7 @@ def test_candle_catalogue_has_timeframe_specific_executable_rules():
     assert "CB06_STAR_REVERSAL_M15" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB07_HARAMI_REVERSAL_M5" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB08_RANGE_FALSE_BREAK_H1" in ci.CANDLE_STRATEGY_CATALOG
+    assert "CB09_DOJI_CONFIRMATION_H1" in ci.CANDLE_STRATEGY_CATALOG
     assert set(ci.CANDLE_STRATEGY_CATALOG).issubset(ACTIVE_IDS)
 
 
@@ -364,3 +365,26 @@ def test_level_watch_exposes_nearby_support_and_resistance_as_armed():
     assert len(watches) == 2
     assert all(item["state"] == "ARMED" for item in watches)
     assert {item["direction"] for item in watches} == {"buy", "sell"}
+
+
+
+def test_doji_requires_a_later_completed_directional_confirmation():
+    stamp = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    bars = [
+        _bar(stamp, open_price=3001.0, high=3004.0, low=2998.0, close=3002.0),
+        _bar(
+            stamp + timedelta(hours=1),
+            open_price=3008.0, high=3010.0, low=2990.0, close=3008.0,
+        ),
+        _bar(
+            stamp + timedelta(hours=2),
+            open_price=3007.0, high=3016.0, low=3005.0, close=3015.0,
+        ),
+    ]
+    patterns = ci._patterns(bars, atr=8.0)
+    assert any(
+        item["name"] == "dragonfly_doji_bullish_confirmation"
+        and item["family"] == "doji_confirmation"
+        and item["direction"] == "bullish"
+        for item in patterns
+    )
