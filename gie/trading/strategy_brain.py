@@ -414,7 +414,21 @@ def _detect(
                 zone_low = float(setup["zone_low"])
                 zone_high = float(setup["zone_high"])
                 side = str(setup["direction"])
-                if zone_low < zone_high and 0 < age_bars <= S07_MAX_RETEST_BARS:
+                if zone_low < zone_high and age_bars == 0:
+                    # Keep the displacement armed during every scan of the
+                    # same completed H1 bar. Never allow the displacement bar
+                    # itself to count as its own later retest.
+                    handled_active_setup = True
+                    q = _armed(
+                        "S07", side, "H1", z,
+                        zone_high if side == "buy" else zone_low,
+                        "Displacement is confirmed and its order-block zone is armed; waiting for a later completed H1 candle to retest and reject the zone.",
+                    )
+                    q["event_identity"] = str(setup.get("event_identity") or "")
+                    q["setup"] = dict(setup)
+                    q["setup_bars_elapsed"] = 0
+                    out.append(q)
+                elif zone_low < zone_high and 0 < age_bars <= S07_MAX_RETEST_BARS:
                     handled_active_setup = True
                     invalidated = (
                         z["close"] < zone_low if side == "buy"
