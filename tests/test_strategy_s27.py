@@ -12,8 +12,8 @@ from gie.trading.strategy_s27_expert_wager import (
 def _daily_breakout():
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     bars = []
-    for index in range(240):
-        low = 2990.0 if index == 237 else 2998.0
+    for index in range(241):
+        low = 2990.0 if index == 238 else 2998.0
         bars.append({
             "time": start + timedelta(days=index),
             "open": 3000.0,
@@ -22,15 +22,33 @@ def _daily_breakout():
             "close": 3000.0,
             "volume": 100.0,
         })
-    breakout_at = start + timedelta(days=240)
-    bars.append({
-        "time": breakout_at,
-        "open": 3000.0,
-        "high": 3013.0,
-        "low": 2999.0,
-        "close": 3010.0,
-        "volume": 150.0,
-    })
+    breakout_at = start + timedelta(days=241)
+    bars.extend([
+        {
+            "time": breakout_at,
+            "open": 3000.0,
+            "high": 3013.0,
+            "low": 2999.0,
+            "close": 3010.0,
+            "volume": 150.0,
+        },
+        {
+            "time": breakout_at + timedelta(days=1),
+            "open": 3010.0,
+            "high": 3012.0,
+            "low": 3003.0,
+            "close": 3006.0,
+            "volume": 130.0,
+        },
+        {
+            "time": breakout_at + timedelta(days=2),
+            "open": 3006.0,
+            "high": 3015.0,
+            "low": 3005.0,
+            "close": 3013.0,
+            "volume": 140.0,
+        },
+    ])
     return bars
 
 
@@ -80,11 +98,13 @@ def test_daily_breakout_arms_custom_fibonacci_cycle():
     assert fib["100.0"] == pytest.approx(2990.0)
     assert fib["0.75"] == pytest.approx(2995.75)
     assert fib["1.75"] == pytest.approx(3030.25)
+    assert candidate["lifecycle"]["trend_confirmation"]["lwma_period"] == 240
+    assert candidate["lifecycle"]["trend_confirmation"]["directional_sequence_confirmed"] is True
 
 
 def test_rejection_swing_break_and_stop_hunt_emit_two_leg_shadow_candidate():
     daily = _daily_breakout()
-    now = daily[-1]["time"] + timedelta(days=1, hours=1)
+    now = daily[-1]["time"] + timedelta(days=1, hours=3)
     armed = evaluate_s27(daily, [], None, now=now, point_size=0.01)
 
     triggered = evaluate_s27(
@@ -118,7 +138,7 @@ def test_rejection_swing_break_and_stop_hunt_emit_two_leg_shadow_candidate():
 
 def test_filled_s27_cycle_cannot_reenter_the_same_fibonacci_level():
     daily = _daily_breakout()
-    now = daily[-1]["time"] + timedelta(days=1, hours=1)
+    now = daily[-1]["time"] + timedelta(days=1, hours=3)
     armed = evaluate_s27(daily, [], None, now=now, point_size=0.01)
     triggered = evaluate_s27(
         daily, _rejection_sequence(now), armed, now=now, point_size=0.01
@@ -203,3 +223,30 @@ def test_strategy_brain_reports_s27_as_shadow_only_not_executable():
     assert evaluation["catalogue_status"] == "shadow_only"
     assert evaluation["state"] == "SHADOW_ONLY"
     assert evaluation["execution_eligible"] is False
+
+
+def test_completed_daily_close_beyond_origin_swing_invalidates_cycle():
+    daily = _daily_breakout()
+    now = daily[-1]["time"] + timedelta(days=1, hours=3)
+    armed = evaluate_s27(daily, [], None, now=now, point_size=0.01)
+    invalidation_day = {
+        "time": daily[-1]["time"] + timedelta(days=1),
+        "open": 2995.0,
+        "high": 2998.0,
+        "low": 2985.0,
+        "close": 2988.0,
+        "volume": 150.0,
+    }
+
+    invalidated = evaluate_s27(
+        daily + [invalidation_day],
+        [],
+        armed,
+        now=invalidation_day["time"] + timedelta(days=1, hours=1),
+        point_size=0.01,
+    )
+
+    assert invalidated is not None
+    assert invalidated["state"] == "INVALIDATED"
+    assert invalidated["lifecycle"]["phase"] == "INVALIDATED"
+    assert invalidated["lifecycle"]["used"] is True
