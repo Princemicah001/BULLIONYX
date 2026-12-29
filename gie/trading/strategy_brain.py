@@ -561,9 +561,7 @@ def _detect(
                     "origin_candle_at": origin["time"].isoformat(),
                     "zone_low": zone_low,
                     "zone_high": zone_high,
-                    "expires_at": (
-                        z["time"] + timedelta(hours=S07_MAX_RETEST_BARS)
-                    ).isoformat(),
+                    "expires_after_completed_h1_bars": S07_MAX_RETEST_BARS,
                     "event_identity": identity,
                 }
                 q = _armed(
