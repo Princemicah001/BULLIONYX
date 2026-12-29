@@ -93,7 +93,7 @@ After these checks, the dashboard starts the continuous runner. There is no time
 
 ## 5. Strategy Brain and free market intelligence
 
-The persistent runner hosts a deterministic XAUUSD Strategy Brain. It polls the M5, M15, H1, H4 and D1 candle feeds on an independent one-second target loop, records setup state transitions and exposes per-strategy readiness, data gaps, scan duration and actual scan interval in runner status. Seventeen of the 25 catalogue entries currently have active candle-based detection. Fresh TRIGGERED candidates in the autonomous MT5 demo profile are converted directly into deterministic 3R proposals without requiring a Groq call. All proposals still pass through ExecutionEngine and RiskEngine; the radar cannot bypass demo-only, account, spread, slippage, exposure, position-count or emergency-stop checks.
+The persistent runner hosts a deterministic XAUUSD Strategy Brain. It polls M5, M15, H1, H4 and D1 broker candles on an independent one-second target loop, records setup state transitions and exposes per-strategy readiness, data gaps, scan duration and actual scan interval in runner status. The current catalog contains 26 base rules and 33 candle-family/timeframe rules (59 total, 51 active). Fresh TRIGGERED candidates in the autonomous MT5 demo profile are converted directly into deterministic proposals without requiring a Groq call. Reference targets are preserved where nearer and capped by timeframe at 1.5R (M5), 1.75R (M15), 2.0R (H1) and 2.5R (H4) by default. Strategy-managed positions also have a near-target reversal profit-capture rule. All proposals still pass through ExecutionEngine and RiskEngine; the radar cannot bypass demo-only, account, spread, slippage, margin, stop-loss or emergency-stop checks.
 
 The current rule states distinguish TRIGGERED, ARMED, NO_SETUP, BLOCKED_SPREAD, DATA_UNAVAILABLE, RESEARCH_ONLY, DATA_DEPENDENT and CONTEXT_ONLY. Each active rule has its own minimum candle-history requirements. D1 history and D1 signal expiry allow a five-calendar-day grace period for normal weekend and holiday closures; intraday history retains stricter freshness checks. The latest 1,500 changed per-strategy evaluations are retained with source bars, timestamps and reasons in the trading journal. DXY divergence, silver confirmation/pairs, post-CPI/NFP second-wave logic and LBMA auction anomalies remain unavailable until their required external inputs are validated. The volatility overlay is a realized XAUUSD ATR percentile, not GVZ. See docs/XAUUSD_STRATEGY_BRAIN.md for the complete status matrix.
 
@@ -107,15 +107,16 @@ The current autonomous MT5 demo profile applies these values:
 
 | Control | Configured value |
 |---|---:|
-| Risk per trade | 3.00% of equity |
-| Daily loss cutoff | Disabled (0.00%) |
-| Peak-to-trough drawdown | 10.00% |
-| Concurrent XAUUSD positions | 2 |
-| Total exposure | Up to 10.00% |
-| Minimum reward/risk | 3.00R |
-| Stop-loss | Mandatory |
+| Risk per trade | 3.00% of current MT5 balance |
+| Daily loss cutoff | Disabled in this demo profile |
+| Peak-equity drawdown pause | Disabled in this demo profile |
+| Concurrent XAUUSD position-count ceiling | Unlimited (zero means no count limit) |
+| Free-margin allocation | At most 80% of live available free margin |
+| Preferred minimum volume | 0.10 lots when risk, margin and broker rules allow; otherwise smaller |
+| Minimum reward/risk | 1.50R, with timeframe-specific target caps |
+| Stop-loss | Mandatory structural stop |
 
-The two-position limit is a maximum concurrent exposure setting, not a target trade count. When both slots are occupied, fresh triggers are recorded as waiting for capacity and retried when a slot frees, provided the completed-bar source is still fresh. Waiting events appear in runner status and the activity feed. A new position is eligible only when a fresh qualifying trigger exists and all capacity and risk checks pass. With the current 3% per-trade setting, two full-risk positions represent up to 6% combined planned stop risk before costs and execution slippage. The daily-loss cutoff is explicitly disabled by this profile; the 10% drawdown, margin, spread, slippage, quote freshness, broker permissions and emergency-stop gates remain active. These settings are demo configuration, not evidence of profitability.
+The unlimited setting removes the artificial two-position bottleneck; it does not remove risk or margin sizing. Every new order is sized from the current balance, structural stop distance, live free margin and broker volume constraints. A 0.10-lot preference is not forced when it would exceed the per-trade risk budget or available margin. Several positions can still accumulate more than 3% combined stop risk because the 3% rule is per trade, not a portfolio-wide cap. The demo profile also disables the daily-loss and peak-equity drawdown pauses; the account's real margin, spread, slippage, fresh-quote, broker-permission, mandatory-stop and emergency-stop checks remain in force. These are demo settings, not evidence of profitability.
 
 ## 7. Dashboard controls
 
