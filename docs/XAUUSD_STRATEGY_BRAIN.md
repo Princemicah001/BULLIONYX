@@ -144,7 +144,9 @@ The radar reports a distinct `BLOCKED_SPREAD` state for the spread-sensitive M5/
 
 S04 emits a trigger only when its 20/50/190 EMA alignment is newly established. S26 separately detects later completed pullback/rejection entries while that alignment remains established; it allows a preceding H1 close to dip below EMA20 provided it remains above EMA50 (and vice versa for bearish alignment). Neither rule creates an entry on every H1 close.
 
-When all configured position slots are occupied, fresh triggers are recorded as `waiting_for_position_capacity`, with the open/pending counts and a retry timestamp. The runner retries the same event when a slot frees, but only while the completed-bar source remains fresh. Capacity waits are visible in runner status and the activity feed.
+The autonomous MT5 demo profile sets both `max_simultaneous_positions` and `max_positions_per_symbol` to `0`, which means no position-count ceiling. The radar processes every fresh, distinct TRIGGERED candidate in the current scan, refreshing broker positions, pending orders, quote and account data before each submission. Other profiles can still set positive finite count limits; in those profiles, triggers wait and retry while their completed-bar source remains fresh. The dashboard reports `null` for an unlimited count and exposes `position_count_limits=unlimited`.
+
+Unlimited position count does not mean unlimited exposure. Each proposed order still has to fit the current balance-based per-trade risk budget, live free-margin allocation (at most 80% of available free margin), broker minimum/maximum/step, mandatory structural stop, spread/slippage, synchronization, news and demo-only checks. A 0.10-lot preferred minimum is used only when those live constraints support it; the volume may be lower when the current balance or margin cannot support 0.10. The count limit is not an aggregate stop-risk limit: multiple independently valid positions can add their per-trade risks together.
 
 ## Market-data and macro overlays
 
