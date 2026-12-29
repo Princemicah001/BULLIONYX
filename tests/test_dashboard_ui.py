@@ -167,6 +167,24 @@ def test_dashboard_exposes_full_platform_terminate_and_mt5_session_feedback():
     )[0]
 
 
+def test_dashboard_renders_candle_opportunities_and_strategy_rejection_diagnostics():
+    html = (
+        Path(__file__).resolve().parents[1]
+        / "gie"
+        / "trading"
+        / "dashboard.html"
+    ).read_text(encoding="utf-8")
+
+    assert 'id="candleOpportunityStats"' in html
+    assert 'id="candleLevelWatches"' in html
+    assert 'id="candlePatternDiagnostics"' in html
+    assert "function renderCandleIntelligence(report, radarHistory)" in html
+    assert "api('/market/candle-intelligence')" in html
+    assert "api('/strategy/radar/history?limit=100')" in html
+    assert "pattern_rejection_counts" in html
+    assert "CHOPPY_MID_RANGE" not in html  # rejection codes are rendered from server decisions, not hard-coded
+
+
 def test_dashboard_logs_server_side_control_latency():
     source = (
         Path(__file__).resolve().parents[1]
