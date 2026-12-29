@@ -116,7 +116,7 @@ def test_strategy_radar_uses_timeframe_capped_sell_target_without_ai():
     assert proposal.position_size_lots == 0.01
     assert "preferred_min_volume_met=False" in proposal.evidence
     assert "preferred_min_volume_limiter=per_trade_risk_budget" in proposal.evidence
-    assert proposal.risk_reward_ratio == 2.0
+    assert abs(proposal.risk_reward_ratio - 2.0) <= 1e-9
     assert "radar_reference_reward_risk=3.0000R" in proposal.evidence
     assert "timeframe_target_cap=2.0000R" in proposal.evidence
     assert "selected_target_reward_risk=2.0000R" in proposal.evidence
@@ -296,7 +296,7 @@ def test_strategy_radar_m15_target_horizon_is_shorter_than_h1():
     )
     assert reason is None
     assert proposal is not None
-    assert proposal.risk_reward_ratio == 1.75
+    assert abs(proposal.risk_reward_ratio - 1.75) <= 1e-9
 
 
 def test_target_approach_reversal_captures_near_tp_buy_profit():
@@ -724,7 +724,7 @@ def test_runner_submits_fresh_triggered_candidate_without_calling_groq(monkeypat
     assert result["groq_required"] is False
     assert len(trader.execution.calls) == 1
     assert trader.execution.calls[0].approved_by == "autonomous_strategy_brain"
-    assert trader.execution.calls[0].risk_reward_ratio == 2.0
+    assert abs(trader.execution.calls[0].risk_reward_ratio - 2.0) <= 1e-9
     assert trader.status.trades_executed == 1
     assert trader.journal.get_state("ai_session_trade_ids") == ["demo-trade-001"]
 
@@ -847,7 +847,7 @@ def test_runner_executes_all_distinct_triggered_strategies_with_unlimited_demo_c
     assert result["capacity_reached"] is False
     assert len(trader.execution.calls) == 3
     assert {p.technical_signal.source for p in trader.execution.calls} == {"strategy_brain"}
-    assert all(1.5 <= p.risk_reward_ratio <= 2.5 for p in trader.execution.calls)
+    assert all(1.5 - 1e-9 <= p.risk_reward_ratio <= 2.5 + 1e-9 for p in trader.execution.calls)
     events = trader.journal.get_state("xau_strategy_brain_execution_events:account:8139")
     assert events[first["event_key"]]["status"] == "opened"
     assert events[second["event_key"]]["status"] == "opened"
