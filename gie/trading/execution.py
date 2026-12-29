@@ -427,9 +427,9 @@ class ExecutionEngine:
                 log.warning("Proposal %s rejected by risk engine: %s", proposal.proposal_id, proposal.rejection_reason)
                 return record
 
-            # Atomic capacity reservation allows the configured number of
-            # simultaneous XAUUSD positions without permitting parallel callers
-            # to exceed the account-wide or per-symbol limit.
+            # Atomically reserve this unique proposal. Positive configured
+            # count limits are enforced here; a zero limit means unlimited
+            # concurrent XAUUSD reservations without duplicate submissions.
             if not self.journal.claim_execution(
                 proposal.proposal_id,
                 trade_symbol,
@@ -440,8 +440,8 @@ class ExecutionEngine:
             ):
                 return await self._reject_execution(
                     proposal,
-                    "Execution capacity is already reserved by other XAUUSD proposals; "
-                    "the configured concurrent-position limit has been reached.",
+                    "This proposal already has an execution reservation, or a configured "
+                    "positive concurrent-position limit has been reached.",
                     status=TradeStatus.CANCELLED,
                 )
 
