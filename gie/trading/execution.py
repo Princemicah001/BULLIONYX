@@ -913,7 +913,7 @@ class ExecutionEngine:
         market turns a few ticks before the exact TP price.
         """
         meta = record.metadata or {}
-        if not bool(meta.get("strategy_radar_managed")):
+        if not self._is_strategy_radar_managed(record):
             return None
         entry = float(record.entry_price or pos.price_open or 0.0)
         target = float(pos.tp or record.take_profit or 0.0)
