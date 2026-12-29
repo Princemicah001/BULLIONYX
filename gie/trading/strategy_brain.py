@@ -22,7 +22,7 @@ CATALOG = (
  {"id":"S04","name":"20/50/190 EMA alignment","status":"active","tf":"H1"},
  {"id":"S05","name":"RSI 50-line continuation","status":"active","tf":"H4"},
  {"id":"S06","name":"Liquidity sweep + displacement + FVG","status":"active","tf":"M5"},
- {"id":"S07","name":"Order-block retest + structure break proxy","status":"active","tf":"H1"},
+ {"id":"S07","name":"Displacement + later order-block retest","status":"active","tf":"H1"},
  {"id":"S08","name":"London / New York kill-zone reversal","status":"active","tf":"M5"},
  {"id":"S09","name":"78.6% trend retracement","status":"active","tf":"H4"},
  {"id":"S10","name":"Monday range / mid-week expansion","status":"active","tf":"D1"},
