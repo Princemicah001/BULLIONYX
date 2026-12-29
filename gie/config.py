@@ -162,6 +162,7 @@ class Settings(BaseSettings):
     autonomous_strategy_radar_execution: bool = False  # direct, deterministic candidate-to-order path
     autonomous_demo_risk_profile: str = "standard"
     autonomous_demo_max_free_margin_utilization_pct: float = 80.0  # retain at least 20% free margin
+    autonomous_demo_preferred_min_lot: float = 0.10  # preferred minimum only when risk, margin, and broker limits permit it
     exposure_mode: str = "margin"                # "margin" | "notional"
     min_risk_reward_ratio: float = 1.5           # minimum RR to accept
     max_spread_points: float = 50.0              # max spread in MT5 points (point=0.01 -> $0.50)
@@ -243,8 +244,12 @@ def apply_autonomous_demo_profile(settings: Settings) -> Settings:
     settings.max_risk_per_trade_pct = 3.0
     settings.max_daily_loss_pct = 0.0
     settings.max_drawdown_pct = 0.0
-    settings.max_simultaneous_positions = 2
-    settings.max_positions_per_symbol = 2
+    # Zero means no concurrent-position count ceiling in autonomous demo mode.
+    # Per-trade risk, live free margin, broker volume rules, and duplicate-event
+    # reservations still govern whether each additional XAUUSD order can be placed.
+    settings.max_simultaneous_positions = 0
+    settings.max_positions_per_symbol = 0
+    settings.autonomous_demo_preferred_min_lot = 0.10
     # Position volume is recalculated from current balance risk and live free margin for every order.
     settings.autonomous_demo_max_free_margin_utilization_pct = min(
         max(0.0, float(settings.autonomous_demo_max_free_margin_utilization_pct)),
