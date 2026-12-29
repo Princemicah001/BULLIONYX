@@ -121,6 +121,8 @@ def _advance_shadow_legs(
         )
         leg["max_favourable_r"] = round(leg["max_favourable_distance"] / risk, 5)
         leg["max_adverse_r"] = round(leg["max_adverse_distance"] / risk, 5)
+        weighted_favourable_distance += weight * leg["max_favourable_distance"]
+        weighted_adverse_distance += weight * leg["max_adverse_distance"]
 
         stop_hit = exit_quote <= stop if direction == "buy" else exit_quote >= stop
         target_hit = exit_quote >= target if direction == "buy" else exit_quote <= target
@@ -144,8 +146,6 @@ def _advance_shadow_legs(
         leg["closed_at"] = current.isoformat()
         weighted_pnl += leg_pnl_weighted
         weighted_exit_value += weight * fill
-        weighted_favourable_distance += weight * float(leg.get("max_favourable_distance") or 0.0)
-        weighted_adverse_distance += weight * float(leg.get("max_adverse_distance") or 0.0)
         reasons.append(exit_reason)
 
     valid_legs = [leg for leg in legs if isinstance(leg, dict) and leg.get("status") != "invalid"]
