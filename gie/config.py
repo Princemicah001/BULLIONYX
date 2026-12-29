@@ -163,6 +163,10 @@ class Settings(BaseSettings):
     autonomous_demo_risk_profile: str = "standard"
     autonomous_demo_max_free_margin_utilization_pct: float = 80.0  # retain at least 20% free margin
     autonomous_demo_preferred_min_lot: float = 0.10  # preferred minimum only when risk, margin, and broker limits permit it
+    autonomous_demo_target_rr_m5: float = 1.50
+    autonomous_demo_target_rr_m15: float = 1.75
+    autonomous_demo_target_rr_h1: float = 2.00
+    autonomous_demo_target_rr_h4: float = 2.50
     exposure_mode: str = "margin"                # "margin" | "notional"
     min_risk_reward_ratio: float = 1.5           # minimum RR to accept
     max_spread_points: float = 50.0              # max spread in MT5 points (point=0.01 -> $0.50)
@@ -256,7 +260,9 @@ def apply_autonomous_demo_profile(settings: Settings) -> Settings:
         80.0,
     )
     settings.max_total_exposure_pct = min(max(0.0, float(settings.max_total_exposure_pct)), 10.0)
-    settings.min_risk_reward_ratio = max(float(settings.min_risk_reward_ratio), 3.0)
+    # Use realistic timeframe-based target horizons; the radar will never
+    # extend a strategy's own target to force a larger reward multiple.
+    settings.min_risk_reward_ratio = 1.50
     settings.daily_profit_target_pct = 0.0
     settings.require_strategy_confirmation = True
     return settings
