@@ -663,6 +663,72 @@ class MockBroker(Broker):
         return out
 
 
+def _normalize_mt5linux_position_records(plain: Any, type_tag: str) -> Any:
+    """Fill mt5linux's missing TradePosition.position_id from MT5 identifiers.
+
+    Some MetaTrader5 terminal builds expose POSITION_IDENTIFIER as
+    "identifier" but omit the extra "position_id" field expected by some
+    mt5linux client releases. The client-side materializer otherwise raises
+    before BULLIONYX can read the position. Use the stable identifier first,
+    and the position ticket only as a compatibility fallback.
+    """
+    if isinstance(plain, dict):
+        normalized = {
+            key: _normalize_mt5linux_position_records(value, type_tag)
+            for key, value in plain.items()
+        }
+        if normalized.get(type_tag) == "TradePosition":
+            current_id = normalized.get("position_id")
+            if current_id in (None, 0, "", "0"):
+                fallback_id = normalized.get("identifier")
+                if fallback_id in (None, 0, "", "0"):
+                    fallback_id = normalized.get("ticket")
+                if fallback_id not in (None, 0, "", "0"):
+                    normalized["position_id"] = fallback_id
+        return normalized
+    if isinstance(plain, list):
+        return [_normalize_mt5linux_position_records(item, type_tag) for item in plain]
+    if isinstance(plain, tuple):
+        return tuple(_normalize_mt5linux_position_records(item, type_tag) for item in plain)
+    return plain
+
+
+def _install_mt5linux_position_materializer_compat() -> bool:
+    """Patch only the client-side materializer when TradePosition requires position_id."""
+    try:
+        from mt5linux import _container_manager
+        from mt5linux import types as mt5_types
+    except Exception as exc:
+        raise BrokerError(
+            "Could not load mt5linux materialization compatibility layer: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+
+    type_tag = str(getattr(mt5_types, "MT5_TYPE_TAG", "") or "")
+    position_type = getattr(mt5_types, "MT5_TYPES", {}).get("TradePosition")
+    required_fields = getattr(position_type, "_fields", ())
+    if not type_tag or "position_id" not in required_fields:
+        return False
+
+    original_materialize = getattr(_container_manager, "materialize", None)
+    if not callable(original_materialize):
+        raise BrokerError("Installed mt5linux client has no supported materialize() function.")
+    if getattr(original_materialize, "_bullionyx_position_id_compat", False):
+        return True
+
+    def materialize_with_position_id_compat(plain):
+        normalized = _normalize_mt5linux_position_records(plain, type_tag)
+        return original_materialize(normalized)
+
+    materialize_with_position_id_compat._bullionyx_position_id_compat = True
+    _container_manager.materialize = materialize_with_position_id_compat
+    log.info(
+        "Installed mt5linux TradePosition compatibility: missing position_id "
+        "will be sourced from identifier, then ticket."
+    )
+    return True
+
+
 # ---------------------------------------------------------------------------
 # MT5 broker -- real MetaTrader 5 terminal
 # ---------------------------------------------------------------------------
@@ -1106,6 +1172,7 @@ class MT5Broker(Broker):
         # 1. mt5linux (Wine + RPyC bridge on Linux)
         try:
             from mt5linux import MetaTrader5 as MT5Linux  # type: ignore
+            _install_mt5linux_position_materializer_compat()
             mt5 = MT5Linux(host=self.mt5linux_host, port=self.mt5linux_port,
                            timeout=max(1, int(self.connect_timeout_seconds)), autostart=False)
             self._set_rpyc_request_timeout(mt5)
