@@ -466,6 +466,7 @@ def _detect(
                                     "S07", side, "H1", z, entry_level,
                                     "The retest candle formed but its structural risk is outside the permitted 3.5 ATR setup range.",
                                 )
+                                q["state"] = "REJECTED"
                                 q["reason_code"] = "INVALID_STRUCTURAL_RISK"
                                 q["event_identity"] = str(setup.get("event_identity") or "")
                                 q["setup"] = dict(setup)
