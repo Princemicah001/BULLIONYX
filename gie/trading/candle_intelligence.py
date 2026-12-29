@@ -790,7 +790,9 @@ def _candidate_for(
         )
 
     accepted.sort(key=lambda item: float(item["confluence_score"]), reverse=True)
-    return accepted[:2]
+    # Preserve every qualifying pattern. Ranking determines display order, not
+    # an arbitrary per-timeframe limit that can hide valid simultaneous setups.
+    return accepted
 
 
 def _build_level_watches(
