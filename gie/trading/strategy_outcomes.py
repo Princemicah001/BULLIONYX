@@ -18,7 +18,7 @@ from .candle_intelligence import CANDLE_STRATEGY_CATALOG
 ACTIVE_IDS = {
     str(item["id"]).upper()
     for item in CATALOG
-    if str(item.get("status", "")).lower() == "active"
+    if str(item.get("status", "")).lower() in {"active", "shadow_only"}
 }
 ACTIVE_IDS.update(CANDLE_STRATEGY_CATALOG.keys())
 MAX_OPEN_SHADOW = 500
@@ -69,6 +69,112 @@ def _summary(open_items: list[dict[str, Any]], closed: list[dict[str, Any]]) -> 
         "cost_limitations": "Spread is reflected by bid/ask entry and exit sides; commission, swap, broker slippage and outage latency are not modelled.",
     }
 
+
+
+
+def _advance_shadow_legs(
+    item: dict[str, Any],
+    direction: str,
+    exit_quote: float,
+    current: datetime,
+) -> dict[str, Any] | None:
+    """Advance the guide's independent 75/25 shadow legs; return when all close."""
+    legs = item.get("shadow_target_legs")
+    entry = _finite(item.get("entry_price"))
+    if not isinstance(legs, list) or not legs or entry is None:
+        return None
+    expiry = _utc(item.get("expires_at"), current)
+    weighted_risk = 0.0
+    weighted_pnl = 0.0
+    weighted_exit_value = 0.0
+    all_closed = True
+    reasons: list[str] = []
+
+    for leg in legs:
+        if not isinstance(leg, dict):
+            continue
+        weight = _finite(leg.get("volume_weight")) or 0.0
+        stop = _finite(leg.get("stop_loss"))
+        target = _finite(leg.get("take_profit"))
+        risk = _finite(leg.get("risk_distance"))
+        if weight <= 0 or None in (stop, target, risk) or risk <= 0:
+            leg["status"] = "invalid"
+            continue
+        weighted_risk += weight * risk
+
+        if leg.get("status") == "closed":
+            weighted_pnl += float(leg.get("weighted_pnl_price") or 0.0)
+            weighted_exit_value += weight * float(leg.get("exit_price") or entry)
+            reasons.append(str(leg.get("exit_reason") or "unknown"))
+            continue
+
+        signed_move = exit_quote - entry if direction == "buy" else entry - exit_quote
+        current_r = signed_move / risk
+        leg["max_favourable_r"] = round(max(
+            float(leg.get("max_favourable_r", 0.0)), current_r, 0.0
+        ), 5)
+        leg["max_adverse_r"] = round(max(
+            float(leg.get("max_adverse_r", 0.0)), -current_r, 0.0
+        ), 5)
+
+        stop_hit = exit_quote <= stop if direction == "buy" else exit_quote >= stop
+        target_hit = exit_quote >= target if direction == "buy" else exit_quote <= target
+        exit_reason = (
+            "stop_loss" if stop_hit
+            else "take_profit" if target_hit
+            else "time_expiry" if current >= expiry
+            else None
+        )
+        if exit_reason is None:
+            all_closed = False
+            continue
+
+        fill = stop if stop_hit else target if target_hit else exit_quote
+        leg_signed = fill - entry if direction == "buy" else entry - fill
+        leg_pnl_weighted = leg_signed * weight
+        leg["status"] = "closed"
+        leg["exit_reason"] = exit_reason
+        leg["exit_price"] = round(fill, 5)
+        leg["weighted_pnl_price"] = round(leg_pnl_weighted, 8)
+        leg["pnl_r"] = round(leg_signed / risk, 5)
+        leg["closed_at"] = current.isoformat()
+        weighted_pnl += leg_pnl_weighted
+        weighted_exit_value += weight * fill
+        reasons.append(exit_reason)
+
+    valid_legs = [leg for leg in legs if isinstance(leg, dict) and leg.get("status") != "invalid"]
+    if not valid_legs or not all(leg.get("status") == "closed" for leg in valid_legs):
+        return None
+    if weighted_risk <= 0:
+        return None
+
+    pnl_r = weighted_pnl / weighted_risk
+    unique_reasons = set(reasons)
+    if unique_reasons == {"take_profit"}:
+        exit_reason = "take_profit"
+    elif unique_reasons == {"stop_loss"}:
+        exit_reason = "stop_loss"
+    elif unique_reasons == {"time_expiry"}:
+        exit_reason = "time_expiry"
+    else:
+        exit_reason = "mixed_leg_exits"
+
+    completed = {
+        **item,
+        "status": "closed",
+        "closed_at": current.isoformat(),
+        "exit_price": round(
+            weighted_exit_value / sum(
+                float(leg.get("volume_weight") or 0.0) for leg in valid_legs
+            ), 5
+        ),
+        "exit_reason": exit_reason,
+        "pnl_r": round(pnl_r, 5),
+        "outcome": "win" if pnl_r > 0 else "loss" if pnl_r < 0 else "breakeven",
+        "weighted_initial_risk": round(weighted_risk, 8),
+        "weighted_realized_pnl_price": round(weighted_pnl, 8),
+    }
+    return completed
 
 def advance_strategy_outcomes(
     state: dict[str, Any] | None,
@@ -122,6 +228,20 @@ def advance_strategy_outcomes(
             if direction not in {"buy", "sell"} or None in (entry, stop, target, risk) or risk <= 0:
                 continue
 
+            item["last_quote_price"] = round(exit_quote, 5)
+            item["last_observed_at"] = current.isoformat()
+
+            if isinstance(item.get("shadow_target_legs"), list):
+                completed_legs = _advance_shadow_legs(
+                    item, direction, exit_quote, current
+                )
+                if completed_legs is None:
+                    survivors.append(item)
+                else:
+                    closed.append(completed_legs)
+                    newly_closed.append(completed_legs)
+                continue
+
             signed_move = (exit_quote - entry) if direction == "buy" else (entry - exit_quote)
             current_r = signed_move / risk
             item["max_favourable_r"] = round(max(
@@ -134,9 +254,6 @@ def advance_strategy_outcomes(
                 -current_r,
                 0.0,
             ), 5)
-            item["last_quote_price"] = round(exit_quote, 5)
-            item["last_observed_at"] = current.isoformat()
-
             stop_hit = exit_quote <= stop if direction == "buy" else exit_quote >= stop
             target_hit = exit_quote >= target if direction == "buy" else exit_quote <= target
             expiry = _utc(item.get("expires_at"), current)
@@ -235,6 +352,42 @@ def advance_strategy_outcomes(
                 seen.append(event_key)
                 seen_set.add(event_key)
                 continue
+            shadow_legs: list[dict[str, Any]] = []
+            raw_legs = candidate.get("shadow_target_legs")
+            if isinstance(raw_legs, list):
+                for raw_leg in raw_legs:
+                    if not isinstance(raw_leg, dict):
+                        continue
+                    leg_stop = _finite(raw_leg.get("stop_loss"))
+                    leg_target = _finite(raw_leg.get("take_profit"))
+                    weight = _finite(raw_leg.get("volume_weight"))
+                    if None in (leg_stop, leg_target, weight) or weight <= 0:
+                        continue
+                    leg_risk = abs(reference_entry - leg_stop)
+                    leg_reward = abs(leg_target - reference_entry)
+                    if leg_risk <= 0 or leg_reward <= 0:
+                        continue
+                    if direction == "buy":
+                        live_leg_stop = entry - leg_risk
+                        live_leg_target = entry + leg_reward
+                        if live_leg_stop >= entry or live_leg_target <= entry:
+                            continue
+                    else:
+                        live_leg_stop = entry + leg_risk
+                        live_leg_target = entry - leg_reward
+                        if live_leg_stop <= entry or live_leg_target >= entry:
+                            continue
+                    shadow_legs.append({
+                        "name": str(raw_leg.get("name") or "target_leg"),
+                        "volume_weight": float(weight),
+                        "stop_loss": round(live_leg_stop, 5),
+                        "take_profit": round(live_leg_target, 5),
+                        "risk_distance": round(leg_risk, 5),
+                        "status": "open",
+                        "max_favourable_r": 0.0,
+                        "max_adverse_r": 0.0,
+                    })
+
             item = {
                 "event_key": event_key,
                 "strategy_id": strategy_id,
@@ -252,6 +405,10 @@ def advance_strategy_outcomes(
                 "reference_target": target,
                 "risk_distance": round(risk, 5),
                 "reference_risk_reward": candidate.get("reference_risk_reward"),
+                "shadow_target_legs": shadow_legs if len(shadow_legs) >= 2 else None,
+                "target_management_model": (
+                    "two_leg_75_25_shadow" if len(shadow_legs) >= 2 else "single_target_shadow"
+                ),
                 "expires_at": expiry_at.isoformat(),
                 "max_favourable_r": 0.0,
                 "max_adverse_r": 0.0,
