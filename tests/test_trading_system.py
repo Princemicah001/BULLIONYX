@@ -813,6 +813,89 @@ async def test_dashboard_runner_stop_leaves_open_positions_at_broker(tmp_path):
 
 
 
+@pytest.mark.asyncio
+async def test_repeated_runner_errors_retry_without_persistent_entry_pause(tmp_path):
+    broker = MockBroker(base_price=2650.0)
+    journal = TradeJournal(
+        backend="sqlite",
+        sqlite_path=tmp_path / "runner-self-heal.db",
+    )
+    # Simulate the stale flags written by the previous eight-error circuit breaker.
+    journal.set_state("ai_runner_error_pause", True)
+    journal.set_state("ai_pause_entries", True)
+    settings = _make_settings(
+        data_dir=tmp_path / "runner-self-heal-data",
+        autonomous_strategy_radar_execution=True,
+    )
+    runner = AutonomousTrader(
+        broker=broker,
+        journal=journal,
+        auto_execute=False,
+        poll_seconds=0.1,
+        settings=settings,
+    )
+
+    async def fail_cycle():
+        raise RuntimeError("temporary MT5 cycle fault")
+
+    runner.run_cycle = fail_cycle
+    results = await runner.run_forever(max_cycles=8)
+
+    assert len(results) == 8
+    assert all(item["status"] == "error" for item in results)
+    assert runner.status.consecutive_errors == 8
+    assert journal.get_state("ai_runner_error_pause", False) is False
+    assert journal.get_state("ai_owner_pause_entries", None) is False
+    assert journal.get_state("ai_pause_entries", True) is False
+    assert journal.get_state("ai_pause_entries_recovered_at")
+
+
+@pytest.mark.asyncio
+async def test_account_risk_block_rechecks_each_cycle_without_latching_owner_pause(tmp_path):
+    broker = MockBroker(base_price=2650.0)
+    await broker.connect()
+    journal = TradeJournal(
+        backend="sqlite",
+        sqlite_path=tmp_path / "runner-risk-recovery.db",
+    )
+    settings = _make_settings(
+        data_dir=tmp_path / "runner-risk-recovery-data",
+        autonomous_strategy_radar_execution=True,
+    )
+    runner = AutonomousTrader(
+        broker=broker,
+        journal=journal,
+        auto_execute=True,
+        settings=settings,
+    )
+
+    async def no_scan():
+        return None
+
+    async def no_radar_execution(**kwargs):
+        return {"status": "no_fresh_unattempted_trigger", "orders_submitted": False}
+
+    runner._scan_strategy_brain = no_scan
+    runner._execute_strategy_radar_candidates = no_radar_execution
+    risk_results = iter([
+        (False, "temporary account risk test block"),
+        (True, None),
+    ])
+    runner.execution.risk.can_trade_today = lambda **kwargs: next(risk_results)
+
+    first = await runner.run_cycle()
+    assert first["entry_scanning"] == "paused_by_risk_limit"
+    assert journal.get_state("ai_risk_pause_reason") == "temporary account risk test block"
+    assert journal.get_state("ai_owner_pause_entries", False) is False
+    assert journal.get_state("ai_pause_entries", False) is False
+
+    second = await runner.run_cycle()
+    assert second["strategy_radar_execution"]["status"] == "no_fresh_unattempted_trigger"
+    assert journal.get_state("ai_risk_pause_reason") is None
+    assert journal.get_state("ai_owner_pause_entries", False) is False
+    await broker.disconnect()
+
+
 def test_risk_and_execution_boundaries_reject_non_xauusd_proposals(tmp_path):
     settings = _make_settings()
     proposal = _make_proposal()
