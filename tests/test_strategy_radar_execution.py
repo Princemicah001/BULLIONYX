@@ -121,9 +121,10 @@ def test_strategy_radar_uses_timeframe_capped_sell_target_without_ai():
     assert "timeframe_target_cap=2.0000R" in proposal.evidence
     assert "selected_target_reward_risk=2.0000R" in proposal.evidence
     assert abs(proposal.entry_price - proposal.stop_loss) > 0
-    assert abs(proposal.entry_price - proposal.take_profit) == (
-        2.0 * abs(proposal.entry_price - proposal.stop_loss)
-    )
+    assert abs(
+        abs(proposal.entry_price - proposal.take_profit)
+        - 2.0 * abs(proposal.entry_price - proposal.stop_loss)
+    ) <= 1e-9
     assert proposal.risk_amount_usd <= _demo_account().balance * 0.03
 
 
