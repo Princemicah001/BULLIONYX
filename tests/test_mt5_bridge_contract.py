@@ -601,3 +601,49 @@ def test_mt5linux_conversion_helper_is_installed_in_persistent_server_globals():
     assert connection.executed is not None
     assert "globals(), globals()" in connection.executed
     assert "_mt5linux_to_plain" in connection.executed
+
+
+def test_mt5_bridge_binds_server_to_loopback_and_verifies_helper(monkeypatch, tmp_path):
+    terminal = tmp_path / "terminal64.exe"
+    server = tmp_path / "mt5server.exe"
+    server.write_bytes(b"MZ" + (b"0" * 32))
+    state_dir = tmp_path / "state"
+    terminal_log = tmp_path / "logs" / "mt5-terminal.log"
+    bridge_log = state_dir / "mt5server.log"
+    terminal_pid_file = state_dir / "mt5terminal.pid"
+    bridge_pid_file = state_dir / "mt5server.pid"
+
+    monkeypatch.setattr(mt5_bridge.shutil, "which", lambda name: "/usr/bin/wine")
+    monkeypatch.setattr(mt5_bridge, "locate_terminal", lambda: terminal)
+    monkeypatch.setattr(mt5_bridge, "process_running", lambda fragment: False)
+    monkeypatch.setattr(mt5_bridge, "SERVER_EXE", server)
+    monkeypatch.setattr(mt5_bridge, "STATE_DIR", state_dir)
+    monkeypatch.setattr(mt5_bridge, "TERMINAL_LOG_FILE", terminal_log)
+    monkeypatch.setattr(mt5_bridge, "LOG_FILE", bridge_log)
+    monkeypatch.setattr(mt5_bridge, "TERMINAL_PID_FILE", terminal_pid_file)
+    monkeypatch.setattr(mt5_bridge, "PID_FILE", bridge_pid_file)
+
+    port_checks = iter((False, True))
+    monkeypatch.setattr(mt5_bridge, "port_open", lambda: next(port_checks, True))
+    verified = []
+    monkeypatch.setattr(mt5_bridge, "_verify_rpyc_server", lambda: verified.append(True))
+
+    commands = []
+
+    class FakeProcess:
+        def __init__(self, command, **kwargs):
+            commands.append((command, kwargs))
+            self.pid = 1000 + len(commands)
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(mt5_bridge.subprocess, "Popen", FakeProcess)
+
+    mt5_bridge.start()
+
+    bridge_command = commands[1][0]
+    assert bridge_command[bridge_command.index("--host") + 1] == "127.0.0.1"
+    assert bridge_command[bridge_command.index("--port") + 1] == str(mt5_bridge.PORT)
+    assert verified == [True]
+    assert bridge_pid_file.read_text(encoding="ascii") == "1002"
