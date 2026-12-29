@@ -526,6 +526,33 @@ def test_strategy_time_horizon_does_not_expire_manual_positions_or_when_disabled
     assert engine._strategy_time_horizon_reason(radar, now) is None
 
 
+def test_target_approach_capture_recognizes_legacy_radar_journal_reasoning():
+    engine = object.__new__(ExecutionEngine)
+    engine.settings = _settings(
+        autonomous_demo_tp_near_target_r=0.10,
+        autonomous_demo_tp_reversal_r=0.15,
+    )
+    record = SimpleNamespace(
+        direction=TradeDirection.BUY,
+        entry_price=3600.0,
+        stop_loss=3595.0,
+        take_profit=3610.0,
+        metadata={
+            "reasoning": "Deterministic Strategy Brain S04 BUY from a completed H1 XAUUSD bar",
+            "initial_risk_distance": 5.0,
+        },
+    )
+    position = SimpleNamespace(price_open=3600.0, sl=3595.0, tp=3610.0, type="buy")
+    near_quote = BrokerPrice("XAUUSD", 3609.60, 3609.80, 0.20, datetime.now(timezone.utc))
+    reversal_quote = BrokerPrice("XAUUSD", 3608.50, 3608.70, 0.20, datetime.now(timezone.utc))
+
+    assert engine._target_approach_reversal_reason(position, record, near_quote) is None
+    assert record.metadata["target_capture_near_seen"] is True
+    assert engine._target_approach_reversal_reason(position, record, reversal_quote) == (
+        "near_take_profit_reversal_profit_capture"
+    )
+
+
 def test_target_approach_capture_ignores_non_radar_positions():
     engine = object.__new__(ExecutionEngine)
     engine.settings = _settings()
