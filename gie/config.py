@@ -170,6 +170,10 @@ class Settings(BaseSettings):
     autonomous_demo_take_profit_capture_enabled: bool = True
     autonomous_demo_tp_near_target_r: float = 0.10
     autonomous_demo_tp_reversal_r: float = 0.15
+    autonomous_demo_max_hold_minutes_m5: float = 90.0
+    autonomous_demo_max_hold_minutes_m15: float = 240.0
+    autonomous_demo_max_hold_minutes_h1: float = 720.0
+    autonomous_demo_max_hold_minutes_h4: float = 2160.0
     exposure_mode: str = "margin"                # "margin" | "notional"
     min_risk_reward_ratio: float = 1.5           # minimum RR to accept
     max_spread_points: float = 50.0              # max spread in MT5 points (point=0.01 -> $0.50)
