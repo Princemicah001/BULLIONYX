@@ -393,3 +393,33 @@ def test_doji_requires_a_later_completed_directional_confirmation():
         and item["direction"] == "bullish"
         for item in patterns
     )
+
+
+def test_countertrend_key_level_reversal_remains_visible_but_not_triggered():
+    stamp = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    entry_context = {
+        "status": "ready", "regime": "trending", "patterns": [{
+            "name": "bullish_pin_bar", "family": "pin_bar", "direction": "bullish",
+            "strength": 0.9, "description": "Bullish rejection at support.",
+        }],
+        "atr14": 10.0, "last_close": 3000.0,
+        "last_completed_at": stamp.isoformat(), "location": "support",
+        "support": {"price": 2998.0, "touches": 3, "distance_atr": 0.2},
+        "resistance": {"price": 3040.0, "touches": 2, "distance_atr": 4.0},
+        "trend": "bearish", "phase": "retracement", "pullback_fraction": 0.4,
+        "candle": {"lower_wick": 6.0, "upper_wick": 1.0},
+    }
+    contexts = {
+        "D1": {"status": "ready", "trend": "bearish"},
+        "H4": {"status": "ready", "trend": "bearish"},
+        "H1": entry_context,
+    }
+    diagnostics = []
+    candidates = ci._candidate_for(
+        entry_context, "H1", contexts, diagnostics=diagnostics
+    )
+    assert candidates == []
+    assert diagnostics[0]["state"] == "ARMED"
+    assert diagnostics[0]["reason_code"] == "HTF_COUNTERTREND_CONFIRMATION"
+
+
