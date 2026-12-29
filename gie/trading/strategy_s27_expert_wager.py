@@ -334,6 +334,18 @@ def evaluate_s27(
         return None
 
     breakout_at = _stamp(cycle.get("breakout_at"))
+    fallback_stamp = (
+        _stamp(previous.get("source_bar_at"))
+        or _stamp(cycle.get("last_processed_m15_at"))
+        or _stamp(cycle.get("ready_after"))
+        or breakout_at
+        or now
+    )
+    source_bar = (
+        m15_bars[-1] if m15_bars
+        else daily_bars[-1] if daily_bars
+        else {"time": fallback_stamp}
+    )
     if breakout_at is None or (now - breakout_at).total_seconds() > MAX_CYCLE_AGE_DAYS * 86400:
         cycle["phase"] = "INVALIDATED"
         cycle["used"] = True
@@ -419,7 +431,7 @@ def evaluate_s27(
         )
         return _candidate(
             state="ARMED",
-            source_bar=m15_bars[-1] if m15_bars else daily_bars[-1],
+            source_bar=source_bar,
             cycle=cycle,
             direction=direction,
             rationale="Daily extension confirmed; waiting for price to retrace to the 0.75 limit level.",
@@ -429,7 +441,7 @@ def evaluate_s27(
     if cycle.get("phase") == "INVALIDATED":
         return _candidate(
             state="INVALIDATED",
-            source_bar=m15_bars[-1] if m15_bars else daily_bars[-1],
+            source_bar=source_bar,
             cycle=cycle,
             direction=direction,
             rationale="The daily cycle was invalidated by a completed close beyond its originating swing or by expiry.",
@@ -440,7 +452,7 @@ def evaluate_s27(
         cycle["phase"] = "COMPLETE"
         return _candidate(
             state="ARMED",
-            source_bar=m15_bars[-1] if m15_bars else daily_bars[-1],
+            source_bar=source_bar,
             cycle=cycle,
             direction=direction,
             rationale="This Fibonacci cycle has been consumed or invalidated; no further entries are allowed until a fresh daily breakout.",
@@ -592,7 +604,7 @@ def evaluate_s27(
 
         cycle["last_processed_m15_at"] = bar["time"].isoformat()
 
-    latest = m15_bars[-1] if m15_bars else daily_bars[-1]
+    latest = source_bar
     phase_text = str(cycle.get("phase", "WAIT_REJECTION")).replace("_", " ").lower()
     reason = {
         "WAIT_REJECTION": "Daily LWMA240 trend and previous-day breakout are confirmed; waiting for a 0.75 Fibonacci rejection.",
