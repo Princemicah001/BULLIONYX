@@ -45,7 +45,10 @@ def test_dashboard_refresh_is_independent_when_market_price_is_unavailable():
     assert "Market stream update unavailable" in html
     assert "Live · MT5 quote stream" in html
     assert "Market stream disconnected · reconnecting" in html
-    assert "const [h, acc, px, pos, props, journal, perf, run] = values;" in html
+    assert "const [h, acc, px, pos, props, journal, perf, run, candleReport, radarHistory] = values;" in html
+    assert "renderCandleIntelligence(candleReport, radarHistory);" in html
+    assert "api('/market/candle-intelligence')" in html
+    assert "api('/strategy/radar/history?limit=100')" in html
 
     # Broker heartbeat and market-data freshness are separate states.
     error_block = html.split("if (m.type === 'error') {", 1)[1].split("return;", 1)[0]
