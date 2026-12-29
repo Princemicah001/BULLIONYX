@@ -422,6 +422,7 @@ class AutonomousTrader:
                 spread_price=float(price.spread_price),
                 max_scalp_spread_price=scalp_cap,
                 server_utc_offset_hours=server_offset,
+                point_size=float(spec.point or spec.tick_size or 0.01),
             )
 
             # The book-based candle reader is a first-class companion to the
