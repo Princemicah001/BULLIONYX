@@ -710,6 +710,22 @@ class ExecutionEngine:
                                     pos.ticket, exc,
                                 )
 
+                if market_quote is not None and self._is_strategy_radar_managed(record):
+                    time_exit_reason = self._strategy_time_horizon_reason(record, now)
+                    if time_exit_reason:
+                        try:
+                            closed = await self.close_position(
+                                record.trade_id, reason=time_exit_reason
+                            )
+                            if closed:
+                                updated_or_closed.append(closed)
+                                continue
+                        except Exception as exc:
+                            log.warning(
+                                "Strategy time-horizon close failed for XAUUSD ticket=%s: %s",
+                                pos.ticket, exc,
+                            )
+
                 # Max hold time exit for SCALP positions
                 setup_type = str(record.metadata.get("setup_type") or "setup")
                 opened_at = _aware(record.filled_at or record.created_at)
@@ -752,6 +768,33 @@ class ExecutionEngine:
         finally:
             if not already_connected:
                 await self.broker.disconnect()
+
+    def _strategy_time_horizon_reason(
+        self, record: TradeRecord, now: datetime
+    ) -> str | None:
+        """Exit a strategy-radar position that has exceeded its timeframe horizon."""
+        if not self._is_strategy_radar_managed(record):
+            return None
+        meta = record.metadata or {}
+        timeframe = str(meta.get("timeframe") or "H1").upper()
+        defaults = {"M5": 90.0, "M15": 240.0, "H1": 720.0, "H4": 2160.0}
+        setting_name = f"autonomous_demo_max_hold_minutes_{timeframe.lower()}"
+        try:
+            max_hold_minutes = float(getattr(
+                self.settings, setting_name, defaults.get(timeframe, 720.0)
+            ))
+        except (TypeError, ValueError):
+            max_hold_minutes = defaults.get(timeframe, 720.0)
+        if not math.isfinite(max_hold_minutes) or max_hold_minutes <= 0:
+            return None
+        opened_at = _aware(record.filled_at or record.created_at)
+        age_minutes = max(0.0, (now - opened_at).total_seconds() / 60.0)
+        if age_minutes < max_hold_minutes:
+            return None
+        return (
+            f"strategy_time_horizon_exit_{timeframe.lower()}_"
+            f"{int(max_hold_minutes)}m"
+        )
 
     async def _apply_strategy_target_horizon(self, pos, record: TradeRecord, quote) -> TradeRecord | None:
         """Tighten an older strategy-radar TP to the current timeframe horizon.
