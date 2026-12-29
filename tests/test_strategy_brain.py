@@ -27,10 +27,11 @@ def _bar(stamp, open_price=3000.0, high=3002.0, low=2998.0, close=3001.0, volume
     )
 
 
-def test_catalogue_contains_25_stable_strategy_identifiers():
-    assert len(brain.CATALOG) == 25
-    assert len({item["id"] for item in brain.CATALOG}) == 25
+def test_catalogue_contains_26_stable_strategy_identifiers():
+    assert len(brain.CATALOG) == 26
+    assert len({item["id"] for item in brain.CATALOG}) == 26
     assert brain.CATALOG_BY_ID["S25"]["status"] == "context_only"
+    assert brain.CATALOG_BY_ID["S26"]["status"] == "active"
 
 
 def test_scanner_excludes_forming_candle():
@@ -208,6 +209,35 @@ def test_s04_only_triggers_when_ema_alignment_is_newly_established():
 
 
     
+def test_s26_detects_pullback_rejection_after_ema_alignment_is_established(monkeypatch):
+    now = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
+    ema_values = {20: 3030.0, 50: 3020.0, 190: 3000.0}
+    monkeypatch.setattr(brain, "_ema", lambda values, period: ema_values[period])
+    monkeypatch.setattr(brain, "_atr", lambda bars, period=14: 10.0)
+    h1 = [
+        _bar(
+            now - timedelta(hours=206 - index),
+            open_price=3040.0, high=3044.0, low=3036.0, close=3041.0,
+        )
+        for index in range(204)
+    ]
+    # Prior close remains above the already aligned EMA stack; the latest
+    # completed bar pulls back to EMA20, rejects lower prices and closes above.
+    h1.append(_bar(
+        now - timedelta(hours=1),
+        open_price=3032.0, high=3040.0, low=3025.0, close=3038.0,
+    ))
+
+    result = brain.scan_strategy_brain({"H1": h1}, now=now)
+    s26 = next(
+        item for item in result["candidates"] if item["strategy_id"] == "S26"
+    )
+    assert s26["state"] == "TRIGGERED"
+    assert s26["direction"] == "buy"
+    assert s26["reference_stop"] < s26["reference_entry"]
+    assert result["strategy_evaluations"]["S26"]["state"] == "TRIGGERED"
+
+
 def test_s07_arms_displacement_then_triggers_on_a_later_order_block_retest():
     now = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
     h1 = [
