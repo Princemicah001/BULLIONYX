@@ -66,7 +66,7 @@ def test_lwma240_uses_higher_weight_for_the_latest_completed_close():
 
 def test_daily_breakout_arms_custom_fibonacci_cycle():
     daily = _daily_breakout()
-    now = daily[-1]["time"] + timedelta(days=1, hours=1)
+    now = daily[-1]["time"] + timedelta(days=1, hours=3)
 
     candidate = evaluate_s27(daily, [], None, now=now, point_size=0.01)
 
@@ -142,7 +142,7 @@ def test_filled_s27_cycle_cannot_reenter_the_same_fibonacci_level():
 
 def test_later_daily_close_beyond_zero_arms_limit_at_point_075():
     daily = _daily_breakout()
-    now = daily[-1]["time"] + timedelta(days=1, hours=1)
+    now = daily[-1]["time"] + timedelta(days=1, hours=3)
     armed = evaluate_s27(daily, [], None, now=now, point_size=0.01)
     next_daily = daily[-1]["time"] + timedelta(days=1)
     extension_day = {
@@ -164,7 +164,7 @@ def test_later_daily_close_beyond_zero_arms_limit_at_point_075():
     assert armed_limit["state"] == "ARMED"
     assert armed_limit["lifecycle"]["phase"] == "WAIT_LIMIT_FILL"
 
-    limit_time = next_daily + timedelta(days=1)
+    limit_time = next_daily + timedelta(days=1, minutes=15)
     limit_bars = [
         _m15_bar(limit_time, 3010.0, 3012.0, 3008.0, 3010.0),
         _m15_bar(limit_time + timedelta(minutes=15), 3000.0, 3002.0, 2994.0, 2997.0),
@@ -185,7 +185,7 @@ def test_later_daily_close_beyond_zero_arms_limit_at_point_075():
 
 def test_strategy_brain_reports_s27_as_shadow_only_not_executable():
     daily = _daily_breakout()
-    now = daily[-1]["time"] + timedelta(days=1, hours=1)
+    now = daily[-1]["time"] + timedelta(days=1, hours=3)
     result = strategy_brain.scan_strategy_brain(
         {"D1": daily, "M15": _rejection_sequence(now)},
         now=now,
