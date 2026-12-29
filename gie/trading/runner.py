@@ -1359,6 +1359,7 @@ class AutonomousTrader:
         # from this point, and completed standby/risk cycles do not inherit an
         # obsolete error streak.
         self.status.consecutive_errors = 0
+        self.status.last_error = None
 
         # Keep the runner armed through closed/paused market sessions, but do
         # not scan, manage positions or submit orders on stale XAUUSD data.
