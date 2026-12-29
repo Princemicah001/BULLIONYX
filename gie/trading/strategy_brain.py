@@ -41,6 +41,7 @@ CATALOG = (
  {"id":"S23","name":"NR7 daily compression breakout","status":"active","tf":"D1"},
  {"id":"S24","name":"XAU/XAG cointegration / OU spread","status":"data_dependent","tf":"D1"},
  {"id":"S25","name":"Volatility-adaptive allocator","status":"context_only","tf":"H4"},
+ {"id":"S26","name":"20/50/190 EMA aligned pullback continuation","status":"active","tf":"H1"},
 )
 CATALOG_BY_ID = {x["id"]: x for x in CATALOG}
 
@@ -52,6 +53,7 @@ STRATEGY_MINIMUM_BARS = {
     "S03": {"H4": 30},
     "S04": {"H1": 205},
     "S05": {"H4": 210},
+    "S26": {"H1": 205},
     "S06": {"M5": 20, "D1": 2},
     "S07": {"H1": 30},
     "S08": {"M5": 25},
@@ -84,6 +86,7 @@ STRATEGY_NO_SETUP_REASONS = {
     "S20": "No qualifying first-touch psychological handle rejection met the RSI and prior-session filters.",
     "S21": "The latest completed D1 close did not break either the prior 20-day or 55-day Donchian range.",
     "S23": "No narrowest-of-seven D1 range was followed by a completed M15 breakout.",
+    "S26": "No completed H1 pullback to EMA20/EMA50 produced a bullish/bearish rejection while the prior 20/50/190 EMA stack remained aligned.",
 }
 
 # Gold normally has a weekend closure and occasional multi-day holidays.
@@ -291,6 +294,54 @@ def _detect(
             elif z["close"]<e200 and r0>=50>r1 and _reject(z,"sell"):
                 q=_signal("S05","sell","H4",z,z["close"],z["high"]+a,"H4 price below EMA200; RSI crossed back below 50 after a bounce.",2.25)
                 if q:out.append(q)
+    # S26: continuation pullbacks after an H1 EMA stack is already
+    # established. S04 remains the one-time alignment transition; S26 is the
+    # separate recurring setup requiring a later EMA20/EMA50 retest/rejection.
+    if len(h1)>=205:
+        c=[x["close"] for x in h1]
+        e20,e50,e190=(_ema(c,n) for n in (20,50,190))
+        p20,p50,p190=(_ema(c[:-1],n) for n in (20,50,190))
+        a=_atr(h1);z=h1[-1];previous_close=c[-2]
+        if a and None not in (e20,e50,e190,p20,p50,p190):
+            bullish_now=z["close"]>e20>e50>e190
+            bearish_now=z["close"]<e20<e50<e190
+            bullish_before=previous_close>p20>p50>p190
+            bearish_before=previous_close<p20<p50<p190
+            touch_buffer=0.20*a
+            bullish_ema_touch=any(
+                z["low"]<=level+touch_buffer and z["high"]>=level-touch_buffer
+                for level in (e20,e50)
+            )
+            bearish_ema_touch=any(
+                z["high"]>=level-touch_buffer and z["low"]<=level+touch_buffer
+                for level in (e20,e50)
+            )
+            if (
+                bullish_now and bullish_before and bullish_ema_touch
+                and z["close"]>e20 and z["close"]>e50 and _reject(z,"buy")
+            ):
+                stop=min(z["low"],e50)-0.25*a
+                q=_signal(
+                    "S26","buy","H1",z,z["close"],stop,
+                    "Existing H1 20>50>190 EMA stack held; a later pullback touched EMA20/EMA50 and a completed bullish rejection reclaimed both.",
+                    2.5,min(e20,e50),
+                )
+                if q and abs(q["reference_entry"]-q["reference_stop"])<=3.5*a:
+                    q["event_identity"]=f"{z['time'].isoformat()}|bullish-ema-pullback"
+                    out.append(q)
+            elif (
+                bearish_now and bearish_before and bearish_ema_touch
+                and z["close"]<e20 and z["close"]<e50 and _reject(z,"sell")
+            ):
+                stop=max(z["high"],e50)+0.25*a
+                q=_signal(
+                    "S26","sell","H1",z,z["close"],stop,
+                    "Existing H1 20<50<190 EMA stack held; a later pullback touched EMA20/EMA50 and a completed bearish rejection reclaimed neither.",
+                    2.5,max(e20,e50),
+                )
+                if q and abs(q["reference_entry"]-q["reference_stop"])<=3.5*a:
+                    q["event_identity"]=f"{z['time'].isoformat()}|bearish-ema-pullback"
+                    out.append(q)
     # S06: previous-day liquidity sweep, displacement and FVG.
     if len(m5)>=20 and len(d1)>=2 and spread<=max_scalp_spread:
         pdh,pdl=d1[-2]["high"],d1[-2]["low"];a,b0,c=m5[-3:];atr=_atr(m5)
