@@ -1473,13 +1473,6 @@ class AutonomousTrader:
 
                 if str(self.status.last_error or "").startswith("Official BLS/BEA/Federal Reserve calendar"):
                     self.status.last_error = None
-                legacy_reason = str(self.journal.get_state("ai_risk_pause_reason", "") or "")
-                if (
-                    self.journal.get_state("ai_pause_entries", False)
-                    and legacy_reason.startswith("Official BLS/BEA/Federal Reserve calendar")
-                ):
-                    self.journal.set_state("ai_pause_entries", False)
-                    self.journal.set_state("ai_risk_pause_reason", None)
 
 
             # 2. Check daily loss & drawdown gates before generating new entries
@@ -1578,17 +1571,17 @@ class AutonomousTrader:
                 # protect any existing session-owned position.
                 if self.auto_execute:
                     prior_reason = self.journal.get_state("ai_risk_pause_reason", None)
-                    self.journal.set_state("ai_pause_entries", True)
                     self.journal.set_state("ai_risk_pause_reason", halt_reason)
                     if prior_reason != halt_reason:
                         record_activity(self.journal, {
                             "category": "RISK_CONTROL",
-                            "title": "New entries paused by configured account risk control",
+                            "title": "New entries temporarily blocked by account risk control",
                             "message": (
-                                f"{halt_reason} Existing XAUUSD positions continue to be monitored; "
-                                "broker-side SL/TP and deterministic trailing logic remain active."
+                                f"{halt_reason} The condition is checked again on every runner cycle. "
+                                "Entry scanning resumes automatically when the configured risk check passes. "
+                                "Existing XAUUSD positions continue to be monitored and managed."
                             ),
-                            "status": "paused",
+                            "status": "blocked",
                         })
                 self.status.last_error = halt_reason
                 cycle_summary["entry_scanning"] = "paused_by_risk_limit"
@@ -1598,7 +1591,22 @@ class AutonomousTrader:
                 )
                 self.status.cycles_completed += 1
                 self.status.last_cycle_at = now.isoformat()
+                session_state = self.journal.get_state("ai_session_status", {})
+                if isinstance(session_state, dict) and session_state.get("active"):
+                    session_state.update({
+                        "analysis_cycles": self.status.cycles_completed,
+                        "trades_executed": self.status.trades_executed,
+                        "trades_rejected": self.status.trades_rejected,
+                        "last_cycle_at": now.isoformat(),
+                        "last_status": f"Account risk gate: {halt_reason}",
+                    })
+                    self.journal.set_state("ai_session_status", session_state)
                 return cycle_summary
+
+            # Release a previous risk block as soon as the current live check passes.
+            # The account-owner pause is deliberately independent.
+            if self.auto_execute and self.journal.get_state("ai_risk_pause_reason", None):
+                self.journal.set_state("ai_risk_pause_reason", None)
 
             # A wide but fresh quote is not a market-data outage. Existing
             # XAUUSD positions have already passed through monitor_positions()
@@ -1619,11 +1627,25 @@ class AutonomousTrader:
             # A user pause blocks new entries but deliberately keeps this
             # cycle's position monitoring, SL/TP reconciliation and trailing
             # management active.
-            if self.journal.get_state("ai_pause_entries", False):
+            owner_pause = self.journal.get_state(
+                "ai_owner_pause_entries",
+                self.journal.get_state("ai_pause_entries", False),
+            )
+            if owner_pause:
                 self.status.cycles_completed += 1
                 self.status.last_cycle_at = now.isoformat()
                 cycle_summary["entry_scanning"] = "paused_by_account_owner"
                 cycle_summary["position_management"] = "still_active"
+                session_state = self.journal.get_state("ai_session_status", {})
+                if isinstance(session_state, dict) and session_state.get("active"):
+                    session_state.update({
+                        "analysis_cycles": self.status.cycles_completed,
+                        "trades_executed": self.status.trades_executed,
+                        "trades_rejected": self.status.trades_rejected,
+                        "last_cycle_at": now.isoformat(),
+                        "last_status": "New entries paused by account owner",
+                    })
+                    self.journal.set_state("ai_session_status", session_state)
                 return cycle_summary
 
             # On MT5 demo, fresh Strategy Brain triggers are converted directly
@@ -1888,8 +1910,24 @@ class AutonomousTrader:
         except Exception as exc:
             log.exception("Autonomous cycle error: %s", exc)
             self.status.consecutive_errors += 1
-            self.status.last_error = str(exc)
-            cycle_summary["error"] = str(exc)
+            self.status.last_error = f"{type(exc).__name__}: {exc}"
+            cycle_summary["error"] = self.status.last_error
+            try:
+                self.status.broker_connected = await self.broker.is_connected()
+            except Exception:
+                self.status.broker_connected = False
+            record_activity(self.journal, {
+                "category": "RUNNER_HEALTH",
+                "title": "XAUUSD runner cycle failed; automatic retry scheduled",
+                "message": (
+                    f"{self.status.last_error} Consecutive errors={self.status.consecutive_errors}; "
+                    "the runner will reconnect when necessary and retry with bounded backoff. "
+                    "No persistent entry pause was applied."
+                ),
+                "status": "retrying",
+                "consecutive_errors": self.status.consecutive_errors,
+                "last_error": self.status.last_error,
+            })
             try:
                 session_state = self.journal.get_state("ai_session_status", {})
                 if isinstance(session_state, dict) and session_state.get("active"):
@@ -2013,16 +2051,28 @@ class AutonomousTrader:
             if self.settings.ai_trader_enabled:
                 gdelt_task = asyncio.create_task(self._refresh_gdelt_loop())
             self.journal.set_state("ai_stop_session", False)
-            prior_runner_error_pause = bool(
+            legacy_pause = bool(self.journal.get_state("ai_pause_entries", False))
+            legacy_error_pause = bool(
                 self.journal.get_state("ai_runner_error_pause", False)
             )
-            prior_risk_pause_reason = self.journal.get_state("ai_risk_pause_reason", None)
-            if prior_runner_error_pause and not prior_risk_pause_reason:
-                # A previous runner error pause is system-owned. An explicit
-                # account-owner restart clears that stale pause; genuine
-                # risk-limit pauses remain in force and are recalculated below.
-                self.journal.set_state("ai_pause_entries", False)
-                self.journal.set_state("ai_pause_entries_recovered_at", datetime.now(timezone.utc).isoformat())
+            legacy_risk_pause = self.journal.get_state("ai_risk_pause_reason", None)
+            owner_pause = self.journal.get_state("ai_owner_pause_entries", None)
+            if owner_pause is None:
+                # Older releases stored owner, risk and runner-error pauses in
+                # one boolean. Only migrate it as an owner pause when there is
+                # no evidence that the old system generated the block.
+                owner_pause = legacy_pause and not (
+                    legacy_error_pause or bool(legacy_risk_pause)
+                )
+                self.journal.set_state("ai_owner_pause_entries", bool(owner_pause))
+            else:
+                owner_pause = bool(owner_pause)
+            self.journal.set_state("ai_pause_entries", owner_pause)  # legacy display mirror
+            if legacy_error_pause or legacy_risk_pause:
+                self.journal.set_state(
+                    "ai_pause_entries_recovered_at",
+                    datetime.now(timezone.utc).isoformat(),
+                )
             self.journal.set_state("ai_runner_error_pause", False)
             # Preserve prior BULLIONYX-owned positions across a dashboard
             # restart. The dashboard start gate only adopts positions already
@@ -2090,6 +2140,17 @@ class AutonomousTrader:
                     self.status.broker_connected = False
                     self.status.last_error = f"{type(exc).__name__}: {exc}"
                     result = {"status": "error", "error": self.status.last_error}
+                    record_activity(self.journal, {
+                        "category": "RUNNER_HEALTH",
+                        "title": "XAUUSD runner connection/cycle error; retrying",
+                        "message": (
+                            f"{self.status.last_error} Consecutive errors={self.status.consecutive_errors}; "
+                            "the next cycle will reconnect and retry with bounded backoff."
+                        ),
+                        "status": "retrying",
+                        "consecutive_errors": self.status.consecutive_errors,
+                        "last_error": self.status.last_error,
+                    })
 
                 self.status.last_cycle_duration_seconds = round(
                     max(0.0, asyncio.get_running_loop().time() - cycle_started_monotonic), 3
@@ -2098,21 +2159,6 @@ class AutonomousTrader:
                 if len(results) > 200:
                     del results[:-200]
                 cycles += 1
-                if self.status.consecutive_errors >= 8:
-                    if not self.journal.get_state("ai_runner_error_pause", False):
-                        self.journal.set_state("ai_runner_error_pause", True)
-                        self.journal.set_state("ai_pause_entries", True)
-                        record_activity(self.journal, {
-                            "category": "RUNNER_HEALTH",
-                            "title": "New entries paused after repeated runner errors",
-                            "message": (
-                                f"{self.status.consecutive_errors} consecutive runner errors occurred. "
-                                "The process is backing off and retrying connectivity, but no new entry "
-                                "will be opened until an account owner resumes scanning after checking the cause."
-                            ),
-                            "status": "warning",
-                            "last_error": self.status.last_error,
-                        })
                 if result.get("status") == "halted" or result.get("halted"):
                     self.status.last_error = str(
                         result.get("reason") or result.get("halted")
