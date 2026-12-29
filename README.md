@@ -24,12 +24,22 @@ chmod +x launch.sh
 
 The launcher starts/checks PostgreSQL, starts or reuses the MetaTrader 5 terminal
 and local RPyC bridge through `scripts/mt5_bridge.py`, then starts the research
-API and dashboard. It does **not** start trading automatically. Open the
-dashboard and explicitly select **Start AutoTrading** after reviewing the
-account and risk state. The dashboard verifies the MT5 demo account, terminal
-permissions, XAUUSD quote/history and deterministic risk preflight. In the
-deterministic Strategy Brain profile, Groq is not required for entries; Groq
-remains a separate dependency for AI chat and other LLM-assisted features.
+API and dashboard. By default it also holds a `systemd-inhibit` lock against
+system sleep, idle suspend and lid/suspend/hibernate-key sleep handling for the
+full foreground-supervisor lifetime. The display may still turn off; the
+machine stays awake. The lock is released on normal shutdown or Ctrl+C. Keep
+the laptop on external power: this prevents suspend, not battery depletion,
+power loss, overheating, manual shutdown or network failure. Set
+`BULLIONYX_KEEP_AWAKE=false` in `.env` only to opt out. If
+`systemd-inhibit` is unavailable, startup fails closed rather than silently
+running without sleep protection.
+
+The launcher does **not** start trading automatically. Open the dashboard and
+explicitly select **Start AutoTrading** after reviewing the account and risk
+state. The dashboard verifies the MT5 demo account, terminal permissions,
+XAUUSD quote/history and deterministic risk preflight. In the deterministic
+Strategy Brain profile, Groq is not required for entries; Groq remains a
+separate dependency for AI chat and other LLM-assisted features.
 
 Autonomous trading runs continuously in the dashboard service until you stop it.
 Closing the browser does not stop it. Stopping/restarting the dashboard service
