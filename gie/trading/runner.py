@@ -389,7 +389,7 @@ class AutonomousTrader:
             )
         self._last_brain_scan_started_monotonic = scan_started
         refresh_errors: dict[str, str] = {}
-        counts = {"M5": 240, "M15": 240, "H1": 720, "H4": 240, "D1": 240}
+        counts = {"M5": 240, "M15": 240, "H1": 720, "H4": 240, "D1": 260}
         server_offset = float(
             getattr(self.settings, "mt5_server_utc_offset_hours", 0.0)
         )
