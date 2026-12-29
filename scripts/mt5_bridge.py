@@ -111,7 +111,12 @@ def start():
 
 def restart_server():
     """Restart only the manager-owned RPyC bridge, preserving the MT5 terminal."""
-    _stop_process_group(PID_FILE,"MT5 bridge","mt5server.exe")
+    stopped = _stop_process_group(PID_FILE,"MT5 bridge","mt5server.exe")
+    if not stopped and port_open():
+        raise SystemExit(
+            "The RPyC port is open but this manager does not own its server process; "
+            "refusing to terminate an externally managed MT5 bridge."
+        )
     start()
 
 def status():
