@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from gie.config import Settings, apply_autonomous_demo_profile
+from gie.trading.execution import ExecutionEngine
 from gie.trading.news_guard import news_blackout_reason
 from gie.trading.radar_execution import build_strategy_radar_proposal
 from gie.trading.risk import RiskEngine
@@ -242,6 +243,130 @@ def test_strategy_radar_rejects_minimum_lot_that_exceeds_per_trade_budget():
     )
     assert proposal is None
     assert "minimum volume" in reason
+
+
+def test_strategy_radar_uses_shorter_m5_target_and_never_stretches_candidate_target():
+    now = datetime.now(timezone.utc)
+    candidate = _candidate()
+    candidate["timeframe"] = "M5"
+    price = BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now)
+
+    proposal, reason = build_strategy_radar_proposal(
+        candidate=candidate,
+        account=_demo_account(),
+        spec=_spec(),
+        price=price,
+        settings=_settings(),
+        now=now,
+    )
+
+    assert reason is None
+    assert proposal is not None
+    assert proposal.risk_reward_ratio == 1.5
+    assert "timeframe_target_cap=1.5000R" in proposal.evidence
+    assert "selected_target_reward_risk=1.5000R" in proposal.evidence
+
+    candidate["reference_target"] = (
+        candidate["reference_entry"]
+        - abs(candidate["reference_entry"] - candidate["reference_stop"]) * 1.4
+    )
+    proposal, reason = build_strategy_radar_proposal(
+        candidate=candidate,
+        account=_demo_account(),
+        spec=_spec(),
+        price=price,
+        settings=_settings(),
+        now=now,
+    )
+    assert proposal is None
+    assert "target will not be stretched" in reason
+
+
+def test_strategy_radar_m15_target_horizon_is_shorter_than_h1():
+    now = datetime.now(timezone.utc)
+    candidate = _candidate()
+    candidate["timeframe"] = "M15"
+    proposal, reason = build_strategy_radar_proposal(
+        candidate=candidate,
+        account=_demo_account(),
+        spec=_spec(),
+        price=BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now),
+        settings=_settings(),
+        now=now,
+    )
+    assert reason is None
+    assert proposal is not None
+    assert proposal.risk_reward_ratio == 1.75
+
+
+def test_target_approach_reversal_captures_near_tp_buy_profit():
+    engine = object.__new__(ExecutionEngine)
+    engine.settings = _settings(
+        autonomous_demo_tp_near_target_r=0.10,
+        autonomous_demo_tp_reversal_r=0.15,
+    )
+    record = SimpleNamespace(
+        direction=TradeDirection.BUY,
+        entry_price=3600.0,
+        stop_loss=3595.0,
+        take_profit=3610.0,
+        metadata={
+            "strategy_radar_managed": True,
+            "initial_risk_distance": 5.0,
+        },
+    )
+    position = SimpleNamespace(price_open=3600.0, sl=3595.0, tp=3610.0, type="buy")
+    near_quote = BrokerPrice("XAUUSD", 3609.60, 3609.80, 0.20, datetime.now(timezone.utc))
+    reversal_quote = BrokerPrice("XAUUSD", 3608.50, 3608.70, 0.20, datetime.now(timezone.utc))
+
+    assert engine._target_approach_reversal_reason(position, record, near_quote) is None
+    assert record.metadata["target_capture_near_seen"] is True
+    assert record.metadata["target_capture_best_price"] == 3609.6
+    assert engine._target_approach_reversal_reason(position, record, reversal_quote) == (
+        "near_take_profit_reversal_profit_capture"
+    )
+
+
+def test_target_approach_reversal_captures_near_tp_sell_profit():
+    engine = object.__new__(ExecutionEngine)
+    engine.settings = _settings(
+        autonomous_demo_tp_near_target_r=0.10,
+        autonomous_demo_tp_reversal_r=0.15,
+    )
+    record = SimpleNamespace(
+        direction=TradeDirection.SELL,
+        entry_price=3600.0,
+        stop_loss=3605.0,
+        take_profit=3590.0,
+        metadata={
+            "strategy_radar_managed": True,
+            "initial_risk_distance": 5.0,
+        },
+    )
+    position = SimpleNamespace(price_open=3600.0, sl=3605.0, tp=3590.0, type="sell")
+    near_quote = BrokerPrice("XAUUSD", 3590.20, 3590.40, 0.20, datetime.now(timezone.utc))
+    reversal_quote = BrokerPrice("XAUUSD", 3591.30, 3591.50, 0.20, datetime.now(timezone.utc))
+
+    assert engine._target_approach_reversal_reason(position, record, near_quote) is None
+    assert record.metadata["target_capture_near_seen"] is True
+    assert engine._target_approach_reversal_reason(position, record, reversal_quote) == (
+        "near_take_profit_reversal_profit_capture"
+    )
+
+
+def test_target_approach_capture_ignores_non_radar_positions():
+    engine = object.__new__(ExecutionEngine)
+    engine.settings = _settings()
+    record = SimpleNamespace(
+        direction=TradeDirection.BUY,
+        entry_price=3600.0,
+        stop_loss=3595.0,
+        take_profit=3610.0,
+        metadata={},
+    )
+    position = SimpleNamespace(price_open=3600.0, sl=3595.0, tp=3610.0, type="buy")
+    quote = BrokerPrice("XAUUSD", 3609.60, 3609.80, 0.20, datetime.now(timezone.utc))
+    assert engine._target_approach_reversal_reason(position, record, quote) is None
 
 
 def test_zero_daily_loss_percentage_disables_daily_loss_gate():
