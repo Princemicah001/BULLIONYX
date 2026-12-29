@@ -9,10 +9,54 @@ from fastapi.testclient import TestClient
 from gie.config import Settings
 from gie.trading.types import BrokerPrice, TradeDirection
 import gie.trading.dashboard as dashboard
-from gie.trading.broker import BrokerError, MT5Broker, MockBroker, create_broker
+from gie.trading.broker import (
+    BrokerError,
+    MT5Broker,
+    MockBroker,
+    _normalize_mt5linux_position_records,
+    create_broker,
+)
 from gie.trading.dashboard import _require_safe_demo_writes, dashboard_app, reset_dashboard_state
 from gie.trading.journal import TradeJournal
 import scripts.mt5_bridge as mt5_bridge
+
+
+def test_mt5linux_position_compat_uses_identifier_then_ticket():
+    type_tag = "__mt5linux_type__"
+    payload = [
+        {
+            type_tag: "TradePosition",
+            "ticket": 701,
+            "identifier": 1701,
+            "symbol": "XAUUSD",
+        },
+        {
+            type_tag: "TradePosition",
+            "ticket": 702,
+            "identifier": 0,
+            "symbol": "XAUUSD",
+        },
+        {
+            type_tag: "TradePosition",
+            "ticket": 703,
+            "identifier": 1703,
+            "position_id": 2703,
+            "symbol": "XAUUSD",
+        },
+        {
+            type_tag: "TradeDeal",
+            "ticket": 704,
+            "identifier": 1704,
+        },
+    ]
+
+    normalized = _normalize_mt5linux_position_records(payload, type_tag)
+
+    assert normalized[0]["position_id"] == 1701
+    assert normalized[1]["position_id"] == 702
+    assert normalized[2]["position_id"] == 2703
+    assert "position_id" not in normalized[3]
+
 
 @pytest.mark.asyncio
 async def test_demo_connection_fails_closed_when_account_mode_is_unavailable(monkeypatch):
