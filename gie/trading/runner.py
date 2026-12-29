@@ -426,7 +426,7 @@ class AutonomousTrader:
             )
 
             # The book-based candle reader is a first-class companion to the
-            # existing 26-rule base radar. Both consume this same validated MT5
+            # existing Strategy Brain catalogue. Both consume this same validated MT5
             # candle snapshot; candle candidates pass the exact same downstream
             # freshness, event-idempotency, account-risk and execution gates.
             previous_candle_state = self.journal.get_state(
