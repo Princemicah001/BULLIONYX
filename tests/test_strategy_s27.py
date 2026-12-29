@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import json
 
 import pytest
 
@@ -251,3 +252,27 @@ def test_completed_daily_close_beyond_origin_swing_invalidates_cycle():
     assert invalidated["state"] == "INVALIDATED"
     assert invalidated["lifecycle"]["phase"] == "INVALIDATED"
     assert invalidated["lifecycle"]["used"] is True
+
+
+def test_s27_swing_sequence_survives_json_state_round_trip():
+    daily = _daily_breakout()
+    now = daily[-1]["time"] + timedelta(days=1, hours=3)
+    armed = evaluate_s27(daily, [], None, now=now, point_size=0.01)
+    all_bars = _rejection_sequence(now)
+
+    partial = evaluate_s27(
+        daily, all_bars[:4], armed, now=now, point_size=0.01
+    )
+    persisted = json.loads(json.dumps(partial, default=str))
+
+    resumed = evaluate_s27(
+        daily,
+        all_bars,
+        persisted,
+        now=now + timedelta(minutes=15),
+        point_size=0.01,
+    )
+
+    assert resumed is not None
+    assert resumed["state"] == "TRIGGERED"
+    assert resumed["entry_mode"] == "fib_075_rejection_confirmed_swing_break"
