@@ -6,6 +6,7 @@ set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
+LAUNCH_ORIGINAL_ARGS=("$@")
 
 PYTHON="$ROOT/.venv/bin/python"
 if [[ ! -x "$PYTHON" ]]; then PYTHON="$(command -v python3 || true)"; fi
@@ -124,6 +125,11 @@ Options:
   --no-rag              Do not start the local RAG API
   --with-mcp            Start the OAuth-protected MCP connector
   --no-mcp              Do not start the MCP connector
+
+Sleep protection:
+  BULLIONYX_KEEP_AWAKE=true (default) blocks system sleep, idle-suspend and
+  lid/suspend-key handling while the foreground launcher is active.
+  Set BULLIONYX_KEEP_AWAKE=false in .env to opt out explicitly.
 
 MT5 path settings (optional in .env):
   MT5_TERMINAL_EXE=/path/to/terminal64.exe
@@ -807,6 +813,24 @@ while (($#)); do
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+# Keep the host awake for the complete foreground-supervisor lifetime. The
+# helper holds a systemd-logind inhibitor while the child launcher runs; the
+# lock is released automatically on normal exit, Ctrl+C, or ./launch.sh stop.
+if [[ "$ACTION" == "start" && "${BULLIONYX_SLEEP_INHIBIT_ACTIVE:-false}" != "true" ]]; then
+  KEEP_AWAKE="$(cfg BULLIONYX_KEEP_AWAKE)"
+  KEEP_AWAKE="${KEEP_AWAKE:-true}"
+  if truthy "$KEEP_AWAKE"; then
+    KEEP_AWAKE_HELPER="$ROOT/scripts/keep_awake.sh"
+    if [[ ! -x "$KEEP_AWAKE_HELPER" ]]; then
+      echo "BULLIONYX sleep-inhibitor helper is missing or not executable: $KEEP_AWAKE_HELPER" >&2
+      echo "Run: chmod +x scripts/keep_awake.sh" >&2
+      exit 1
+    fi
+    export BULLIONYX_SLEEP_INHIBIT_ACTIVE=true
+    exec "$KEEP_AWAKE_HELPER" "$ROOT/launch.sh" "${LAUNCH_ORIGINAL_ARGS[@]}"
+  fi
+fi
 
 case "$ACTION" in
   start)
