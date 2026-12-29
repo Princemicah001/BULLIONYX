@@ -16,11 +16,15 @@ def _bar(stamp, open_price=3000.0, high=3002.0, low=2998.0, close=3001.0, volume
 
 
 def test_candle_catalogue_has_timeframe_specific_executable_rules():
-    assert len(ci.CANDLE_STRATEGY_CATALOG) == 12
+    assert len(ci.CANDLE_STRATEGY_CATALOG) == 24
     assert "CB01_PIN_BAR_M5" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB02_ENGULFING_H1" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB03_INSIDE_FALSE_BREAK_M15" in ci.CANDLE_STRATEGY_CATALOG
     assert "CB04_INSIDE_BREAKOUT_H1" in ci.CANDLE_STRATEGY_CATALOG
+    assert "CB05_TWEEZER_REVERSAL_H1" in ci.CANDLE_STRATEGY_CATALOG
+    assert "CB06_STAR_REVERSAL_M15" in ci.CANDLE_STRATEGY_CATALOG
+    assert "CB07_HARAMI_REVERSAL_M5" in ci.CANDLE_STRATEGY_CATALOG
+    assert "CB08_RANGE_FALSE_BREAK_H1" in ci.CANDLE_STRATEGY_CATALOG
     assert set(ci.CANDLE_STRATEGY_CATALOG).issubset(ACTIVE_IDS)
 
 
@@ -162,3 +166,201 @@ def test_book_setup_candidate_requires_key_level_and_higher_timeframe_agreement(
     assert candidate["is_order"] is False
     assert candidate["reference_stop"] < candidate["reference_entry"]
     assert candidate["confluence_score"] >= 0.66
+
+
+
+def test_inside_bar_false_breakout_must_close_inside_the_full_mother_range():
+    mother = _bar(
+        datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc),
+        open_price=3000.0, high=3010.0, low=2990.0, close=3005.0,
+    )
+    inside = _bar(
+        datetime(2026, 12, 29, 11, 0, tzinfo=timezone.utc),
+        open_price=3003.0, high=3008.0, low=2992.0, close=3004.0,
+    )
+    # Sweeps below the mother low but closes above the mother high: not a false break.
+    outside_close = _bar(
+        datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc),
+        open_price=2988.0, high=3015.0, low=2985.0, close=3012.0,
+    )
+    patterns = ci._patterns([mother, inside, outside_close], atr=6.0)
+    assert not any(
+        item["family"] == "inside_false_break" for item in patterns
+    )
+
+
+def test_tweezer_top_is_recognised_as_a_book_reversal_family():
+    stamp = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    bars = [
+        _bar(stamp, open_price=3000.0, high=3010.0, low=2998.0, close=3008.0),
+        _bar(stamp + timedelta(hours=1), open_price=3008.0, high=3010.0, low=2998.0, close=3001.0),
+        _bar(stamp + timedelta(hours=2), open_price=3002.0, high=3007.0, low=2999.0, close=3000.0),
+    ]
+    patterns = ci._patterns(bars, atr=6.0)
+    assert any(
+        item["name"] == "tweezer_top"
+        and item["family"] == "two_candle_reversal"
+        and item["direction"] == "bearish"
+        for item in patterns
+    )
+
+
+def test_morning_star_and_harami_are_recognised():
+    stamp = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    morning_star = [
+        _bar(stamp, open_price=3010.0, high=3012.0, low=2998.0, close=3000.0),
+        _bar(stamp + timedelta(hours=1), open_price=3000.0, high=3003.0, low=2998.0, close=3001.0),
+        _bar(stamp + timedelta(hours=2), open_price=3001.0, high=3012.0, low=3000.0, close=3011.0),
+    ]
+    patterns = ci._patterns(morning_star, atr=6.0)
+    assert any(
+        item["name"] == "morning_star"
+        and item["family"] == "three_candle_reversal"
+        and item["direction"] == "bullish"
+        for item in patterns
+    )
+
+    harami = [
+        _bar(stamp, open_price=3010.0, high=3012.0, low=2998.0, close=3000.0),
+        _bar(stamp + timedelta(hours=1), open_price=3010.0, high=3011.0, low=2999.0, close=3000.0),
+        _bar(stamp + timedelta(hours=2), open_price=3004.0, high=3007.0, low=3003.0, close=3006.0),
+    ]
+    patterns = ci._patterns(harami, atr=6.0)
+    assert any(
+        item["name"] == "harami"
+        and item["family"] == "harami"
+        and item["direction"] == "bullish"
+        for item in patterns
+    )
+
+
+def test_choppy_support_reversal_is_eligible_and_audited():
+    stamp = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    entry_context = {
+        "status": "ready", "regime": "choppy", "patterns": [{
+            "name": "bullish_pin_bar", "family": "pin_bar", "direction": "bullish",
+            "strength": 0.9, "description": "Long lower wick at range support.",
+        }],
+        "atr14": 10.0, "last_close": 3000.0,
+        "last_completed_at": stamp.isoformat(), "location": "support",
+        "support": {"price": 2998.0, "touches": 3, "distance_atr": 0.2},
+        "resistance": {"price": 3020.0, "touches": 2, "distance_atr": 2.0},
+        "trend": "neutral", "phase": "unclear", "pullback_fraction": None,
+        "candle": {"lower_wick": 6.0, "upper_wick": 1.0},
+    }
+    contexts = {
+        "D1": {"status": "ready", "trend": "neutral"},
+        "H4": {"status": "ready", "trend": "neutral"},
+        "H1": entry_context,
+    }
+    diagnostics = []
+    candidates = ci._candidate_for(
+        entry_context, "H1", contexts, diagnostics=diagnostics
+    )
+    assert candidates
+    assert candidates[0]["direction"] == "buy"
+    assert diagnostics[0]["state"] == "TRIGGERED"
+    assert diagnostics[0]["reason_code"] == "ENTRY_RULES_CONFIRMED"
+
+
+def test_choppy_midrange_pattern_is_rejected_with_explicit_reason():
+    stamp = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    entry_context = {
+        "status": "ready", "regime": "choppy", "patterns": [{
+            "name": "bullish_pin_bar", "family": "pin_bar", "direction": "bullish",
+            "strength": 0.9, "description": "Long lower wick away from a boundary.",
+        }],
+        "atr14": 10.0, "last_close": 3000.0,
+        "last_completed_at": stamp.isoformat(), "location": "mid_range",
+        "support": {"price": 2980.0, "touches": 2, "distance_atr": 2.0},
+        "resistance": {"price": 3020.0, "touches": 2, "distance_atr": 2.0},
+        "trend": "neutral", "phase": "unclear", "pullback_fraction": None,
+        "candle": {"lower_wick": 6.0, "upper_wick": 1.0},
+    }
+    contexts = {
+        "D1": {"status": "ready", "trend": "neutral"},
+        "H4": {"status": "ready", "trend": "neutral"},
+        "H1": entry_context,
+    }
+    diagnostics = []
+    assert ci._candidate_for(
+        entry_context, "H1", contexts, diagnostics=diagnostics
+    ) == []
+    assert diagnostics[0]["state"] == "REJECTED"
+    assert diagnostics[0]["reason_code"] == "CHOPPY_MID_RANGE"
+
+
+def test_inside_bar_compression_is_reported_as_armed_not_ordered():
+    stamp = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    entry_context = {
+        "status": "ready", "regime": "ranging", "patterns": [{
+            "name": "inside_bar", "family": "inside_bar", "direction": "neutral",
+            "strength": 0.5, "mother_high": 3010.0, "mother_low": 2990.0,
+        }],
+        "atr14": 10.0, "last_close": 3000.0,
+        "last_completed_at": stamp.isoformat(), "location": "mid_range",
+        "trend": "neutral", "phase": "unclear", "candle": {},
+    }
+    diagnostics = []
+    assert ci._candidate_for(entry_context, "H1", {"H1": entry_context}, diagnostics) == []
+    assert diagnostics[0]["state"] == "ARMED"
+    assert diagnostics[0]["reason_code"] == "WAITING_FOR_MOTHER_BAR_BREAK"
+    assert diagnostics[0]["trigger_up"] == 3010.0
+    assert diagnostics[0]["trigger_down"] == 2990.0
+
+
+def test_bible_tweezer_and_star_families_can_create_candidates_at_key_levels():
+    stamp = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    for pattern, strategy_id, direction, location, trend in (
+        ({
+            "name": "tweezer_top", "family": "two_candle_reversal",
+            "direction": "bearish", "strength": 0.8, "description": "Matched highs.",
+        }, "CB05_TWEEZER_REVERSAL_H1", "sell", "resistance", "bearish"),
+        ({
+            "name": "morning_star", "family": "three_candle_reversal",
+            "direction": "bullish", "strength": 0.8, "description": "Three-candle reversal.",
+        }, "CB06_STAR_REVERSAL_H1", "buy", "support", "bullish"),
+        ({
+            "name": "harami", "family": "harami",
+            "direction": "bullish", "strength": 0.65, "description": "Bullish harami.",
+        }, "CB07_HARAMI_REVERSAL_H1", "buy", "support", "bullish"),
+        ({
+            "name": "false_breakout_above_range", "family": "false_breakout",
+            "direction": "bearish", "strength": 0.9, "level": 3010.0,
+            "description": "Failed range high.",
+        }, "CB08_RANGE_FALSE_BREAK_H1", "sell", "mid_range", "neutral"),
+    ):
+        entry_context = {
+            "status": "ready", "regime": "ranging", "patterns": [pattern],
+            "atr14": 10.0, "last_close": 3000.0,
+            "last_completed_at": stamp.isoformat(), "location": location,
+            "support": {"price": 2998.0, "touches": 3, "distance_atr": 0.2},
+            "resistance": {"price": 3010.0, "touches": 3, "distance_atr": 0.2},
+            "trend": trend, "phase": "unclear", "pullback_fraction": None,
+            "candle": {"lower_wick": 2.0, "upper_wick": 2.0},
+        }
+        contexts = {
+            "D1": {"status": "ready", "trend": trend},
+            "H4": {"status": "ready", "trend": trend},
+            "H1": entry_context,
+        }
+        candidates = ci._candidate_for(entry_context, "H1", contexts)
+        assert candidates, strategy_id
+        assert candidates[0]["strategy_id"] == strategy_id
+        assert candidates[0]["direction"] == direction
+
+
+def test_level_watch_exposes_nearby_support_and_resistance_as_armed():
+    contexts = {
+        "H1": {
+            "status": "ready", "last_close": 3000.0,
+            "support": {"price": 2998.0, "distance_atr": 0.2, "touches": 3},
+            "resistance": {"price": 3005.0, "distance_atr": 0.5, "touches": 2},
+        },
+        "M15": {"status": "insufficient_data"},
+        "M5": {"status": "insufficient_data"},
+    }
+    watches = ci._build_level_watches(contexts)
+    assert len(watches) == 2
+    assert all(item["state"] == "ARMED" for item in watches)
+    assert {item["direction"] for item in watches} == {"buy", "sell"}
