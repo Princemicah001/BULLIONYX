@@ -1025,6 +1025,13 @@ def test_deterministic_autonomous_demo_profile_enables_radar_execution_and_3r():
     assert "autonomous_demo_max_lot_per_trade" not in demo.model_fields
     assert demo.autonomous_demo_max_free_margin_utilization_pct == 80.0
     assert demo.autonomous_demo_preferred_min_lot == 0.10
+    assert demo.autonomous_demo_target_rr_m5 == 1.5
+    assert demo.autonomous_demo_target_rr_m15 == 1.75
+    assert demo.autonomous_demo_target_rr_h1 == 2.0
+    assert demo.autonomous_demo_target_rr_h4 == 2.5
+    assert demo.autonomous_demo_take_profit_capture_enabled is True
+    assert demo.autonomous_demo_tp_near_target_r == 0.10
+    assert demo.autonomous_demo_tp_reversal_r == 0.15
     assert demo.min_risk_reward_ratio == 1.5
     assert demo.daily_profit_target_pct == 0.0
     assert demo.require_strategy_confirmation is True
