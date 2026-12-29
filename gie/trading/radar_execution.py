@@ -129,7 +129,12 @@ def build_strategy_radar_proposal(
     elif direction == TradeDirection.SELL and take_profit > raw_target:
         take_profit = round(take_profit - point, digits)
 
-    # Normalize binary floating-point noise at broker price precision so exact\n    # timeframe caps remain exact (e.g. 2.50R does not become 2.500000000000018).\n    actual_rr = round(abs(take_profit - entry) / stop_distance, 8) if stop_distance > 0 else 0.0
+    # Normalize binary floating-point noise while retaining broker-price precision.
+    actual_rr = (
+        round(abs(take_profit - entry) / stop_distance, 8)
+        if stop_distance > 0
+        else 0.0
+    )
     if actual_rr + 1e-9 < minimum_rr:
         return None, f"Rounded take-profit produces {actual_rr:.4f}R, below {minimum_rr:.2f}R."
 
