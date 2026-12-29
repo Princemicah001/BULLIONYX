@@ -187,18 +187,57 @@ def _candidate(
 
 
 def _new_daily_cycle(d1: list[dict[str, Any]]) -> dict[str, Any] | None:
-    if len(d1) < TREND_PERIOD:
+    # The guide requires a shift-1 D1 LWMA240 and a three-candle sequence:
+    # breakout, counter-direction stop-hunt, then continuation. The first
+    # breakout candle must also close beyond the previous day's high/low.
+    if len(d1) < TREND_PERIOD + 4:
         return None
     values = [float(item["close"]) for item in d1]
-    lwma = linear_weighted_moving_average(values, TREND_PERIOD)
-    if lwma is None:
+
+    breakout_index = len(d1) - 3
+    breakout = d1[breakout_index]
+    stop_hunt = d1[breakout_index + 1]
+    continuation = d1[breakout_index + 2]
+    previous = d1[breakout_index - 1]
+
+    def shifted_lwma(index: int) -> float | None:
+        if index < TREND_PERIOD:
+            return None
+        return linear_weighted_moving_average(
+            values[index - TREND_PERIOD:index], TREND_PERIOD
+        )
+
+    prior_lwma = shifted_lwma(breakout_index - 1)
+    breakout_lwma = shifted_lwma(breakout_index)
+    stop_hunt_lwma = shifted_lwma(breakout_index + 1)
+    continuation_lwma = shifted_lwma(breakout_index + 2)
+    if None in (prior_lwma, breakout_lwma, stop_hunt_lwma, continuation_lwma):
         return None
 
-    breakout = d1[-1]
-    previous = d1[-2]
-    if breakout["close"] > previous["high"] and breakout["close"] > lwma:
+    bullish_sequence = (
+        previous["close"] <= prior_lwma
+        and breakout["close"] > breakout_lwma
+        and breakout["close"] > previous["high"]
+        and stop_hunt["close"] < stop_hunt["open"]
+        and stop_hunt["close"] > stop_hunt_lwma
+        and continuation["close"] > continuation["open"]
+        and continuation["close"] > stop_hunt["close"]
+        and continuation["close"] > continuation_lwma
+    )
+    bearish_sequence = (
+        previous["close"] >= prior_lwma
+        and breakout["close"] < breakout_lwma
+        and breakout["close"] < previous["low"]
+        and stop_hunt["close"] > stop_hunt["open"]
+        and stop_hunt["close"] < stop_hunt_lwma
+        and continuation["close"] < continuation["open"]
+        and continuation["close"] < stop_hunt["close"]
+        and continuation["close"] < continuation_lwma
+    )
+
+    if bullish_sequence:
         direction = "buy"
-        origin = _pivot(d1[:-1], "low")
+        origin = _pivot(d1[:breakout_index], "low")
         if origin is None or origin["price"] >= breakout["high"]:
             return None
         fib_0 = float(breakout["high"])
@@ -208,9 +247,9 @@ def _new_daily_cycle(d1: list[dict[str, Any]]) -> dict[str, Any] | None:
             return None
         fib_075 = fib_0 - 0.75 * span
         fib_175 = fib_0 + 0.75 * span
-    elif breakout["close"] < previous["low"] and breakout["close"] < lwma:
+    elif bearish_sequence:
         direction = "sell"
-        origin = _pivot(d1[:-1], "high")
+        origin = _pivot(d1[:breakout_index], "high")
         if origin is None or origin["price"] <= breakout["low"]:
             return None
         fib_0 = float(breakout["low"])
@@ -224,13 +263,22 @@ def _new_daily_cycle(d1: list[dict[str, Any]]) -> dict[str, Any] | None:
         return None
 
     breakout_at = breakout["time"]
+    confirmed_at = continuation["time"] + timedelta(days=1)
     cycle_id = f'{direction}|{breakout_at.isoformat()}|{origin["time"].isoformat()}'
     return {
         "cycle_id": cycle_id,
         "direction": direction,
         "phase": "WAIT_REJECTION",
         "breakout_at": breakout_at.isoformat(),
-        "ready_after": (breakout_at + timedelta(days=1)).isoformat(),
+        "ready_after": confirmed_at.isoformat(),
+        "trend_confirmation": {
+            "breakout_at": breakout["time"].isoformat(),
+            "stop_hunt_at": stop_hunt["time"].isoformat(),
+            "continuation_at": continuation["time"].isoformat(),
+            "lwma_period": TREND_PERIOD,
+            "lwma_shift": 1,
+            "directional_sequence_confirmed": True,
+        },
         "origin_swing_at": origin["time"].isoformat(),
         "origin_swing_price": round(float(origin["price"]), 5),
         "breakout_high": round(float(breakout["high"]), 5),
@@ -289,6 +337,24 @@ def evaluate_s27(
     if breakout_at is None or (now - breakout_at).total_seconds() > MAX_CYCLE_AGE_DAYS * 86400:
         cycle["phase"] = "INVALIDATED"
         cycle["used"] = True
+
+    # Invalidate the cycle when a later completed D1 close breaks the origin
+    # swing on the wrong side. Do not treat a wick alone as invalidation.
+    if not cycle.get("used") and cycle.get("phase") not in {"COMPLETE", "INVALIDATED"}:
+        for bar in daily_bars:
+            stamp = _stamp(bar["time"])
+            if stamp is None or stamp <= breakout_at:
+                continue
+            adverse_close = (
+                bar["close"] < float(cycle["fib_100"])
+                if direction == "buy"
+                else bar["close"] > float(cycle["fib_100"])
+            )
+            if adverse_close:
+                cycle["phase"] = "INVALIDATED"
+                cycle["used"] = True
+                cycle["invalidated_at"] = bar["time"].isoformat()
+                break
 
     # A completed D1 close beyond the breakout extreme arms the guide's
     # alternative limit-at-0.75 route. The limit is only considered on a later
