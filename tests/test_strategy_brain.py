@@ -527,13 +527,15 @@ def test_s20_detects_handle_rejection_without_ten_day_no_touch_or_extreme_rsi(mo
         lambda values, n=14: 49.0 if len(values) == 34 else 50.0,
     )
 
-    detected, _ = brain._detect(
-        {"H1": h1}, now, spread=0.10, max_scalp_spread=0.20
+    result = brain.scan_strategy_brain(
+        {"H1": h1}, now=now, spread_price=0.10, max_scalp_spread_price=0.20
     )
-    candidate = next(item for item in detected if item["strategy_id"] == "S20")
+    candidate = next(item for item in result["candidates"] if item["strategy_id"] == "S20")
     assert candidate["direction"] == "buy"
     assert candidate["trigger_level"] == 3000.0
     assert "RSI was recovering" in candidate["rationale"]
+    assert result["strategy_evaluations"]["S20"]["data_ready"] is True
+    assert result["strategy_evaluations"]["S20"]["missing_data"] == {}
 
 
 def test_s20_first_touch_event_is_deduplicated_for_the_daily_session(monkeypatch):
