@@ -1161,6 +1161,13 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 
       <div class="runner-stats" id="runnerStats">Engine stopped · No autonomous orders will be submitted.</div>
       <div class="runner-stats" id="strategyBrainStats">Strategy radar · Waiting for MT5 candles</div>
+      <div class="section-label" style="margin-top:12px">Candle opportunities · XAUUSD</div>
+      <div class="runner-stats" id="candleOpportunityStats">Candle Intelligence · Waiting for completed broker candles</div>
+      <div class="runner-stats" id="candleLevelWatches">No nearby support/resistance watches yet.</div>
+      <details class="protection-note" style="margin-top:8px">
+        <summary>Pattern decisions and rejection reasons</summary>
+        <pre id="candlePatternDiagnostics" style="white-space:pre-wrap;max-height:220px;overflow:auto;margin-top:8px">Waiting for the first Candle Intelligence scan.</pre>
+      </details>
       <div class="protection-note" id="runnerProtectionNote">Pause Entries keeps position management running. Stop Automation halts AI management and leaves broker-side SL/TP in place.</div>
 
       <hr>
@@ -1882,6 +1889,74 @@ function renderRunner(r) {
   if (radarNode) radarNode.textContent = radarStats;
 }
 
+function renderCandleIntelligence(report) {
+  const summaryNode = document.getElementById('candleOpportunityStats');
+  const watchesNode = document.getElementById('candleLevelWatches');
+  const diagnosticsNode = document.getElementById('candlePatternDiagnostics');
+  if (!summaryNode || !watchesNode || !diagnosticsNode) return;
+
+  if (!report || report.status === 'not_scanned') {
+    summaryNode.textContent = report?.message || 'Candle Intelligence · Waiting for completed MT5 candles';
+    watchesNode.textContent = 'No nearby support/resistance watches yet.';
+    diagnosticsNode.textContent = 'No pattern decisions have been recorded.';
+    return;
+  }
+
+  const candidates = Array.isArray(report.candidates) ? report.candidates : [];
+  const triggered = candidates.filter(item => item && item.state === 'TRIGGERED');
+  const armed = candidates.filter(item => item && item.state === 'ARMED');
+  const evaluations = Array.isArray(report.pattern_evaluations) ? report.pattern_evaluations : [];
+  const counts = report.pattern_evaluation_counts || {};
+  const rejects = report.pattern_rejection_counts || {};
+  const watches = Array.isArray(report.level_watches) ? report.level_watches : [];
+  const frames = report.timeframes || {};
+  const readyFrames = Object.values(frames).filter(item => item && item.status === 'ready').length;
+  const bias = report.overall_bias || 'undetermined';
+  const rejectionText = Object.entries(rejects)
+    .sort((a, b) => b[1] - a[1])
+    .map(([code, count]) => code + '=' + count)
+    .join(' · ') || 'None';
+
+  summaryNode.textContent =
+    'Bias ' + bias + ' · ' + triggered.length + ' triggered · ' +
+    armed.length + ' armed · ' + (counts.REJECTED || 0) +
+    ' rejected pattern observations · data ' + readyFrames + '/5 timeframes · ' +
+    'updated ' + (report.generated_at ? new Date(report.generated_at).toLocaleTimeString() : 'unknown');
+
+  const candidateLines = candidates.map(item => {
+    const entry = Number(item.reference_entry);
+    return (item.direction || '?').toUpperCase() + ' ' +
+      (item.strategy_id || 'pattern') + ' ' + item.timeframe +
+      (Number.isFinite(entry) && entry > 0 ? ' @ ' + entry.toFixed(2) : '') +
+      ' [' + (item.state || 'UNKNOWN') + ']';
+  });
+  const watchLines = watches.map(item =>
+    (item.direction || '?').toUpperCase() + ' ' + (item.level_type || 'level') +
+    ' ' + Number(item.level).toFixed(2) + ' · ' + item.timeframe +
+    ' · ' + Number(item.distance_atr).toFixed(2) + ' ATR · ' +
+    (item.reason_code || 'watch')
+  );
+  watchesNode.textContent = [
+    ...candidateLines,
+    ...watchLines
+  ].join('\n') || 'No current candle trigger or nearby support/resistance watch.';
+
+  const decisionLines = evaluations.map(item =>
+    (item.timeframe || '?') + ' · ' + (item.pattern || 'pattern') +
+    ' · ' + (item.state || 'UNKNOWN') +
+    ' · ' + (item.reason_code || 'NO_CODE') +
+    ' — ' + (item.reason || '')
+  );
+  diagnosticsNode.textContent = [
+    'Pattern decisions: ' + (counts.ARMED || 0) + ' ARMED / ' +
+      (counts.TRIGGERED || 0) + ' TRIGGERED / ' +
+      (counts.REJECTED || 0) + ' REJECTED',
+    'Rejection totals: ' + rejectionText,
+    '',
+    ...decisionLines
+  ].join('\n');
+}
+
 /* ── Data refresh ─────────────────────────────────────────────────────────── */
 async function refreshMT5Connection() {
   try {
@@ -1953,15 +2028,17 @@ async function refreshAll() {
     api('/journal?limit=30'),
     api('/performance'),
     api('/runner/status'),
+    api('/market/candle-intelligence'),
   ]);
 
-  const names = ['health','account','price','positions','proposals','journal','performance','runner'];
+  const names = ['health','account','price','positions','proposals','journal','performance','runner','candle intelligence'];
   const values = jobs.map((job, index) => {
     if (job.status === 'fulfilled') return job.value;
     console.warn(`BULLIONYX dashboard ${names[index]} request failed:`, job.reason);
     return null;
   });
-  const [h, acc, px, pos, props, journal, perf, run] = values;
+  const [h, acc, px, pos, props, journal, perf, run, candleReport] = values;
+  renderCandleIntelligence(candleReport);
 
   try {
     if (h) {
