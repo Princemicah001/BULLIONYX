@@ -1019,8 +1019,8 @@ def test_deterministic_autonomous_demo_profile_enables_radar_execution_and_3r():
     assert demo.max_risk_per_trade_pct == 3.0
     assert demo.max_daily_loss_pct == 0.0
     assert demo.max_drawdown_pct == 0.0
-    assert demo.max_simultaneous_positions == 2
-    assert demo.max_positions_per_symbol == 2
+    assert demo.max_simultaneous_positions == 0
+    assert demo.max_positions_per_symbol == 0
     assert demo.max_total_exposure_pct == 10.0
     assert "autonomous_demo_max_lot_per_trade" not in demo.model_fields
     assert demo.autonomous_demo_max_free_margin_utilization_pct == 80.0
@@ -1559,3 +1559,22 @@ def test_fomc_parser_does_not_skip_ordinary_meetings_before_strategy_meeting():
     assert [event["title"].split("—")[0].strip() for event in events] == [
         "FOMC policy decision", "FOMC policy decision"
     ]
+
+def test_symbol_execution_claims_allow_unlimited_concurrent_xauusd_reservations(tmp_path):
+    journal = TradeJournal(backend="sqlite", sqlite_path=tmp_path / "unlimited-symbol-slots.db")
+    for index in range(12):
+        assert journal.claim_execution(
+            f"unlimited-proposal-{index}",
+            "XAUUSD",
+            max_simultaneous_positions=0,
+            max_positions_per_symbol=0,
+        ) is True
+
+    assert len(journal.list_active_symbol_claims()) == 12
+    # Unlimited capacity does not disable proposal-level idempotency.
+    assert journal.claim_execution(
+        "unlimited-proposal-0",
+        "XAUUSD",
+        max_simultaneous_positions=0,
+        max_positions_per_symbol=0,
+    ) is False
