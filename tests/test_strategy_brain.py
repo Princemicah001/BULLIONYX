@@ -208,6 +208,92 @@ def test_s04_only_triggers_when_ema_alignment_is_newly_established():
 
 
     
+def test_s07_arms_displacement_then_triggers_on_a_later_order_block_retest():
+    now = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
+    h1 = [
+        _bar(
+            now - timedelta(hours=31 - index),
+            open_price=3001.0, high=3004.0, low=2996.0, close=3000.0,
+        )
+        for index in range(29)
+    ]
+    # The last opposing candle defines the bullish order-block zone.
+    h1.append(_bar(
+        now - timedelta(hours=2),
+        open_price=3010.0, high=3012.0, low=2990.0, close=3000.0,
+    ))
+    # This bar displaces through the preceding range. It must only arm S07.
+    displacement = _bar(
+        now - timedelta(hours=1),
+        open_price=3005.0, high=3045.0, low=3004.0, close=3040.0,
+    )
+    h1.append(displacement)
+
+    first = brain.scan_strategy_brain({"H1": h1}, now=now)
+    armed = next(
+        item for item in first["candidates"] if item["strategy_id"] == "S07"
+    )
+    assert armed["state"] == "ARMED"
+    assert armed["setup"]["zone_low"] == 2990.0
+    assert armed["setup"]["zone_high"] == 3012.0
+    assert first["strategy_evaluations"]["S07"]["state"] == "ARMED"
+
+    # A later completed H1 candle revisits the zone and closes bullishly above it.
+    retest = _bar(
+        now,
+        open_price=3010.0, high=3022.0, low=3000.0, close=3018.0,
+    )
+    second = brain.scan_strategy_brain(
+        {"H1": h1 + [retest]},
+        previous_state=first,
+        now=now + timedelta(hours=1),
+    )
+    triggered = next(
+        item for item in second["candidates"] if item["strategy_id"] == "S07"
+    )
+    assert triggered["state"] == "TRIGGERED"
+    assert triggered["direction"] == "buy"
+    assert triggered["reference_stop"] < triggered["reference_entry"]
+    assert any(
+        item["strategy_id"] == "S07"
+        and item["transition"] == "ARMED->TRIGGERED"
+        for item in second["transitions"]
+    )
+
+
+def test_s07_invalidates_an_order_block_when_a_completed_close_breaks_the_zone():
+    now = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
+    h1 = [
+        _bar(
+            now - timedelta(hours=31 - index),
+            open_price=3001.0, high=3004.0, low=2996.0, close=3000.0,
+        )
+        for index in range(29)
+    ]
+    h1.append(_bar(
+        now - timedelta(hours=2),
+        open_price=3010.0, high=3012.0, low=2990.0, close=3000.0,
+    ))
+    h1.append(_bar(
+        now - timedelta(hours=1),
+        open_price=3005.0, high=3045.0, low=3004.0, close=3040.0,
+    ))
+    first = brain.scan_strategy_brain({"H1": h1}, now=now)
+    assert next(x for x in first["candidates"] if x["strategy_id"] == "S07")["state"] == "ARMED"
+
+    invalidation = _bar(
+        now, open_price=3000.0, high=3005.0, low=2978.0, close=2985.0,
+    )
+    second = brain.scan_strategy_brain(
+        {"H1": h1 + [invalidation]},
+        previous_state=first,
+        now=now + timedelta(hours=1),
+    )
+    rejected = next(x for x in second["candidates"] if x["strategy_id"] == "S07")
+    assert rejected["state"] == "REJECTED"
+    assert rejected["reason_code"] == "ORDER_BLOCK_INVALIDATED"
+
+
 def test_spread_gated_rules_report_blocked_spread_instead_of_no_setup():
     now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
     m5 = [
