@@ -44,6 +44,8 @@ def test_mt5linux_materializer_installs_position_id_compat(monkeypatch):
     }
     package = types.ModuleType("mt5linux")
     package.__path__ = []
+    package._container_manager = manager
+    package.types = mt5_types
 
     monkeypatch.setitem(sys.modules, "mt5linux", package)
     monkeypatch.setitem(sys.modules, "mt5linux._container_manager", manager)
