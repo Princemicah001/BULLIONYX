@@ -1955,6 +1955,17 @@ function renderCandleIntelligence(report, radarHistory) {
     ' · ' + (item.reason_code || 'NO_CODE') +
     ' — ' + (item.reason || '')
   );
+  const patternHistory = Array.isArray(radarHistory?.candle_pattern_evaluation_history)
+    ? radarHistory.candle_pattern_evaluation_history
+    : (Array.isArray(report.pattern_evaluation_history) ? report.pattern_evaluation_history : []);
+  const patternHistoryLines = patternHistory.slice(-30).map(item =>
+    (item.timeframe || '?') + ' · ' + (item.pattern || 'pattern') +
+    ' · ' + (item.state || 'UNKNOWN') +
+    ' · ' + (item.reason_code || 'NO_CODE') +
+    ' — ' + (item.reason || '')
+  );
+  const patternHistoryCounts = radarHistory?.candle_pattern_evaluation_history_counts
+    || report.pattern_evaluation_history_counts || {};
   const stateCounts = radarHistory?.summary?.state_counts || {};
   const strategyStateText = Object.entries(stateCounts)
     .map(([state, count]) => state + '=' + count)
@@ -1965,9 +1976,14 @@ function renderCandleIntelligence(report, radarHistory) {
       (counts.REJECTED || 0) + ' REJECTED',
     'Pattern rejection totals: ' + rejectionText,
     'Base Strategy Brain states: ' + strategyStateText,
+    'Retained candle decisions: ' + patternHistory.length +
+      ' · ' + Object.entries(patternHistoryCounts).map(([state, count]) => state + '=' + count).join(' · '),
     '',
     'Recent base strategy evaluations:',
     ...strategyLines,
+    '',
+    'Recent candle-pattern decision history:',
+    ...patternHistoryLines,
     '',
     'Latest candle-pattern evaluations:',
     ...decisionLines
