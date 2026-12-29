@@ -340,6 +340,54 @@ async def test_isolated_mt5_quote_escalates_to_local_bridge_restart_when_client_
 
 
 @pytest.mark.asyncio
+async def test_isolated_mt5_quote_does_not_restart_connected_terminal_when_feed_stays_stale():
+    broker = MT5Broker(demo_only=True, process_isolated=True)
+    broker._connected = True
+    broker._agent_process = SimpleNamespace(is_alive=lambda: True)
+    price_calls = 0
+    agent_restarts = 0
+    bridge_restarts = 0
+    stack_restarts = 0
+
+    async def agent_call(method, *args, **kwargs):
+        nonlocal price_calls
+        if method == "get_terminal_status":
+            return {"connected": True}
+        price_calls += 1
+        raise BrokerError("MT5 quote is stale (90.0s old; maximum 30.0s)")
+
+    async def restart_agent(symbol):
+        nonlocal agent_restarts
+        agent_restarts += 1
+        return True
+
+    async def restart_bridge_server():
+        nonlocal bridge_restarts
+        bridge_restarts += 1
+        return True
+
+    async def restart_managed_stack():
+        nonlocal stack_restarts
+        stack_restarts += 1
+        return True
+
+    broker._agent_call = agent_call
+    broker._restart_agent_for_stale_quote = restart_agent
+    broker._restart_local_mt5linux_bridge_server = restart_bridge_server
+    broker._restart_local_mt5linux_managed_stack = restart_managed_stack
+    try:
+        with pytest.raises(BrokerError, match="stale"):
+            await broker.get_price("XAUUSD")
+        assert price_calls == 3
+        assert agent_restarts == 2
+        assert bridge_restarts == 1
+        assert stack_restarts == 0
+    finally:
+        broker._agent_process = None
+        broker._executor.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
 async def test_isolated_mt5_quote_restarts_manager_owned_terminal_only_when_terminal_is_disconnected():
     broker = MT5Broker(demo_only=True, process_isolated=True)
     broker._connected = True
