@@ -221,7 +221,8 @@ def test_strategy_brain_reports_s27_as_shadow_only_not_executable():
     assert candidate["state"] == "TRIGGERED"
     assert candidate["execution_eligible"] is False
     assert evaluation["catalogue_status"] == "shadow_only"
-    assert evaluation["state"] == "SHADOW_ONLY"
+    assert evaluation["state"] == "TRIGGERED"
+    assert evaluation["data_ready"] is True
     assert evaluation["execution_eligible"] is False
 
 
