@@ -730,7 +730,10 @@ class ExecutionEngine:
                 prior_sl = record.stop_loss
                 await self._manage_trailing_stop(pos, record)
                 await self.journal.update(record)
-                if record.stop_loss != prior_sl:
+                if (
+                    record.stop_loss != prior_sl
+                    and all(item.trade_id != record.trade_id for item in updated_or_closed)
+                ):
                     updated_or_closed.append(record)
 
             # Missing local rows are not closed by assumption. The MT5 history
