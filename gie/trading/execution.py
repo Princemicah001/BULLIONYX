@@ -658,7 +658,7 @@ class ExecutionEngine:
             now = datetime.now(timezone.utc)
             updated_or_closed: list[TradeRecord] = []
             radar_managed = any(
-                bool((record.metadata or {}).get("strategy_radar_managed"))
+                self._is_strategy_radar_managed(record)
                 for record in open_trades
             )
             market_quote = None
@@ -687,7 +687,7 @@ class ExecutionEngine:
 
                 if (
                     market_quote is not None
-                    and bool(record.metadata.get("strategy_radar_managed"))
+                    and self._is_strategy_radar_managed(record)
                     and bool(getattr(self.settings, "autonomous_demo_take_profit_capture_enabled", True))
                 ):
                     capture_reason = self._target_approach_reversal_reason(
@@ -744,6 +744,18 @@ class ExecutionEngine:
         finally:
             if not already_connected:
                 await self.broker.disconnect()
+
+    @staticmethod
+    def _is_strategy_radar_managed(record: TradeRecord) -> bool:
+        """Recognise current and pre-marker deterministic-radar journal rows."""
+        meta = record.metadata or {}
+        if bool(meta.get("strategy_radar_managed")):
+            return True
+        # Older rows persisted the proposal reasoning but predate the explicit
+        # marker. Recover only entries whose own rationale names this engine;
+        # generic strategy-context co-occurrence is not enough.
+        reasoning = str(meta.get("reasoning") or "").casefold()
+        return "deterministic strategy brain" in reasoning
 
     def _target_approach_reversal_reason(self, pos, record: TradeRecord, quote) -> str | None:
         """Lock a strategy trade when it nearly reaches TP and then reverses.
