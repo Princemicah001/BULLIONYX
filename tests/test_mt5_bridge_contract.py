@@ -12,6 +12,7 @@ import gie.trading.dashboard as dashboard
 from gie.trading.broker import BrokerError, MT5Broker, MockBroker, create_broker
 from gie.trading.dashboard import _require_safe_demo_writes, dashboard_app, reset_dashboard_state
 from gie.trading.journal import TradeJournal
+import scripts.mt5_bridge as mt5_bridge
 
 @pytest.mark.asyncio
 async def test_demo_connection_fails_closed_when_account_mode_is_unavailable(monkeypatch):
@@ -576,3 +577,27 @@ async def test_mt5_broker_preserves_partial_market_fill_volume_and_position_tick
         assert fake.order_send.call_count == 1
     finally:
         broker._executor.shutdown(wait=True)
+
+
+def test_mt5linux_conversion_helper_is_installed_in_persistent_server_globals():
+    class FakeConnection:
+        def __init__(self):
+            self.executed = None
+
+        def execute(self, code):
+            self.executed = code
+
+        def eval(self, expression):
+            assert expression == "_mt5linux_to_plain"
+            return lambda value: value
+
+    connection = FakeConnection()
+    mt5_bridge._install_conversion_helper(
+        connection,
+        "def _mt5linux_to_plain(obj): return obj",
+        lambda value: value,
+    )
+
+    assert connection.executed is not None
+    assert "globals(), globals()" in connection.executed
+    assert "_mt5linux_to_plain" in connection.executed
