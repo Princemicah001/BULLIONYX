@@ -2110,8 +2110,18 @@ async def _ai_operational_context() -> dict[str, Any]:
                 and str(settings.exposure_mode).lower() == "margin"
                 else None
             ),
-            "max_lot_per_trade": (
-                float(settings.autonomous_demo_max_lot_per_trade)
+            # Volume is calculated per proposal from the live MT5 balance,
+            # stop distance, free margin and broker contract limits. There is
+            # deliberately no fixed maximum-lot setting in this profile.
+            "max_lot_per_trade": None,
+            "lot_sizing_mode": (
+                "dynamic_balance_risk_free_margin_and_broker_limits"
+                if settings.broker_type == "mt5_demo"
+                and getattr(settings, "autonomous_strategy_radar_execution", False)
+                else "risk_engine"
+            ),
+            "preferred_min_lot": (
+                float(settings.autonomous_demo_preferred_min_lot)
                 if settings.broker_type == "mt5_demo"
                 and getattr(settings, "autonomous_strategy_radar_execution", False)
                 else None
