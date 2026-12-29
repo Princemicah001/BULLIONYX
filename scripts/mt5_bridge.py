@@ -109,6 +109,11 @@ def start():
         time.sleep(0.5)
     raise SystemExit("MT5 bridge did not start. Inspect "+str(LOG_FILE))
 
+def restart_managed_stack():
+    """Restart only terminal/bridge processes owned by this manager."""
+    stop()
+    start()
+
 def restart_server():
     """Restart only the manager-owned RPyC bridge, preserving the MT5 terminal."""
     stopped = _stop_process_group(PID_FILE,"MT5 bridge","mt5server.exe")
@@ -250,11 +255,13 @@ def main():
     p=sub.add_parser("install"); p.add_argument("--force",action="store_true")
     sub.add_parser("start"); sub.add_parser("status"); sub.add_parser("stop")
     sub.add_parser("restart-server", help="restart only the manager-owned RPyC service; keep MT5 terminal open")
+    sub.add_parser("restart-managed", help="restart the terminal and RPyC service only when owned by this manager")
     args=parser.parse_args()
     if args.command=="install": install(args.force); return 0
     if args.command=="start": start(); return 0
     if args.command=="status": return status()
     if args.command=="stop": stop(); return 0
     if args.command=="restart-server": restart_server(); return 0
+    if args.command=="restart-managed": restart_managed_stack(); return 0
     return 2
 if __name__=="__main__": raise SystemExit(main())
