@@ -227,8 +227,8 @@ def _detect(
     spread:float,
     max_scalp_spread:float,
     server_utc_offset_hours:float=0.0,
-    point_size:float=0.01,
     previous_strategy_states:dict[str,Any]|None=None,
+    point_size:float=0.01,
 )->tuple[list[dict[str,Any]],dict[str,Any]]:
     out=[];notes=[]
     previous_strategy_states = (
