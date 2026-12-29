@@ -476,6 +476,56 @@ def test_legacy_radar_position_is_closed_when_recalibrated_target_already_crosse
     )]
 
 
+def test_strategy_radar_time_horizons_are_finite_by_timeframe():
+    engine = object.__new__(ExecutionEngine)
+    engine.settings = _settings()
+    now = datetime.now(timezone.utc)
+    limits = {
+        "M5": 90.0,
+        "M15": 240.0,
+        "H1": 720.0,
+        "H4": 2160.0,
+    }
+
+    for timeframe, limit_minutes in limits.items():
+        record = SimpleNamespace(
+            metadata={
+                "strategy_radar_managed": True,
+                "timeframe": timeframe,
+            },
+            filled_at=now - timedelta(minutes=limit_minutes - 1.0),
+            created_at=now - timedelta(minutes=limit_minutes - 1.0),
+        )
+        assert engine._strategy_time_horizon_reason(record, now) is None
+
+        record.filled_at = now - timedelta(minutes=limit_minutes + 1.0)
+        record.created_at = record.filled_at
+        assert engine._strategy_time_horizon_reason(record, now) == (
+            f"strategy_time_horizon_exit_{timeframe.lower()}_{int(limit_minutes)}m"
+        )
+
+
+def test_strategy_time_horizon_does_not_expire_manual_positions_or_when_disabled():
+    engine = object.__new__(ExecutionEngine)
+    now = datetime.now(timezone.utc)
+    old_time = now - timedelta(days=30)
+    manual = SimpleNamespace(
+        metadata={},
+        filled_at=old_time,
+        created_at=old_time,
+    )
+    engine.settings = _settings()
+    assert engine._strategy_time_horizon_reason(manual, now) is None
+
+    radar = SimpleNamespace(
+        metadata={"strategy_radar_managed": True, "timeframe": "H1"},
+        filled_at=old_time,
+        created_at=old_time,
+    )
+    engine.settings = _settings(autonomous_demo_max_hold_minutes_h1=0.0)
+    assert engine._strategy_time_horizon_reason(radar, now) is None
+
+
 def test_target_approach_capture_ignores_non_radar_positions():
     engine = object.__new__(ExecutionEngine)
     engine.settings = _settings()
