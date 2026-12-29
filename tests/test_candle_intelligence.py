@@ -478,3 +478,77 @@ def test_h1_structure_uses_the_full_extended_broker_history(monkeypatch):
     monkeypatch.setattr(ci, "_swing_points", capture)
     ci._market_context(bars, "H1")
     assert seen_lengths == [720]
+
+
+def test_pattern_decision_history_is_bounded_and_deduplicated_per_completed_bar(monkeypatch):
+    now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+
+    def fake_context(bars, timeframe):
+        stamp = bars[-1]["time"]
+        return {
+            "timeframe": timeframe,
+            "status": "ready",
+            "bars": len(bars),
+            "trend": "neutral",
+            "regime": "choppy",
+            "patterns": [{
+                "name": "bullish_pin_bar",
+                "family": "pin_bar",
+                "direction": "bullish",
+                "strength": 0.9,
+                "description": "Test pin bar away from range boundary.",
+            }],
+            "atr14": 10.0,
+            "last_close": 3000.0,
+            "last_completed_at": stamp.isoformat(),
+            "location": "mid_range",
+            "support": None,
+            "resistance": None,
+            "trendline": {"near": False},
+            "fibonacci": {"near": False},
+            "phase": "unclear",
+            "pullback_fraction": None,
+            "candle": {"lower_wick": 5.0, "upper_wick": 1.0},
+        }
+
+    monkeypatch.setattr(ci, "_market_context", fake_context)
+    durations = {"M5": 300, "M15": 900, "H1": 3600, "H4": 14400, "D1": 86400}
+    candles = {
+        timeframe: [
+            _bar(
+                now - timedelta(seconds=seconds),
+                open_price=3000.0, high=3002.0, low=2998.0, close=3001.0,
+            )
+        ]
+        for timeframe, seconds in durations.items()
+    }
+
+    first = ci.analyze_candle_market(candles, now=now)
+    assert len(first["pattern_evaluation_history"]) == 3
+    assert first["pattern_evaluation_history_counts"]["REJECTED"] == 3
+    assert all(
+        item["reason_code"] == "CHOPPY_MID_RANGE"
+        for item in first["pattern_evaluation_history"]
+    )
+
+    repeated = ci.analyze_candle_market(
+        candles, previous_state=first, now=now
+    )
+    assert len(repeated["pattern_evaluation_history"]) == 3
+    assert repeated["pattern_evaluation_history_new_events"] == []
+
+    next_now = now + timedelta(minutes=5)
+    next_candles = {
+        timeframe: [
+            _bar(
+                next_now - timedelta(seconds=seconds),
+                open_price=3000.0, high=3002.0, low=2998.0, close=3001.0,
+            )
+        ]
+        for timeframe, seconds in durations.items()
+    }
+    advanced = ci.analyze_candle_market(
+        next_candles, previous_state=repeated, now=next_now
+    )
+    assert len(advanced["pattern_evaluation_history"]) == 6
+    assert len(advanced["pattern_evaluation_history_new_events"]) == 3
