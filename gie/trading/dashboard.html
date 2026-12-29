@@ -1880,7 +1880,8 @@ function renderRunner(r) {
   const regime = radar.realized_volatility_regime || {};
   const radarStatus = health.status || (running ? 'warming up' : 'stopped');
   const radarStats = 'Strategy radar ' + radarStatus + ' · ' +
-    (radar.active_rule_count || 0) + '/' + (radar.catalogue_size || 25) +
+    (radar.combined_active_rule_count || radar.active_rule_count || 0) + '/' +
+    (radar.combined_catalogue_size || radar.catalogue_size || 25) +
     ' active rules · ' + (radar.candidate_count || 0) + ' candidates (' +
     (radar.armed_count || 0) + ' ARMED / ' + (radar.triggered_count || 0) +
     ' TRIGGERED) · data ' + readyFrames + '/' + frameCount +
