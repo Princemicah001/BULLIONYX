@@ -283,7 +283,7 @@ def _new_daily_cycle(d1: list[dict[str, Any]]) -> dict[str, Any] | None:
         "origin_swing_price": round(float(origin["price"]), 5),
         "breakout_high": round(float(breakout["high"]), 5),
         "breakout_low": round(float(breakout["low"]), 5),
-        "d1_lwma240": round(float(lwma), 5),
+        "d1_lwma240": round(float(breakout_lwma), 5),
         "fib_0": round(fib_0, 5),
         "fib_075": round(fib_075, 5),
         "fib_100": round(fib_100, 5),
