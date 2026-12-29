@@ -887,6 +887,7 @@ def scan_strategy_brain(
             "direction":candidate.get("direction") if candidate else None,
             "source_bar_at":candidate.get("source_bar_at") if candidate else None,
             "event_key":candidate.get("event_key") if candidate else None,
+            "reason_code":candidate.get("reason_code") if candidate else None,
             "reason":reason,
         }
     return {"version":"1.1.0","symbol":"XAUUSD","updated_at":now.isoformat(),"mode":"shadow_strategy_radar",
