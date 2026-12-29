@@ -919,11 +919,10 @@ class TradeJournal:
         max_simultaneous_positions: int = 2,
         max_positions_per_symbol: int = 2,
     ) -> bool:
-        """Atomically reserve a unique proposal and one of the configured live position slots.
+        """Atomically reserve a unique proposal and enforce any positive count limits.
 
-        The active-symbol table now holds one row per proposal. The transaction
-        serializes capacity checks so distinct proposals cannot all pass against
-        the same previously observed broker snapshot.
+        A zero total or per-symbol limit means unlimited concurrent reservations.
+        The transaction still serializes claims and prevents duplicate proposal IDs.
         """
         now = datetime.now(timezone.utc)
         proposal_id = str(proposal_id)
