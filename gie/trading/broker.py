@@ -834,7 +834,7 @@ class MT5Broker(Broker):
         if not self.demo_only or host not in {"localhost", "127.0.0.1", "::1"}:
             return False
         now = time.monotonic()
-        if now - self._last_local_stack_restart_monotonic < 300.0:
+        if self._last_local_stack_restart_monotonic > 0 and now - self._last_local_stack_restart_monotonic < 300.0:
             return False
         manager = Path(__file__).resolve().parents[2] / "scripts" / "mt5_bridge.py"
         if not manager.is_file():
@@ -879,7 +879,7 @@ class MT5Broker(Broker):
         if not self.demo_only or host not in {"localhost", "127.0.0.1", "::1"}:
             return False
         now = time.monotonic()
-        if now - self._last_local_bridge_restart_monotonic < 60.0:
+        if self._last_local_bridge_restart_monotonic > 0 and now - self._last_local_bridge_restart_monotonic < 60.0:
             return False
         manager = Path(__file__).resolve().parents[2] / "scripts" / "mt5_bridge.py"
         if not manager.is_file():
@@ -932,7 +932,10 @@ class MT5Broker(Broker):
             # Several dashboard/scanner tasks may observe the same frozen tick.
             # Recheck under the shared recovery lock so they coalesce into one
             # worker restart instead of repeatedly killing a healthy new worker.
-            if now - self._last_agent_stale_restart_monotonic < 10.0:
+            if (
+                self._last_agent_stale_restart_monotonic > 0
+                and now - self._last_agent_stale_restart_monotonic < 10.0
+            ):
                 return False
             async with self._agent_start_lock:
                 async with self._agent_lock:
