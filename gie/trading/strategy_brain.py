@@ -883,7 +883,7 @@ def scan_strategy_brain(
         if rule_status == "shadow_only" and missing:
             state="DATA_UNAVAILABLE"
             reason="S27 shadow scanner needs " + ", ".join(
-                f"{tf} needs {item[\'required\']}, has {item[\'available\']}"
+                f'{tf} needs {item["required"]}, has {item["available"]}'
                 for tf,item in missing.items()
             )
         elif rule_status == "shadow_only":
