@@ -295,6 +295,43 @@ def test_s07_arms_displacement_then_triggers_on_a_later_order_block_retest():
     )
 
 
+def test_s07_preserves_armed_zone_when_same_displacement_bar_is_scanned_again():
+    now = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
+    h1 = [
+        _bar(
+            now - timedelta(hours=31 - index),
+            open_price=3001.0, high=3004.0, low=2996.0, close=3000.0,
+        )
+        for index in range(29)
+    ]
+    h1.append(_bar(
+        now - timedelta(hours=2),
+        open_price=3010.0, high=3012.0, low=2990.0, close=3000.0,
+    ))
+    h1.append(_bar(
+        now - timedelta(hours=1),
+        open_price=3005.0, high=3045.0, low=3004.0, close=3040.0,
+    ))
+
+    first = brain.scan_strategy_brain({"H1": h1}, now=now)
+    second = brain.scan_strategy_brain(
+        {"H1": h1},
+        previous_state=first,
+        now=now + timedelta(minutes=5),
+    )
+    first_setup = next(x for x in first["candidates"] if x["strategy_id"] == "S07")
+    second_setup = next(x for x in second["candidates"] if x["strategy_id"] == "S07")
+
+    assert first_setup["state"] == "ARMED"
+    assert second_setup["state"] == "ARMED"
+    assert second_setup["setup"] == first_setup["setup"]
+    assert second_setup["setup_bars_elapsed"] == 0
+    assert not any(
+        x["strategy_id"] == "S07" and x["transition"] != "IDLE->ARMED"
+        for x in second["transitions"]
+    )
+
+
 def test_s07_invalidates_an_order_block_when_a_completed_close_breaks_the_zone():
     now = datetime(2026, 12, 29, 15, 0, tzinfo=timezone.utc)
     h1 = [
