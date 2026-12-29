@@ -99,6 +99,10 @@ SIGNAL_MAX_AGE_SECONDS = {
 SIGNAL_MAX_AGE_SECONDS["D1"] = D1_HISTORY_MAX_AGE_SECONDS
 SPREAD_GATED_STRATEGY_IDS = {"S06", "S08", "S11", "S19"}
 
+# S07 is a sequence, not a single-candle coincidence: allow a retest for up to
+# twelve completed H1 bars after the displacement candle.
+S07_MAX_RETEST_BARS = 12
+
 
 def _utc(value: datetime | None) -> datetime:
     if value is None: return datetime.now(timezone.utc)
@@ -215,8 +219,12 @@ def _detect(
     spread:float,
     max_scalp_spread:float,
     server_utc_offset_hours:float=0.0,
+    previous_strategy_states:dict[str,Any]|None=None,
 )->tuple[list[dict[str,Any]],dict[str,Any]]:
     out=[];notes=[]
+    previous_strategy_states = (
+        previous_strategy_states if isinstance(previous_strategy_states, dict) else {}
+    )
     server_offset=timedelta(hours=float(server_utc_offset_hours))
     server_now=now+server_offset
     m5,m15,h1,h4,d1=(b.get(x,[]) for x in ("M5","M15","H1","H4","D1"))
@@ -319,29 +327,150 @@ def _detect(
                 out.append(_armed("S06","buy","M5",c,pdl,"PDL has been swept and reclaimed; waiting for bullish displacement and a three-candle FVG before the setup triggers."))
             elif swept_high:
                 out.append(_armed("S06","sell","M5",c,pdh,"PDH has been swept and rejected; waiting for bearish displacement and a three-candle FVG before the setup triggers."))
-    # S07: objective order-block proxy: range displacement, last opposite candle, retest.
+    # S07: stateful order-block sequence. First record a completed
+    # displacement and its last opposing candle. Only a later H1 candle can
+    # retest and reject that zone; the displacement candle cannot trigger it.
     if len(h1)>=30:
-        z=h1[-1];a=_atr(h1);prior=h1[-12:-1]
-        bear=next((x for x in reversed(h1[-8:-1]) if x["close"]<x["open"]),None)
-        bull=next((x for x in reversed(h1[-8:-1]) if x["close"]>x["open"]),None)
-        if a and bear:
-            broken=max(x["high"] for x in prior)<z["close"] and z["close"]-z["open"]>=1.2*a
-            if broken and z["low"]<=bear["high"] and z["close"]>bear["high"]:
-                q=_signal("S07","buy","H1",z,z["close"],bear["low"]-.25*a,"Bullish range displacement followed by reclaim of last bearish candle zone (mechanical OB proxy).",2.5,bear["high"])
-                if q:
-                    q["event_identity"]=(
-                        f"{bear['time'].isoformat()}|bear-zone:{bear['low']:.2f}:{bear['high']:.2f}"
+        z=h1[-1]
+        atr=_atr(h1)
+        prior_setup = previous_strategy_states.get("S07", {})
+        prior_setup = prior_setup if isinstance(prior_setup, dict) else {}
+        setup = prior_setup.get("setup", {})
+        setup = setup if isinstance(setup, dict) else {}
+        active_setup = prior_setup.get("state") == "ARMED" and bool(setup)
+        handled_active_setup = False
+
+        if atr and active_setup:
+            try:
+                displacement_at = datetime.fromisoformat(
+                    str(setup.get("displacement_at", "")).replace("Z", "+00:00")
+                )
+                if displacement_at.tzinfo is None:
+                    displacement_at = displacement_at.replace(tzinfo=timezone.utc)
+                else:
+                    displacement_at = displacement_at.astimezone(timezone.utc)
+                age_bars = (z["time"] - displacement_at).total_seconds() / SECONDS["H1"]
+                zone_low = float(setup["zone_low"])
+                zone_high = float(setup["zone_high"])
+                side = str(setup["direction"])
+                if 0 < age_bars <= S07_MAX_RETEST_BARS and zone_low < zone_high:
+                    handled_active_setup = True
+                    invalidated = (
+                        z["close"] < zone_low if side == "buy"
+                        else z["close"] > zone_high
                     )
-                    out.append(q)
-        if a and bull:
-            broken=min(x["low"] for x in prior)>z["close"] and z["open"]-z["close"]>=1.2*a
-            if broken and z["high"]>=bull["low"] and z["close"]<bull["low"]:
-                q=_signal("S07","sell","H1",z,z["close"],bull["high"]+.25*a,"Bearish range displacement followed by rejection of last bullish candle zone (mechanical OB proxy).",2.5,bull["low"])
-                if q:
-                    q["event_identity"]=(
-                        f"{bull['time'].isoformat()}|bull-zone:{bull['low']:.2f}:{bull['high']:.2f}"
-                    )
-                    out.append(q)
+                    if not invalidated:
+                        if side == "buy":
+                            touched = z["low"] <= zone_high and z["high"] >= zone_low
+                            rejected = (
+                                touched and z["close"] > zone_high and z["close"] > z["open"]
+                                and (
+                                    _reject(z, "buy")
+                                    or z["close"] - z["open"] >= 0.45 * atr
+                                )
+                            )
+                            entry_level = zone_high
+                            stop = zone_low - 0.25 * atr
+                            rationale = (
+                                "A later completed H1 candle retested the last bearish candle zone "
+                                "after bullish range displacement, then reclaimed and rejected above it."
+                            )
+                        else:
+                            touched = z["high"] >= zone_low and z["low"] <= zone_high
+                            rejected = (
+                                touched and z["close"] < zone_low and z["close"] < z["open"]
+                                and (
+                                    _reject(z, "sell")
+                                    or z["open"] - z["close"] >= 0.45 * atr
+                                )
+                            )
+                            entry_level = zone_low
+                            stop = zone_high + 0.25 * atr
+                            rationale = (
+                                "A later completed H1 candle retested the last bullish candle zone "
+                                "after bearish range displacement, then rejected and closed below it."
+                            )
+                        if rejected:
+                            q = _signal(
+                                "S07", side, "H1", z, z["close"], stop,
+                                rationale, 2.5, entry_level,
+                            )
+                            if q and abs(q["reference_entry"] - q["reference_stop"]) <= 3.5 * atr:
+                                q["event_identity"] = str(setup.get("event_identity") or "")
+                                q["setup"] = dict(setup)
+                                out.append(q)
+                            else:
+                                handled_active_setup = False
+                        else:
+                            q = _armed(
+                                "S07", side, "H1", z, entry_level,
+                                "Displacement zone remains valid; waiting for a later completed H1 retest and rejection.",
+                            )
+                            q["event_identity"] = str(setup.get("event_identity") or "")
+                            q["setup"] = dict(setup)
+                            q["setup_bars_elapsed"] = int(age_bars)
+                            out.append(q)
+                else:
+                    handled_active_setup = False
+            except (KeyError, TypeError, ValueError, OverflowError):
+                handled_active_setup = False
+
+        if atr and not handled_active_setup:
+            prior_bars = h1[-12:-1]
+            bearish_origin = next(
+                (x for x in reversed(h1[-8:-1]) if x["close"] < x["open"]),
+                None,
+            )
+            bullish_origin = next(
+                (x for x in reversed(h1[-8:-1]) if x["close"] > x["open"]),
+                None,
+            )
+            bullish_displacement = bool(
+                bearish_origin
+                and prior_bars
+                and max(x["high"] for x in prior_bars) < z["close"]
+                and z["close"] - z["open"] >= 1.2 * atr
+            )
+            bearish_displacement = bool(
+                bullish_origin
+                and prior_bars
+                and min(x["low"] for x in prior_bars) > z["close"]
+                and z["open"] - z["close"] >= 1.2 * atr
+            )
+            origin = bearish_origin if bullish_displacement else (
+                bullish_origin if bearish_displacement else None
+            )
+            if origin is not None:
+                side = "buy" if bullish_displacement else "sell"
+                zone_low, zone_high = float(origin["low"]), float(origin["high"])
+                direction_name = "bullish" if side == "buy" else "bearish"
+                origin_name = "last bearish" if side == "buy" else "last bullish"
+                identity = (
+                    f"{z['time'].isoformat()}|{direction_name}-zone:"
+                    f"{zone_low:.5f}:{zone_high:.5f}"
+                )
+                setup = {
+                    "direction": side,
+                    "displacement_at": z["time"].isoformat(),
+                    "origin_candle_at": origin["time"].isoformat(),
+                    "zone_low": zone_low,
+                    "zone_high": zone_high,
+                    "expires_at": (
+                        z["time"] + timedelta(hours=S07_MAX_RETEST_BARS)
+                    ).isoformat(),
+                    "event_identity": identity,
+                }
+                q = _armed(
+                    "S07", side, "H1", z,
+                    zone_high if side == "buy" else zone_low,
+                    f"Completed {direction_name} H1 displacement broke the prior 11-bar range. "
+                    f"The {origin_name} candle zone is recorded; waiting for a later retest "
+                    f"within {S07_MAX_RETEST_BARS} completed H1 bars.",
+                )
+                q["event_identity"] = identity
+                q["setup"] = setup
+                q["setup_bars_elapsed"] = 0
+                out.append(q)
     # S08: stop-run reversal only inside NY-local kill zones (DST-aware).
     if len(m5)>=25 and spread<=max_scalp_spread:
         z=m5[-1];local=now.astimezone(ZoneInfo("America/New_York"));t=local.time()
@@ -552,11 +681,12 @@ def scan_strategy_brain(
     bars={tf:_bars(candles.get(tf),tf,now) for tf in SECONDS if tf in candles}
     spread_value=max(0.0,float(spread_price))
     scalp_spread_ceiling=max(0.0,float(max_scalp_spread_price))
+    old=previous_state.get("strategy_states",{}) if isinstance(previous_state.get("strategy_states"),dict) else {}
     raw,detail=_detect(
         bars,now,spread_value,scalp_spread_ceiling,
         server_utc_offset_hours=server_offset,
+        previous_strategy_states=old,
     )
-    old=previous_state.get("strategy_states",{}) if isinstance(previous_state.get("strategy_states"),dict) else {}
     detected={x["strategy_id"]:x for x in raw};states={};transitions=[];visible=[]
     for definition in CATALOG:
         sid=definition["id"];prior=old.get(sid,{}) if isinstance(old.get(sid),dict) else {};candidate=detected.get(sid)
@@ -578,7 +708,7 @@ def scan_strategy_brain(
             elif candidate.get("event_identity"):
                 key="|".join((
                     sid,candidate["direction"],candidate["timeframe"],
-                    str(candidate["event_identity"]),"TRIGGERED",
+                    str(candidate["event_identity"]),str(candidate.get("state","TRIGGERED")),
                 ))
             elif candidate.get("state") == "ARMED":
                 key="|".join((sid,candidate["direction"],candidate["timeframe"],str(candidate.get("trigger_level")),"ARMED"))
