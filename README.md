@@ -6,7 +6,7 @@ The research/RAG subsystem is the Stage 1 foundation of BULLIONYX. This reposito
 
 ## XAUUSD autonomous demo engine
 
-The XAUUSD Strategy Brain evaluates a 25-rule catalogue on completed M5/M15/H1/H4/D1 broker candles. Seventeen rules are active for deterministic setup detection; the remaining rules are research-only, data-dependent or contextual. On the autonomous MT5 demo profile, fresh triggers are converted directly into proposals without requiring Groq, then pass through the independent execution and risk gates. Live trading remains disabled. See [the Strategy Brain specification](docs/XAUUSD_STRATEGY_BRAIN.md) and [free market-intelligence source register](docs/FREE_MARKET_INTELLIGENCE_SOURCES.md).
+The XAUUSD Strategy Brain evaluates 26 base strategy rules on completed M5/M15/H1/H4/D1 broker candles, with 18 active deterministic entries. A separate Candlestick Intelligence catalogue adds 33 active XAUUSD candle/price-action rules across M5/M15/H1 (59 total rules, 51 active). The H1 scanner now fetches up to 720 completed bars for multi-week structure. Candle patterns, range-boundary watches and per-rule rejection reasons are exposed in the dashboard. Fresh TRIGGERED candidates still pass through the unchanged demo-only proposal, execution and risk gates; ARMED watches are never orders and live trading remains disabled. See [the Strategy Brain specification](docs/XAUUSD_STRATEGY_BRAIN.md) and [free market-intelligence source register](docs/FREE_MARKET_INTELLIGENCE_SOURCES.md).
 
 The persistent MT5 demo engine, single-account Groq configuration, dashboard
 controls, risk gates, position ownership and operating procedures are
