@@ -311,6 +311,31 @@ def evaluate_s27(
     """Advance the S27 lifecycle and return one shadow candidate/evaluation."""
     previous = previous if isinstance(previous, dict) else {}
     cycle = dict(previous.get("lifecycle") or {})
+
+    # Runtime state is JSON-persisted by TradeJournal. Restore candle times
+    # from ISO strings before advancing the post-rejection swing sequence.
+    restored_post: list[dict[str, Any]] = []
+    for raw_bar in cycle.get("post_rejection_bars", []):
+        if not isinstance(raw_bar, dict):
+            continue
+        stamp = _stamp(raw_bar.get("time"))
+        if stamp is None:
+            continue
+        try:
+            restored = {
+                "time": stamp,
+                "open": float(raw_bar["open"]),
+                "high": float(raw_bar["high"]),
+                "low": float(raw_bar["low"]),
+                "close": float(raw_bar["close"]),
+                "volume": float(raw_bar.get("volume", 0.0) or 0.0),
+            }
+        except (KeyError, TypeError, ValueError):
+            continue
+        if all(math.isfinite(restored[key]) for key in ("open", "high", "low", "close", "volume")):
+            restored_post.append(restored)
+    cycle["post_rejection_bars"] = restored_post
+
     point = float(point_size)
     if not math.isfinite(point) or point <= 0:
         point = 0.01
