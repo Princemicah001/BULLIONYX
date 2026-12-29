@@ -68,6 +68,30 @@ class BrokerNotConnected(BrokerError):
     """Raised when an operation requires an active broker connection."""
 
 
+class BrokerOrderNotExecuted(BrokerError):
+    """The broker adapter positively knows that no position was opened."""
+
+
+def adverse_slippage_points(
+    direction: TradeDirection,
+    expected_price: float,
+    live_price: float,
+    point: float,
+) -> float:
+    """Return adverse-only slippage; favourable price improvement is zero."""
+    expected = float(expected_price)
+    live = float(live_price)
+    price_point = float(point)
+    if not all(math.isfinite(value) for value in (expected, live, price_point)) or price_point <= 0:
+        raise ValueError("Expected price, live price and instrument point must be finite; point must be positive.")
+    adverse_move = (
+        live - expected
+        if direction == TradeDirection.BUY
+        else expected - live
+    )
+    return round(max(0.0, adverse_move) / price_point, 2)
+
+
 # Canonical timeframe normalization (supports MT5 and Twelve Data styles)
 TIMEFRAME_MINUTES: dict[str, int] = {
     "M1": 1, "1M": 1, "1MIN": 1,
@@ -1057,6 +1081,10 @@ class MT5Broker(Broker):
                         if response.get("ok"):
                             return response.get("result")
                         error_text = str(response.get("error", "unknown error"))
+                        if response.get("error_type") == "BrokerOrderNotExecuted":
+                            raise BrokerOrderNotExecuted(
+                                f"MT5 agent {method} confirmed no order was executed: {error_text}"
+                            )
                         if "timed out" in error_text.lower() or "timeout" in error_text.lower():
                             # A timed-out operation may have left the worker's
                             # single MT5 thread occupied. Kill it rather than
@@ -1704,7 +1732,7 @@ class MT5Broker(Broker):
             resolved = self._resolve_symbol_sync(symbol)
             info = mt5.symbol_info(resolved)
             if info is None:
-                raise BrokerError(f"MT5 symbol_info({resolved}) returned None")
+                raise BrokerOrderNotExecuted(f"MT5 symbol_info({resolved}) returned None; order_send was not called.")
             digits = int(getattr(info, "digits", 2))
             point = float(getattr(info, "point", 0.01) or 0.01)
             spec = InstrumentSpec(
@@ -1717,7 +1745,7 @@ class MT5Broker(Broker):
             )
             norm_vol = normalize_volume(volume, spec)
             if norm_vol <= 0:
-                raise BrokerError(f"Volume {volume} below minimum lot {spec.min_lot}")
+                raise BrokerOrderNotExecuted(f"Volume {volume} below minimum lot {spec.min_lot}; order_send was not called.")
 
             order_type = mt5.ORDER_TYPE_BUY if direction == TradeDirection.BUY else mt5.ORDER_TYPE_SELL
             filling_mode = self._select_filling_mode(mt5, info)
@@ -1741,13 +1769,13 @@ class MT5Broker(Broker):
                 # obtaining the quote and submitting this market request.
                 terminal = mt5.terminal_info()
                 if terminal is None:
-                    raise BrokerError("MT5 terminal_info() returned None before order_send.")
+                    raise BrokerOrderNotExecuted("MT5 terminal_info() returned None before order_send.")
                 if not bool(getattr(terminal, "connected", False)):
-                    raise BrokerError("MT5 terminal is disconnected; order_send blocked.")
+                    raise BrokerOrderNotExecuted("MT5 terminal is disconnected; order_send blocked.")
                 if not bool(getattr(terminal, "trade_allowed", False)) or bool(
                     getattr(terminal, "tradeapi_disabled", True)
                 ):
-                    raise BrokerError(
+                    raise BrokerOrderNotExecuted(
                         "MT5 Algo Trading is disabled (terminal_info.trade_allowed=false "
                         "or tradeapi_disabled=true). Enable Algo Trading in the MT5 terminal "
                         "before attempting an order. No order was sent."
@@ -1755,7 +1783,7 @@ class MT5Broker(Broker):
 
                 tick = mt5.symbol_info_tick(resolved)
                 if tick is None:
-                    raise BrokerError(f"MT5 symbol_info_tick({resolved}) returned None")
+                    raise BrokerOrderNotExecuted(f"MT5 symbol_info_tick({resolved}) returned None; order_send was not called.")
 
                 raw_tick_time = getattr(tick, "time_msc", None)
                 if raw_tick_time and float(raw_tick_time) > 0:
@@ -1768,14 +1796,14 @@ class MT5Broker(Broker):
                         raw_tick_time, self.server_utc_offset_hours
                     ) if raw_tick_time is not None else None
                 if tick_time is None:
-                    raise BrokerError(f"MT5 {resolved} tick has no valid broker timestamp.")
+                    raise BrokerOrderNotExecuted(f"MT5 {resolved} tick has no valid broker timestamp; order_send was not called.")
                 tick_age = (datetime.now(timezone.utc) - tick_time).total_seconds()
                 if tick_age < -5.0:
-                    raise BrokerError(
+                    raise BrokerOrderNotExecuted(
                         f"MT5 {resolved} tick timestamp is {-tick_age:.2f}s in the future; order_send blocked."
                     )
                 if tick_age > max_tick_age:
-                    raise BrokerError(
+                    raise BrokerOrderNotExecuted(
                         f"MT5 {resolved} tick is stale ({tick_age:.2f}s old; "
                         f"maximum order tick age {max_tick_age:.2f}s); order_send blocked."
                     )
@@ -1792,7 +1820,7 @@ class MT5Broker(Broker):
                     if scalp_order else settings.max_spread_points
                 )
                 if spread_limit > 0 and spread_points > spread_limit:
-                    raise BrokerError(
+                    raise BrokerOrderNotExecuted(
                         f"Final MT5 spread {spread_points:.1f} points exceeds "
                         f"the {'scalp' if scalp_order else 'setup'} limit {spread_limit:.1f}; "
                         "order_send was not called."
@@ -1801,7 +1829,9 @@ class MT5Broker(Broker):
                 price = normalize_price(live_exec_price, digits)
 
                 if expected_price is not None and point > 0:
-                    slippage_points = abs(live_exec_price - float(expected_price)) / point
+                    slippage_points = adverse_slippage_points(
+                        direction, float(expected_price), live_exec_price, point
+                    )
                     if slippage_points > float(settings.max_slippage_points):
                         log.warning(
                             "MT5 order rejected for slippage: symbol=%s direction=%s "
@@ -1813,10 +1843,11 @@ class MT5Broker(Broker):
                             spread_points, slippage_points,
                             float(settings.max_slippage_points),
                         )
-                        raise BrokerError(
-                            f"Slippage {slippage_points:.1f} points exceeds maximum "
+                        raise BrokerOrderNotExecuted(
+                            f"Slippage {slippage_points:.1f} adverse points exceeds maximum "
                             f"{float(settings.max_slippage_points):.1f}; fresh tick "
-                            f"bid={live_bid:.5f} ask={live_ask:.5f} at {tick_time.isoformat()}."
+                            f"bid={live_bid:.5f} ask={live_ask:.5f} at {tick_time.isoformat()}. "
+                            "No order was sent."
                         )
 
                 request = {
@@ -1838,7 +1869,7 @@ class MT5Broker(Broker):
                 if result is None:
                     raise BrokerError(f"MT5 order_send() returned None (last_error={mt5.last_error()})")
                 if result.retcode == retcode_client_disabled:
-                    raise BrokerError(
+                    raise BrokerOrderNotExecuted(
                         "MT5 rejected order with retcode=10027: Algo Trading is disabled "
                         "by the MT5 terminal. Enable Algo Trading in the terminal; no retry "
                         "will be attempted."
@@ -1877,9 +1908,17 @@ class MT5Broker(Broker):
                     )
                 if result.retcode not in (retcode_requote, retcode_price_changed) or attempt == 1:
                     break
-            raise BrokerError(
-                f"MT5 order_send failed: retcode={getattr(last_result, 'retcode', None)}, "
-                f"comment={getattr(last_result, 'comment', '')}"
+            placed_retcode = getattr(mt5, "TRADE_RETCODE_PLACED", 10008)
+            if getattr(last_result, "retcode", None) == placed_retcode:
+                # PLACED is not the same as DONE. Do not release the execution
+                # reservation until history confirms whether the broker filled it.
+                raise BrokerError(
+                    "MT5 returned TRADE_RETCODE_PLACED without a confirmed fill; "
+                    "execution outcome is uncertain and requires reconciliation."
+                )
+            raise BrokerOrderNotExecuted(
+                f"MT5 confirmed order rejection: retcode={getattr(last_result, 'retcode', None)}, "
+                f"comment={getattr(last_result, 'comment', '')}; no position was filled."
             )
 
         order = await self._run(_send)
@@ -2310,7 +2349,11 @@ def _mt5_agent_worker(connection, broker_config: dict[str, Any]) -> None:
                 )
                 connection.send({"ok": True, "result": result})
             except Exception as exc:
-                connection.send({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                connection.send({
+                    "ok": False,
+                    "error_type": type(exc).__name__,
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
     except Exception as exc:
         if not ready_sent:
             try:
