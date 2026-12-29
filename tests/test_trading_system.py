@@ -1024,6 +1024,7 @@ def test_deterministic_autonomous_demo_profile_enables_radar_execution_and_3r():
     assert demo.max_total_exposure_pct == 10.0
     assert "autonomous_demo_max_lot_per_trade" not in demo.model_fields
     assert demo.autonomous_demo_max_free_margin_utilization_pct == 80.0
+    assert demo.autonomous_demo_preferred_min_lot == 0.10
     assert demo.min_risk_reward_ratio == 3.0
     assert demo.daily_profit_target_pct == 0.0
     assert demo.require_strategy_confirmation is True
