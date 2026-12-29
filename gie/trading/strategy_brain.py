@@ -353,13 +353,24 @@ def _detect(
                 zone_low = float(setup["zone_low"])
                 zone_high = float(setup["zone_high"])
                 side = str(setup["direction"])
-                if 0 < age_bars <= S07_MAX_RETEST_BARS and zone_low < zone_high:
+                if zone_low < zone_high and 0 < age_bars <= S07_MAX_RETEST_BARS:
                     handled_active_setup = True
                     invalidated = (
                         z["close"] < zone_low if side == "buy"
                         else z["close"] > zone_high
                     )
-                    if not invalidated:
+                    if invalidated:
+                        q = _armed(
+                            "S07", side, "H1", z,
+                            zone_high if side == "buy" else zone_low,
+                            "The completed H1 close crossed the far edge of the recorded order-block zone; setup invalidated.",
+                        )
+                        q["state"] = "REJECTED"
+                        q["reason_code"] = "ORDER_BLOCK_INVALIDATED"
+                        q["event_identity"] = str(setup.get("event_identity") or "")
+                        q["setup"] = dict(setup)
+                        out.append(q)
+                    else:
                         if side == "buy":
                             touched = z["low"] <= zone_high and z["high"] >= zone_low
                             rejected = (
@@ -400,7 +411,14 @@ def _detect(
                                 q["setup"] = dict(setup)
                                 out.append(q)
                             else:
-                                handled_active_setup = False
+                                q = _armed(
+                                    "S07", side, "H1", z, entry_level,
+                                    "The retest candle formed but its structural risk is outside the permitted 3.5 ATR setup range.",
+                                )
+                                q["reason_code"] = "INVALID_STRUCTURAL_RISK"
+                                q["event_identity"] = str(setup.get("event_identity") or "")
+                                q["setup"] = dict(setup)
+                                out.append(q)
                         else:
                             q = _armed(
                                 "S07", side, "H1", z, entry_level,
@@ -410,6 +428,18 @@ def _detect(
                             q["setup"] = dict(setup)
                             q["setup_bars_elapsed"] = int(age_bars)
                             out.append(q)
+                elif zone_low < zone_high and age_bars > S07_MAX_RETEST_BARS:
+                    handled_active_setup = True
+                    q = _armed(
+                        "S07", side, "H1", z,
+                        zone_high if side == "buy" else zone_low,
+                        f"The recorded order-block zone expired after {S07_MAX_RETEST_BARS} completed H1 bars without a valid retest.",
+                    )
+                    q["state"] = "REJECTED"
+                    q["reason_code"] = "ORDER_BLOCK_EXPIRED"
+                    q["event_identity"] = str(setup.get("event_identity") or "")
+                    q["setup"] = dict(setup)
+                    out.append(q)
                 else:
                     handled_active_setup = False
             except (KeyError, TypeError, ValueError, OverflowError):
