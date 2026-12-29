@@ -305,8 +305,8 @@ def _detect(
         if a and None not in (e20,e50,e190,p20,p50,p190):
             bullish_now=z["close"]>e20>e50>e190
             bearish_now=z["close"]<e20<e50<e190
-            bullish_before=previous_close>p20>p50>p190
-            bearish_before=previous_close<p20<p50<p190
+            bullish_before=p20>p50>p190 and previous_close>p50
+            bearish_before=p20<p50<p190 and previous_close<p50
             touch_buffer=0.20*a
             bullish_ema_touch=any(
                 z["low"]<=level+touch_buffer and z["high"]>=level-touch_buffer
