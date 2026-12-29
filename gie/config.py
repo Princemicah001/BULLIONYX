@@ -167,6 +167,9 @@ class Settings(BaseSettings):
     autonomous_demo_target_rr_m15: float = 1.75
     autonomous_demo_target_rr_h1: float = 2.00
     autonomous_demo_target_rr_h4: float = 2.50
+    autonomous_demo_take_profit_capture_enabled: bool = True
+    autonomous_demo_tp_near_target_r: float = 0.10
+    autonomous_demo_tp_reversal_r: float = 0.15
     exposure_mode: str = "margin"                # "margin" | "notional"
     min_risk_reward_ratio: float = 1.5           # minimum RR to accept
     max_spread_points: float = 50.0              # max spread in MT5 points (point=0.01 -> $0.50)
@@ -254,6 +257,7 @@ def apply_autonomous_demo_profile(settings: Settings) -> Settings:
     settings.max_simultaneous_positions = 0
     settings.max_positions_per_symbol = 0
     settings.autonomous_demo_preferred_min_lot = 0.10
+    settings.autonomous_demo_take_profit_capture_enabled = True
     # Position volume is recalculated from current balance risk and live free margin for every order.
     settings.autonomous_demo_max_free_margin_utilization_pct = min(
         max(0.0, float(settings.autonomous_demo_max_free_margin_utilization_pct)),
