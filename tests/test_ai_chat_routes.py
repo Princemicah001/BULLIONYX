@@ -78,3 +78,43 @@ def test_clear_chat_history_deletes_server_thread(monkeypatch):
     result = asyncio.run(dashboard.clear_ai_chat_history())
     assert result == {"cleared": True, "messages": []}
     assert journal.get_state("ai_chat_history") == []
+
+
+def test_ai_status_reports_dynamic_lot_sizing_without_removed_fixed_cap(monkeypatch):
+    from gie.config import Settings, apply_autonomous_demo_profile
+
+    settings = Settings(_env_file=None, broker_type="mt5_demo", allow_live_trading=False)
+    apply_autonomous_demo_profile(settings)
+
+    class Journal(FakeJournal):
+        async def get_all(self, limit=500):
+            return []
+
+    class Analyst:
+        configured = True
+
+        def __init__(self, settings, journal=None):
+            pass
+
+        def pool_status(self):
+            return {"configured": True, "status": "ready"}
+
+    async def disconnected_broker():
+        raise RuntimeError("No broker in this unit test")
+
+    monkeypatch.setattr(dashboard, "get_settings", lambda: settings)
+    monkeypatch.setattr(dashboard, "get_journal", Journal)
+    monkeypatch.setattr(dashboard, "AITradingAnalyst", Analyst)
+    monkeypatch.setattr(dashboard, "get_broker", disconnected_broker)
+    monkeypatch.setattr(dashboard, "_runner", None)
+
+    payload = asyncio.run(dashboard._ai_operational_context())
+    profile = payload["execution_profile"]
+
+    assert profile["strategy_radar_execution"] is True
+    assert profile["max_lot_per_trade"] is None
+    assert profile["lot_sizing_mode"] == (
+        "dynamic_balance_risk_free_margin_and_broker_limits"
+    )
+    assert profile["preferred_min_lot"] == 0.10
+    assert profile["risk_per_trade_pct"] == 3.0
