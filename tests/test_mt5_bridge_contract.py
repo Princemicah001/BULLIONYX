@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from gie.config import Settings
-from gie.trading.types import TradeDirection
+from gie.trading.types import BrokerPrice, TradeDirection
 import gie.trading.dashboard as dashboard
 from gie.trading.broker import BrokerError, MT5Broker, MockBroker, create_broker
 from gie.trading.dashboard import _require_safe_demo_writes, dashboard_app, reset_dashboard_state
@@ -213,6 +213,111 @@ async def test_dashboard_execution_blocks_live_enabled(monkeypatch):
     monkeypatch.setattr("gie.trading.dashboard.get_settings",lambda:unsafe_live)
     with pytest.raises(HTTPException,match="ALLOW_LIVE_TRADING"):
         await _require_safe_demo_writes()
+
+
+@pytest.mark.asyncio
+async def test_isolated_mt5_quote_restarts_agent_once_after_stale_feed():
+    broker = MT5Broker(demo_only=True, process_isolated=True)
+    broker._connected = True
+    broker._agent_process = SimpleNamespace(is_alive=lambda: True)
+    calls = 0
+    restarts = 0
+    now = datetime.now(timezone.utc)
+
+    async def agent_call(method, *args, **kwargs):
+        nonlocal calls
+        assert method == "get_price"
+        calls += 1
+        if calls == 1:
+            raise BrokerError("MT5 agent get_price failed: MT5 quote is stale (48.0s old; maximum 30.0s)")
+        return BrokerPrice("XAUUSD", 3600.0, 3600.2, 0.2, now)
+
+    async def restart_agent(symbol):
+        nonlocal restarts
+        assert symbol == "XAUUSD"
+        restarts += 1
+        broker._connected = True
+        return True
+
+    broker._agent_call = agent_call
+    broker._restart_agent_for_stale_quote = restart_agent
+    try:
+        quote = await broker.get_price("XAUUSD")
+        assert quote.timestamp == now
+        assert calls == 2
+        assert restarts == 1
+        assert broker._agent_stale_recovery_failures == 0
+    finally:
+        broker._agent_process = None
+        broker._executor.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+async def test_isolated_mt5_stale_quote_recovery_obeys_backoff():
+    broker = MT5Broker(demo_only=True, process_isolated=True)
+    broker._connected = True
+    broker._agent_process = SimpleNamespace(is_alive=lambda: True)
+    calls = 0
+    restarts = 0
+
+    async def agent_call(method, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise BrokerError("MT5 quote is stale (75.0s old; maximum 30.0s)")
+
+    async def restart_agent(symbol):
+        nonlocal restarts
+        restarts += 1
+        broker._agent_stale_recovery_retry_after = __import__("time").monotonic() + 120.0
+        return True
+
+    broker._agent_call = agent_call
+    broker._restart_agent_for_stale_quote = restart_agent
+    try:
+        with pytest.raises(BrokerError, match="stale"):
+            await broker.get_price("XAUUSD")
+        assert calls == 2
+        assert restarts == 1
+
+        with pytest.raises(BrokerError, match="stale"):
+            await broker.get_price("XAUUSD")
+        assert calls == 3
+        assert restarts == 1
+    finally:
+        broker._agent_process = None
+        broker._executor.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+async def test_isolated_mt5_quote_reconnects_after_rpc_worker_loss():
+    broker = MT5Broker(demo_only=True, process_isolated=True)
+    broker._connected = False
+    broker._agent_process = None
+    connects = 0
+    calls = 0
+    now = datetime.now(timezone.utc)
+
+    async def connect():
+        nonlocal connects
+        connects += 1
+        broker._connected = True
+        broker._agent_process = SimpleNamespace(is_alive=lambda: True)
+
+    async def agent_call(method, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return BrokerPrice("XAUUSD", 3600.0, 3600.2, 0.2, now)
+
+    broker.connect = connect
+    broker._agent_call = agent_call
+    try:
+        quote = await broker.get_price("XAUUSD")
+        assert quote.bid == 3600.0
+        assert connects == 1
+        assert calls == 1
+    finally:
+        broker._agent_process = None
+        broker._executor.shutdown(wait=True)
 
 
 @pytest.mark.asyncio
