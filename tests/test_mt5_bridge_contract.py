@@ -1,5 +1,7 @@
 from __future__ import annotations
 import asyncio
+import sys
+import types
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -13,12 +15,48 @@ from gie.trading.broker import (
     BrokerError,
     MT5Broker,
     MockBroker,
+    _install_mt5linux_position_materializer_compat,
     _normalize_mt5linux_position_records,
     create_broker,
 )
 from gie.trading.dashboard import _require_safe_demo_writes, dashboard_app, reset_dashboard_state
 from gie.trading.journal import TradeJournal
 import scripts.mt5_bridge as mt5_bridge
+
+
+def test_mt5linux_materializer_installs_position_id_compat(monkeypatch):
+    type_tag = "__mt5linux_type__"
+    manager = types.ModuleType("mt5linux._container_manager")
+
+    def strict_materialize(payload):
+        if payload.get(type_tag) == "TradePosition":
+            if "position_id" not in payload:
+                raise TypeError("TradePosition.init() missing position_id")
+        return payload
+
+    manager.materialize = strict_materialize
+    mt5_types = types.ModuleType("mt5linux.types")
+    mt5_types.MT5_TYPE_TAG = type_tag
+    mt5_types.MT5_TYPES = {
+        "TradePosition": SimpleNamespace(
+            _fields=("ticket", "identifier", "position_id")
+        )
+    }
+    package = types.ModuleType("mt5linux")
+    package.__path__ = []
+
+    monkeypatch.setitem(sys.modules, "mt5linux", package)
+    monkeypatch.setitem(sys.modules, "mt5linux._container_manager", manager)
+    monkeypatch.setitem(sys.modules, "mt5linux.types", mt5_types)
+
+    assert _install_mt5linux_position_materializer_compat() is True
+    position = manager.materialize({
+        type_tag: "TradePosition",
+        "ticket": 801,
+        "identifier": 1801,
+    })
+    assert position["position_id"] == 1801
+    assert _install_mt5linux_position_materializer_compat() is True
 
 
 def test_mt5linux_position_compat_uses_identifier_then_ticket():
