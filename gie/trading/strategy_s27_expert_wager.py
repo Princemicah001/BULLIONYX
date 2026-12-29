@@ -136,6 +136,7 @@ def _candidate(
         "is_order": False,
         "execution_eligible": False,
         "shadow_only": True,
+        "shadow_max_hold_seconds": 7 * 86400,
         "event_identity": f'{cycle["cycle_id"]}|{cycle.get("phase", "WAITING")}',
         "fibonacci": {
             "0.0": round(float(cycle["fib_0"]), 5),
