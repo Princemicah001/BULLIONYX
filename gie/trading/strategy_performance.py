@@ -13,7 +13,7 @@ from collections import defaultdict
 from typing import Any, Iterable
 
 _STRATEGY_ID = re.compile(
-    r"\b(?:S(?:0[1-9]|1[0-9]|2[0-5])|"
+    r"\b(?:S(?:0[1-9]|1[0-9]|2[0-7])|"
     r"CB0[1-4]_(?:PIN_BAR|ENGULFING|INSIDE_FALSE_BREAK|INSIDE_BREAKOUT)_(?:M5|M15|H1))\b"
 )
 ATTRIBUTION_MODEL = "strategy_context_co_occurrence"
@@ -36,7 +36,7 @@ def _metadata(record: Any) -> dict[str, Any]:
 
 
 def extract_strategy_ids(value: Any) -> list[str]:
-    """Extract stable S01-S25 identifiers from evidence or metadata."""
+    """Extract stable S01-S27 identifiers from evidence or metadata."""
     found: set[str] = set()
 
     def visit(item: Any) -> None:
