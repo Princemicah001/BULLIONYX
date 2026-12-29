@@ -400,7 +400,17 @@ def _detect(
                     displacement_at = displacement_at.replace(tzinfo=timezone.utc)
                 else:
                     displacement_at = displacement_at.astimezone(timezone.utc)
-                age_bars = (z["time"] - displacement_at).total_seconds() / SECONDS["H1"]
+                displacement_indexes = [
+                    index for index, bar in enumerate(h1)
+                    if bar["time"] == displacement_at
+                ]
+                # Count actual completed broker bars, not wall-clock hours;
+                # weekends and market closures must not expire a setup early.
+                age_bars = (
+                    len(h1) - 1 - displacement_indexes[-1]
+                    if displacement_indexes
+                    else (z["time"] - displacement_at).total_seconds() / SECONDS["H1"]
+                )
                 zone_low = float(setup["zone_low"])
                 zone_high = float(setup["zone_high"])
                 side = str(setup["direction"])
