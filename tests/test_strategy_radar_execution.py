@@ -113,6 +113,8 @@ def test_strategy_radar_creates_three_r_sell_proposal_without_ai():
     assert proposal.technical_signal.source == "strategy_brain"
     assert proposal.fundamental_assessment is None
     assert proposal.position_size_lots == 0.01
+    assert "preferred_min_volume_met=False" in proposal.evidence
+    assert "preferred_min_volume_limiter=per_trade_risk_budget" in proposal.evidence
     assert proposal.risk_reward_ratio >= 3.0
     assert abs(proposal.entry_price - proposal.stop_loss) > 0
     assert abs(proposal.entry_price - proposal.take_profit) >= (
@@ -512,21 +514,20 @@ def test_runner_executes_multiple_distinct_triggered_strategies_up_to_capacity(m
     )
 
     assert result["status"] == "multiple_opened"
-    assert result["opened_count"] == 2
+    assert result["opened_count"] == 3
     assert result["orders_submitted"] is True
-    assert result["open_positions_after_scan"] == 2
-    assert result["capacity_reached"] is True
-    assert len(trader.execution.calls) == 2
+    assert result["open_positions_after_scan"] == 3
+    assert result["capacity_reached"] is False
+    assert len(trader.execution.calls) == 3
     assert {p.technical_signal.source for p in trader.execution.calls} == {"strategy_brain"}
     assert all(p.risk_reward_ratio >= 3.0 for p in trader.execution.calls)
     events = trader.journal.get_state("xau_strategy_brain_execution_events:account:8139")
     assert events[first["event_key"]]["status"] == "opened"
     assert events[second["event_key"]]["status"] == "opened"
-    assert events[third["event_key"]]["status"] == "waiting_for_position_capacity"
-    assert result["capacity_waiting_count"] == 1
-    assert result["capacity_waiting"][0]["strategy_id"] == "S02"
-    assert trader.status.strategy_brain["capacity_waiting_count"] == 1
-    assert events[third["event_key"]]["retry_after_at"]
+    assert events[third["event_key"]]["status"] == "opened"
+    assert result["capacity_waiting_count"] == 0
+    assert result["capacity_waiting"] == []
+    assert trader.status.strategy_brain["capacity_waiting_count"] == 0
 
 
 def test_autonomous_strategy_radar_uses_one_second_poll_interval(monkeypatch, tmp_path):
@@ -546,7 +547,7 @@ def test_autonomous_strategy_radar_uses_one_second_poll_interval(monkeypatch, tm
     )
     assert trader.poll_seconds == 1.0
     assert trader.status.scan_interval_seconds == 1.0
-    assert trader.status.max_concurrent_positions == 2
+    assert trader.status.max_concurrent_positions is None
 
 
 def test_runner_retries_same_fresh_radar_event_after_history_sync_recovers(monkeypatch):
@@ -781,6 +782,10 @@ def test_capacity_waiting_trigger_retries_when_a_position_slot_frees(monkeypatch
     monkeypatch.setattr("gie.trading.runner.record_activity", lambda *args, **kwargs: None)
     trader = object.__new__(AutonomousTrader)
     trader.settings = _settings()
+    # Keep one explicit finite-capacity regression case. The autonomous demo
+    # profile itself now uses zero for unlimited position-count capacity.
+    trader.settings.max_simultaneous_positions = 2
+    trader.settings.max_positions_per_symbol = 2
     trader.journal = MemoryJournal()
     trader.broker = FakeBroker()
     trader.execution = FakeExecution(trader.broker)
@@ -814,3 +819,59 @@ def test_capacity_waiting_trigger_retries_when_a_position_slot_frees(monkeypatch
     assert trader.journal.get_state(
         "xau_strategy_brain_execution_events:account:8139"
     )[candidate["event_key"]]["status"] == "opened"
+
+
+def test_strategy_radar_prefers_point_one_lot_when_live_risk_and_margin_allow_it():
+    now = datetime.now(timezone.utc)
+    account = _demo_account()
+    account.balance = 10000.0
+    account.equity = 10000.0
+    account.free_margin = 10000.0
+    price = BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now)
+
+    proposal, reason = build_strategy_radar_proposal(
+        candidate=_candidate(),
+        account=account,
+        spec=_spec(),
+        price=price,
+        settings=_settings(),
+        now=now,
+    )
+
+    assert reason is None
+    assert proposal is not None
+    assert proposal.position_size_lots >= 0.10
+    assert proposal.risk_amount_usd <= account.balance * 0.03
+    assert "preferred_min_volume_met=True" in proposal.evidence
+
+
+def test_risk_engine_does_not_enforce_position_count_when_demo_limits_are_zero():
+    now = datetime.now(timezone.utc)
+    settings = _settings()
+    assert settings.max_simultaneous_positions == 0
+    assert settings.max_positions_per_symbol == 0
+    proposal, reason = build_strategy_radar_proposal(
+        candidate=_candidate(),
+        account=_demo_account(),
+        spec=_spec(),
+        price=BrokerPrice("XAUUSD", 3601.00, 3601.15, 0.15, now),
+        settings=settings,
+        now=now,
+    )
+    assert reason is None and proposal is not None
+    existing_positions = [
+        SimpleNamespace(
+            symbol="XAUUSD", volume=0.001, price_open=3600.0, price_current=3600.0
+        )
+        for _ in range(8)
+    ]
+    checked = RiskEngine(settings).check_proposal(
+        proposal,
+        _demo_account(),
+        positions=existing_positions,
+        spec=_spec(),
+        spread_points=15.0,
+    )
+    assert checked.passed, checked.violations
+    assert checked.open_positions_count == 8
+    assert checked.max_positions == 0
