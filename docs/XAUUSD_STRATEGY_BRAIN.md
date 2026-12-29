@@ -39,7 +39,7 @@ The radar detects candidates from completed MT5 XAUUSD candles. In the autonomou
                   Live quote + account + spec
                              |
                              v
-                  Deterministic 3R proposal
+             Timeframe-capped target proposal
                              |
                              v
                   ExecutionEngine + RiskEngine
