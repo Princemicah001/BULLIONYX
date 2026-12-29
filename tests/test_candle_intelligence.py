@@ -330,6 +330,11 @@ def test_bible_tweezer_and_star_families_can_create_candidates_at_key_levels():
             "direction": "bearish", "strength": 0.9, "level": 3010.0,
             "description": "Failed range high.",
         }, "CB08_RANGE_FALSE_BREAK_H1", "sell", "mid_range", "neutral"),
+        ({
+            "name": "dragonfly_doji_bullish_confirmation", "family": "doji_confirmation",
+            "direction": "bullish", "strength": 0.8,
+            "description": "Bullish candle confirmed a dragonfly doji.",
+        }, "CB09_DOJI_CONFIRMATION_H1", "buy", "support", "bullish"),
     ):
         entry_context = {
             "status": "ready", "regime": "ranging", "patterns": [pattern],
