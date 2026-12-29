@@ -402,7 +402,7 @@ def test_runner_submits_fresh_triggered_candidate_without_calling_groq(monkeypat
     assert trader.journal.get_state("ai_session_trade_ids") == ["demo-trade-001"]
 
 
-def test_runner_executes_multiple_distinct_triggered_strategies_up_to_capacity(monkeypatch):
+def test_runner_executes_all_distinct_triggered_strategies_with_unlimited_demo_capacity(monkeypatch):
     now = datetime.now(timezone.utc)
     first = _candidate()
     first["source_bar_at"] = now.isoformat()
