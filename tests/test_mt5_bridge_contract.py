@@ -13,10 +13,12 @@ from gie.trading.types import BrokerPrice, TradeDirection
 import gie.trading.dashboard as dashboard
 from gie.trading.broker import (
     BrokerError,
+    BrokerOrderNotExecuted,
     MT5Broker,
     MockBroker,
     _install_mt5linux_position_materializer_compat,
     _normalize_mt5linux_position_records,
+    adverse_slippage_points,
     create_broker,
 )
 from gie.trading.dashboard import _require_safe_demo_writes, dashboard_app, reset_dashboard_state
@@ -735,3 +737,71 @@ def test_mt5_bridge_binds_server_to_loopback_and_verifies_helper(monkeypatch, tm
     assert bridge_command[bridge_command.index("--port") + 1] == str(mt5_bridge.PORT)
     assert verified == [True]
     assert bridge_pid_file.read_text(encoding="ascii") == "1002"
+
+
+@pytest.mark.parametrize(
+    ("direction", "expected", "live", "expected_points"),
+    [
+        (TradeDirection.BUY, 3600.00, 3600.20, 20.0),
+        (TradeDirection.BUY, 3600.20, 3600.00, 0.0),
+        (TradeDirection.SELL, 3600.00, 3599.80, 20.0),
+        (TradeDirection.SELL, 3599.80, 3600.00, 0.0),
+    ],
+)
+def test_adverse_slippage_counts_only_price_movement_against_the_order(
+    direction, expected, live, expected_points
+):
+    assert adverse_slippage_points(direction, expected, live, 0.01) == expected_points
+
+
+@pytest.mark.asyncio
+async def test_mt5_market_order_allows_price_improvement_but_rejects_adverse_slippage(monkeypatch):
+    fake = MagicMock()
+    fake.ORDER_TYPE_BUY = 0
+    fake.ORDER_FILLING_IOC = 1
+    fake.TRADE_ACTION_DEAL = 1
+    fake.ORDER_TIME_GTC = 0
+    fake.TRADE_RETCODE_DONE = 10009
+    fake.TRADE_RETCODE_DONE_PARTIAL = 10010
+    fake.TRADE_RETCODE_REQUOTE = 10004
+    fake.TRADE_RETCODE_PRICE_CHANGED = 10020
+    fake.TRADE_RETCODE_CLIENT_DISABLES_AT = 10027
+    fake.symbol_info.return_value = SimpleNamespace(
+        digits=2, point=0.01, volume_step=0.01, volume_min=0.01,
+        volume_max=100.0, filling_mode=2,
+    )
+    fake.symbol_select.return_value = True
+    fake.terminal_info.return_value = SimpleNamespace(
+        connected=True, trade_allowed=True, tradeapi_disabled=False,
+    )
+    fake.symbol_info_tick.return_value = SimpleNamespace(
+        bid=2650.00, ask=2650.20,
+        time=int(datetime.now(timezone.utc).timestamp()),
+    )
+    fake.order_send.return_value = SimpleNamespace(
+        retcode=10009, volume=0.10, price=2650.20, order=501, deal=502,
+        position=503, comment="filled",
+    )
+    settings = Settings(_env_file=None, broker_type="mt5_demo", max_slippage_points=10.0)
+    monkeypatch.setattr("gie.trading.broker.get_settings", lambda: settings)
+    broker = MT5Broker(demo_only=True, process_isolated=False)
+    broker._mt5 = fake
+    broker._connected = True
+    try:
+        # BUY filled below its expected price: favourable improvement, not slippage.
+        order = await broker.place_order(
+            "XAUUSD", TradeDirection.BUY, 0.10,
+            stop_loss=2640.0, take_profit=2675.0, expected_price=2650.80,
+        )
+        assert order.ticket == 501
+        assert fake.order_send.call_count == 1
+
+        # BUY ask is 40 points above expectation: adverse and blocked pre-send.
+        with pytest.raises(BrokerOrderNotExecuted, match="adverse points"):
+            await broker.place_order(
+                "XAUUSD", TradeDirection.BUY, 0.10,
+                stop_loss=2640.0, take_profit=2675.0, expected_price=2649.80,
+            )
+        assert fake.order_send.call_count == 1
+    finally:
+        broker._executor.shutdown(wait=True)
