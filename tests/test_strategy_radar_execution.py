@@ -354,6 +354,89 @@ def test_target_approach_reversal_captures_near_tp_sell_profit():
     )
 
 
+def test_legacy_radar_position_tp_is_tightened_to_timeframe_target_horizon():
+    engine = object.__new__(ExecutionEngine)
+    engine.settings = _settings()
+    modifications = []
+    updates = []
+
+    class FakeBroker:
+        async def modify_position(self, ticket, stop_loss=None, take_profit=None):
+            modifications.append((ticket, stop_loss, take_profit))
+            return SimpleNamespace(tp=take_profit)
+
+    class FakeJournal:
+        async def update(self, record):
+            updates.append(record.trade_id)
+
+    engine.broker = FakeBroker()
+    engine.journal = FakeJournal()
+    record = SimpleNamespace(
+        trade_id="legacy-radar-trade",
+        direction=TradeDirection.BUY,
+        entry_price=3600.0,
+        stop_loss=3595.0,
+        take_profit=3615.0,
+        status=TradeStatus.OPEN,
+        metadata={
+            "reasoning": "Deterministic Strategy Brain S04 SELL from a completed H1 XAUUSD bar",
+            "timeframe": "M5",
+            "initial_stop_loss": 3595.0,
+            "initial_risk_distance": 5.0,
+            "digits": 2,
+        },
+    )
+    position = SimpleNamespace(ticket=771, type="buy", price_open=3600.0, sl=3595.0, tp=3615.0)
+    quote = BrokerPrice("XAUUSD", 3605.0, 3605.2, 0.2, datetime.now(timezone.utc))
+
+    updated = asyncio.run(engine._apply_strategy_target_horizon(position, record, quote))
+
+    assert updated is record
+    assert modifications == [(771, 3595.0, 3607.5)]
+    assert record.take_profit == 3607.5
+    assert position.tp == 3607.5
+    assert record.metadata["previous_take_profit_before_horizon_cap"] == 3615.0
+    assert record.metadata["target_horizon_cap_r"] == 1.5
+    assert updates == ["legacy-radar-trade"]
+
+
+def test_legacy_radar_position_is_closed_when_recalibrated_target_already_crossed():
+    engine = object.__new__(ExecutionEngine)
+    engine.settings = _settings()
+    close_calls = []
+
+    async def close_position(trade_id, reason):
+        close_calls.append((trade_id, reason))
+        return SimpleNamespace(status=TradeStatus.CLOSED, trade_id=trade_id)
+
+    engine.close_position = close_position
+    record = SimpleNamespace(
+        trade_id="legacy-radar-target-crossed",
+        direction=TradeDirection.SELL,
+        entry_price=3600.0,
+        stop_loss=3605.0,
+        take_profit=3585.0,
+        status=TradeStatus.OPEN,
+        metadata={
+            "reasoning": "Deterministic Strategy Brain CB08 SELL from a completed H1 XAUUSD bar",
+            "timeframe": "M15",
+            "initial_stop_loss": 3605.0,
+            "initial_risk_distance": 5.0,
+            "digits": 2,
+        },
+    )
+    position = SimpleNamespace(ticket=772, type="sell", price_open=3600.0, sl=3605.0, tp=3585.0)
+    quote = BrokerPrice("XAUUSD", 3590.5, 3590.7, 0.2, datetime.now(timezone.utc))
+
+    closed = asyncio.run(engine._apply_strategy_target_horizon(position, record, quote))
+
+    assert closed.status == TradeStatus.CLOSED
+    assert close_calls == [(
+        "legacy-radar-target-crossed",
+        "timeframe_target_already_reached_after_target_recalibration",
+    )]
+
+
 def test_target_approach_capture_ignores_non_radar_positions():
     engine = object.__new__(ExecutionEngine)
     engine.settings = _settings()
