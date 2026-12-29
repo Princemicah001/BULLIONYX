@@ -717,8 +717,9 @@ def _candidate_for(
             continue
         if reversal and major_all_opposing:
             record(
-                pattern, "REJECTED", "HTF_OPPOSITION",
-                f"Both available major timeframes oppose this reversal ({', '.join(major)}).",
+                pattern, "ARMED", "HTF_COUNTERTREND_CONFIRMATION",
+                f"The completed reversal candle is at a key level, but both major timeframes still oppose it ({', '.join(major)}). Keep it visible as a countertrend watch; do not authorize an entry until higher-timeframe context changes.",
+                higher_timeframe_trends=major,
             )
             continue
 
