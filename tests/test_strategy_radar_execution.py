@@ -400,6 +400,45 @@ def test_legacy_radar_position_tp_is_tightened_to_timeframe_target_horizon():
     assert updates == ["legacy-radar-trade"]
 
 
+def test_legacy_target_recalibration_never_widens_live_broker_tp():
+    engine = object.__new__(ExecutionEngine)
+    engine.settings = _settings()
+    modifications = []
+
+    class FakeBroker:
+        async def modify_position(self, ticket, stop_loss=None, take_profit=None):
+            modifications.append((ticket, stop_loss, take_profit))
+            return SimpleNamespace(tp=take_profit)
+
+    engine.broker = FakeBroker()
+    record = SimpleNamespace(
+        trade_id="legacy-radar-manually-tightened",
+        direction=TradeDirection.BUY,
+        entry_price=3600.0,
+        stop_loss=3595.0,
+        take_profit=3615.0,
+        status=TradeStatus.OPEN,
+        metadata={
+            "reasoning": "Deterministic Strategy Brain S04 from a completed H1 XAUUSD bar",
+            "timeframe": "M5",
+            "initial_stop_loss": 3595.0,
+            "initial_risk_distance": 5.0,
+            "digits": 2,
+        },
+    )
+    # The broker TP was manually tightened to 1R; it takes precedence over
+    # the older 3R TP retained in the journal record.
+    position = SimpleNamespace(ticket=773, type="buy", price_open=3600.0, sl=3595.0, tp=3605.0)
+    quote = BrokerPrice("XAUUSD", 3602.0, 3602.2, 0.2, datetime.now(timezone.utc))
+
+    updated = asyncio.run(engine._apply_strategy_target_horizon(position, record, quote))
+
+    assert updated is None
+    assert modifications == []
+    assert record.take_profit == 3615.0
+    assert position.tp == 3605.0
+
+
 def test_legacy_radar_position_is_closed_when_recalibrated_target_already_crossed():
     engine = object.__new__(ExecutionEngine)
     engine.settings = _settings()
