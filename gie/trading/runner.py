@@ -54,7 +54,7 @@ class RunnerStatus:
     last_signals: dict[str, dict[str, Any]] = field(default_factory=dict)
     strategy_brain: dict[str, Any] = field(default_factory=dict)
     scan_interval_seconds: float = 1.0
-    max_concurrent_positions: int = 2
+    max_concurrent_positions: int | None = None
     active_xauusd_positions: int = 0
     actual_scan_interval_seconds: float | None = None
     last_scan_duration_seconds: float | None = None
@@ -180,11 +180,17 @@ class AutonomousTrader:
             symbols=list(self.symbols),
             auto_execute=self.auto_execute,
             scan_interval_seconds=self.poll_seconds,
-            max_concurrent_positions=min(
-                int(self.settings.max_simultaneous_positions),
-                int(getattr(self.settings, "max_positions_per_symbol", 1)),
-            ),
+            max_concurrent_positions=self._configured_position_capacity(),
         )
+
+    def _configured_position_capacity(self) -> int | None:
+        """Return the tightest positive position-count limit; zero means unlimited."""
+        limits = (
+            max(0, int(self.settings.max_simultaneous_positions)),
+            max(0, int(getattr(self.settings, "max_positions_per_symbol", 1))),
+        )
+        finite_limits = [limit for limit in limits if limit > 0]
+        return min(finite_limits) if finite_limits else None
 
     def acquire_session_lock(self) -> bool:
         """Acquire the machine-wide autonomous XAUUSD session lock."""
@@ -837,11 +843,14 @@ class AutonomousTrader:
 
         catalogue = {**CATALOG_BY_ID, **CANDLE_STRATEGY_CATALOG}
 
-        max_total_positions = max(1, int(self.settings.max_simultaneous_positions))
+        max_total_positions = max(0, int(self.settings.max_simultaneous_positions))
         max_symbol_positions = max(
-            1, int(getattr(self.settings, "max_positions_per_symbol", 1))
+            0, int(getattr(self.settings, "max_positions_per_symbol", 1))
         )
-        capacity = min(max_total_positions, max_symbol_positions)
+        finite_capacity_limits = [
+            limit for limit in (max_total_positions, max_symbol_positions) if limit > 0
+        ]
+        capacity = min(finite_capacity_limits) if finite_capacity_limits else None
         result: dict[str, Any] = {
             "mode": "deterministic_strategy_radar",
             "status": "waiting_for_triggered_candidate",
@@ -1050,9 +1059,8 @@ class AutonomousTrader:
             self.status.active_xauusd_positions = len(positions)
 
             if (
-                active_total >= max_total_positions
-                or active_symbol >= max_symbol_positions
-                or active_total >= capacity
+                (max_total_positions > 0 and active_total >= max_total_positions)
+                or (max_symbol_positions > 0 and active_symbol >= max_symbol_positions)
             ):
                 capacity_reached = True
                 capacity_reason = (
@@ -1759,7 +1767,7 @@ class AutonomousTrader:
 
             max_pos = int(self.settings.max_simultaneous_positions)
             for sym in ordered_symbols:
-                if len(open_positions) >= max_pos:
+                if max_pos > 0 and len(open_positions) >= max_pos:
                     break
                 self.status.active_symbol = sym
                 try:
