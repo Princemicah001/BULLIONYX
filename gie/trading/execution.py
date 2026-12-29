@@ -662,10 +662,7 @@ class ExecutionEngine:
                 for record in open_trades
             )
             market_quote = None
-            if (
-                radar_managed
-                and bool(getattr(self.settings, "autonomous_demo_take_profit_capture_enabled", True))
-            ):
+            if radar_managed:
                 try:
                     # Profit-capture decisions use a validated, fresh broker quote;
                     # never make an exit decision from an old cached position price.
