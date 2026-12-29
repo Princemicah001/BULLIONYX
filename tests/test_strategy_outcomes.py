@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from gie.trading.strategy_outcomes import (
     advance_strategy_outcomes,
     summarize_shadow_strategy_outcomes,
@@ -189,3 +191,64 @@ def test_daily_shadow_candidate_survives_normal_four_day_weekend_gap():
     assert summary["registered_this_update"] == 1
     assert state["open"][0]["strategy_id"] == "S01"
     assert state["open"][0]["expires_at"] > now.isoformat()
+
+
+def test_s27_shadow_outcomes_manage_the_75_25_legs_independently():
+    now = datetime(2026, 12, 29, 10, 5, tzinfo=timezone.utc)
+    candidate = {
+        "strategy_id": "S27",
+        "strategy": "Expert Wager Daily Fibonacci Continuation",
+        "direction": "buy",
+        "timeframe": "M15",
+        "state": "TRIGGERED",
+        "event_key": "S27|daily-cycle|primary-entry",
+        "source_bar_at": (now - timedelta(minutes=15)).isoformat(),
+        "reference_entry": 100.0,
+        "reference_stop": 95.0,
+        "reference_target": 110.0,
+        "reference_risk_reward": 2.0,
+        "shadow_max_hold_seconds": 7 * 86400,
+        "shadow_target_legs": [
+            {
+                "name": "first_75_percent_profit_leg",
+                "volume_weight": 1.0,
+                "stop_loss": 95.0,
+                "take_profit": 107.5,
+            },
+            {
+                "name": "second_25_percent_runner_leg",
+                "volume_weight": 2.0,
+                "stop_loss": 99.0,
+                "take_profit": 110.0,
+            },
+        ],
+    }
+
+    state, summary = advance_strategy_outcomes(
+        {}, [candidate], bid=100.9, ask=101.0, now=now
+    )
+    assert summary["registered_this_update"] == 1
+    opened = state["open"][0]
+    assert opened["strategy_id"] == "S27"
+    assert opened["target_management_model"] == "two_leg_75_25_shadow"
+    assert opened["shadow_target_legs"][0]["take_profit"] == 108.5
+    assert opened["shadow_target_legs"][1]["take_profit"] == 111.0
+
+    state, summary = advance_strategy_outcomes(
+        state, [], bid=108.6, ask=108.7,
+        now=now + timedelta(minutes=5),
+    )
+    assert summary["closed_this_update"] == 0
+    assert state["open"][0]["shadow_target_legs"][0]["status"] == "closed"
+    assert state["open"][0]["shadow_target_legs"][1]["status"] == "open"
+
+    state, summary = advance_strategy_outcomes(
+        state, [], bid=111.2, ask=111.3,
+        now=now + timedelta(minutes=10),
+    )
+    assert summary["closed_this_update"] == 1
+    closed = state["closed"][-1]
+    assert closed["strategy_id"] == "S27"
+    assert closed["exit_reason"] == "take_profit"
+    assert closed["pnl_r"] == pytest.approx(27.0 / 7.0)
+    assert [leg["status"] for leg in closed["shadow_target_legs"]] == ["closed", "closed"]
