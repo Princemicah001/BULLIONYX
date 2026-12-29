@@ -265,13 +265,13 @@ class RiskEngine:
         # --- Maximum simultaneous positions (global & per-symbol) ---
         total_open = len(positions)
         symbol_open = len([p for p in positions if p.symbol == proposal.symbol])
-        max_positions = settings.max_simultaneous_positions
-        max_per_symbol = int(getattr(settings, "max_positions_per_symbol", 2))
-        if total_open >= max_positions:
+        max_positions = max(0, int(settings.max_simultaneous_positions))
+        max_per_symbol = max(0, int(getattr(settings, "max_positions_per_symbol", 2)))
+        if max_positions > 0 and total_open >= max_positions:
             violations.append(
                 f"Maximum {max_positions} simultaneous positions reached ({total_open} open)"
             )
-        elif symbol_open >= max_per_symbol:
+        elif max_per_symbol > 0 and symbol_open >= max_per_symbol:
             violations.append(
                 f"Maximum {max_per_symbol} positions already open for {proposal.symbol}"
             )
