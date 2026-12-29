@@ -64,14 +64,25 @@ def build_strategy_radar_proposal(
     try:
         reference_entry = float(candidate["reference_entry"])
         stop_loss = float(candidate["reference_stop"])
+        reference_target = float(candidate["reference_target"])
     except (KeyError, TypeError, ValueError):
-        return None, "Candidate is missing a numeric reference entry or stop-loss."
-    if not all(math.isfinite(value) and value > 0 for value in (reference_entry, stop_loss, live_entry)):
+        return None, "Candidate is missing a numeric reference entry, stop-loss, or target."
+    if not all(math.isfinite(value) and value > 0 for value in (
+        reference_entry, stop_loss, reference_target, live_entry
+    )):
         return None, "Candidate contains an invalid or non-finite price."
 
     reference_risk = abs(reference_entry - stop_loss)
     if reference_risk <= 0:
         return None, "Candidate stop distance is zero."
+    if direction == TradeDirection.BUY and reference_target <= reference_entry:
+        return None, "BUY candidate reference target must be above its reference entry."
+    if direction == TradeDirection.SELL and reference_target >= reference_entry:
+        return None, "SELL candidate reference target must be below its reference entry."
+    reference_reward = abs(reference_target - reference_entry)
+    reference_rr = reference_reward / reference_risk
+    if not math.isfinite(reference_rr) or reference_rr <= 0:
+        return None, "Candidate reference reward/risk is invalid."
     if abs(live_entry - reference_entry) > reference_risk:
         return None, (
             f"Live price drifted more than 1R from the radar reference "
@@ -88,8 +99,29 @@ def build_strategy_radar_proposal(
         return None, "SELL candidate stop-loss is not above the live bid."
 
     stop_distance = abs(entry - stop_loss)
-    minimum_rr = max(3.0, float(getattr(settings, "min_risk_reward_ratio", 3.0)))
-    target_distance = minimum_rr * stop_distance
+    minimum_rr = max(1.0, float(getattr(settings, "min_risk_reward_ratio", 1.5)))
+    timeframe = str(candidate.get("timeframe", "H1")).upper()
+    default_target_caps = {"M5": 1.50, "M15": 1.75, "H1": 2.00, "H4": 2.50}
+    configured_target_cap = getattr(
+        settings,
+        f"autonomous_demo_target_rr_{timeframe.lower()}",
+        default_target_caps.get(timeframe, 2.00),
+    )
+    try:
+        target_rr_cap = float(configured_target_cap)
+    except (TypeError, ValueError):
+        target_rr_cap = default_target_caps.get(timeframe, 2.00)
+    if not math.isfinite(target_rr_cap) or target_rr_cap < minimum_rr:
+        target_rr_cap = max(minimum_rr, default_target_caps.get(timeframe, 2.00))
+    if reference_rr + 1e-9 < minimum_rr:
+        return None, (
+            f"Strategy reference target offers only {reference_rr:.2f}R, "
+            f"below the configured {minimum_rr:.2f}R minimum; target will not be stretched."
+        )
+    # Preserve the strategy's own target where it is nearer. Cap distant targets
+    # by timeframe so a short M5/M15 setup is not converted into a long wait.
+    selected_target_rr = min(reference_rr, target_rr_cap)
+    target_distance = selected_target_rr * stop_distance
     raw_target = entry + target_distance if direction == TradeDirection.BUY else entry - target_distance
     take_profit = round(raw_target, digits)
     if direction == TradeDirection.BUY and take_profit < raw_target:
@@ -185,7 +217,6 @@ def build_strategy_radar_proposal(
     if risk_amount > risk_budget + 0.01:
         return None, "Normalized broker volume would exceed the configured per-trade risk budget."
 
-    timeframe = str(candidate.get("timeframe", "H1")).upper()
     setup_type = SetupType.SCALP if timeframe in {"M1", "M5"} else SetupType.SETUP
     strategy_id = str(candidate.get("strategy_id", "unknown")).upper()
     strategy_name = str(candidate.get("strategy", strategy_id))
@@ -195,7 +226,8 @@ def build_strategy_radar_proposal(
         f"Deterministic Strategy Brain {strategy_id} ({strategy_name}) {direction.value.upper()} "
         f"from a completed {timeframe} XAUUSD bar. {rationale} "
         f"Entry uses the current executable broker quote; stop retains the candidate's structural level; "
-        f"target is recalculated at {minimum_rr:.2f}R. Volume prefers {preferred_min_lot:.2f} lots only when live risk, margin, and broker limits permit it. No Groq/LLM decision was used."
+        f"target respects the strategy's {reference_rr:.2f}R reference and is capped at {selected_target_rr:.2f}R for {timeframe}. "
+        f"Volume prefers {preferred_min_lot:.2f} lots only when live risk, margin, and broker limits permit it. No Groq/LLM decision was used."
     )
     evidence = [
         f"strategy_id={strategy_id}",
@@ -203,6 +235,10 @@ def build_strategy_radar_proposal(
         f"source_bar_at={candidate.get('source_bar_at')}",
         f"radar_reference_entry={reference_entry}",
         f"radar_reference_stop={stop_loss}",
+        f"radar_reference_target={reference_target}",
+        f"radar_reference_reward_risk={reference_rr:.4f}R",
+        f"timeframe_target_cap={target_rr_cap:.4f}R",
+        f"selected_target_reward_risk={selected_target_rr:.4f}R",
         f"live_executable_entry={entry}",
         f"deterministic_reward_risk={actual_rr:.4f}R",
         f"current_balance_risk_budget_usd={risk_budget:.2f}",
