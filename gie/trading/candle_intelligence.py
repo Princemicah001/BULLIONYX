@@ -927,6 +927,49 @@ def analyze_candle_market(candles: dict[str, list[Any]], previous_state: dict[st
             retained_keys.add(key)
     candidates_out = (retained + fresh)[-MAX_CANDIDATES:]
 
+    # Retain an auditable trail of every recognised candle decision. Key by
+    # timeframe + completed source candle + pattern + decision so one-second
+    # scans cannot flood the journal with duplicate observations.
+    pattern_history = [
+        dict(item) for item in previous.get("pattern_evaluation_history", [])
+        if isinstance(item, dict)
+    ][-1500:]
+    pattern_history_keys = {
+        str(item.get("event_key")) for item in pattern_history if item.get("event_key")
+    }
+    new_pattern_events: list[dict[str, Any]] = []
+    for evaluation in pattern_evaluations:
+        identity = "|".join((
+            str(evaluation.get("timeframe") or ""),
+            str(evaluation.get("source_bar_at") or ""),
+            str(evaluation.get("pattern") or ""),
+            str(evaluation.get("state") or ""),
+            str(evaluation.get("reason_code") or ""),
+        ))
+        if not identity.strip("|") or identity in pattern_history_keys:
+            continue
+        event = {
+            **evaluation,
+            "event_key": identity,
+            "evaluated_at": current.isoformat(),
+        }
+        pattern_history.append(event)
+        new_pattern_events.append(event)
+        pattern_history_keys.add(identity)
+    pattern_history = pattern_history[-1500:]
+    pattern_history_counts = {
+        state: sum(1 for item in pattern_history if item.get("state") == state)
+        for state in ("ARMED", "TRIGGERED", "REJECTED")
+    }
+    pattern_history_rejection_counts: dict[str, int] = {}
+    for item in pattern_history:
+        if item.get("state") != "REJECTED":
+            continue
+        reason_code = str(item.get("reason_code") or "UNKNOWN")
+        pattern_history_rejection_counts[reason_code] = (
+            pattern_history_rejection_counts.get(reason_code, 0) + 1
+        )
+
     bias_context = contexts.get("H4", {})
     if bias_context.get("status") != "ready":
         bias_context = contexts.get("H1", {})
@@ -958,6 +1001,10 @@ def analyze_candle_market(candles: dict[str, list[Any]], previous_state: dict[st
         "transitions": [{**item, "transition": "IDLE->TRIGGERED"} for item in fresh],
         "observed_patterns": {tf: ctx.get("patterns", []) for tf, ctx in contexts.items() if ctx.get("status") == "ready"},
         "pattern_evaluations": pattern_evaluations,
+        "pattern_evaluation_history": pattern_history,
+        "pattern_evaluation_history_new_events": new_pattern_events,
+        "pattern_evaluation_history_counts": pattern_history_counts,
+        "pattern_evaluation_history_rejection_counts": pattern_history_rejection_counts,
         "pattern_evaluation_counts": {
             state: sum(1 for item in pattern_evaluations if item.get("state") == state)
             for state in ("ARMED", "TRIGGERED", "REJECTED")
