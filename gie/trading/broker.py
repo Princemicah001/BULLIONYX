@@ -1908,6 +1908,14 @@ class MT5Broker(Broker):
                     )
                 if result.retcode not in (retcode_requote, retcode_price_changed) or attempt == 1:
                     break
+            placed_retcode = getattr(mt5, "TRADE_RETCODE_PLACED", 10008)
+            if getattr(last_result, "retcode", None) == placed_retcode:
+                # PLACED is not the same as DONE. Do not release the execution
+                # reservation until history confirms whether the broker filled it.
+                raise BrokerError(
+                    "MT5 returned TRADE_RETCODE_PLACED without a confirmed fill; "
+                    "execution outcome is uncertain and requires reconciliation."
+                )
             raise BrokerOrderNotExecuted(
                 f"MT5 confirmed order rejection: retcode={getattr(last_result, 'retcode', None)}, "
                 f"comment={getattr(last_result, 'comment', '')}; no position was filled."
