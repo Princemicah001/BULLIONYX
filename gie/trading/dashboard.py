@@ -1028,16 +1028,23 @@ async def runner_status():
     # A news-calendar safety pause is independent of the account-owner pause
     # flag. Surface both accurately so the UI cannot claim entries are active
     # while run_cycle() is deliberately returning before AI evaluation.
-    manual_pause = bool(journal.get_state("ai_pause_entries", False))
+    manual_pause = bool(journal.get_state(
+        "ai_owner_pause_entries",
+        journal.get_state("ai_pause_entries", False),
+    ))
+    risk_pause_reason = journal.get_state("ai_risk_pause_reason", None)
     calendar_pause = journal.get_state("ai_news_calendar_pause", {})
     calendar_pause = calendar_pause if isinstance(calendar_pause, dict) else {}
     calendar_active = bool(calendar_pause.get("active"))
     calendar_status = journal.get_state("xau_news_calendar_status", {})
     calendar_status = calendar_status if isinstance(calendar_status, dict) else {}
-    status["entry_scanning_paused"] = bool(manual_pause or calendar_active)
+    status["entry_scanning_paused"] = bool(
+        manual_pause or risk_pause_reason or calendar_active
+    )
     status["entry_scanning_pause_reason"] = (
         calendar_pause.get("reason") if calendar_active else
-        journal.get_state("ai_risk_pause_reason", None) if manual_pause else None
+        risk_pause_reason if risk_pause_reason else
+        "Paused by account owner" if manual_pause else None
     )
     status["economic_calendar"] = {
         "status": calendar_status.get("status", "missing"),
@@ -1351,7 +1358,8 @@ async def runner_start(req: RunnerStartRequest):
                     "pool_status": ai_pool,
                 })
 
-            journal.set_state("ai_pause_entries", False)
+            journal.set_state("ai_owner_pause_entries", False)
+            journal.set_state("ai_pause_entries", False)  # legacy compatibility mirror
             journal.set_state("ai_risk_pause_reason", None)
             journal.set_state("ai_runner_error_pause", False)
             record_activity(journal, {
@@ -2079,9 +2087,15 @@ async def _ai_operational_context() -> dict[str, Any]:
             "max_scalp_spread_points": float(settings.max_scalp_spread_points),
             "mandatory_stop_loss": bool(settings.mandatory_stop_loss),
         },
-        "entry_scanning_paused": bool(journal.get_state("ai_pause_entries", False)),
+        "entry_scanning_paused": bool(
+            journal.get_state(
+                "ai_owner_pause_entries",
+                journal.get_state("ai_pause_entries", False),
+            )
+            or journal.get_state("ai_risk_pause_reason", None)
+        ),
         "entry_pause_reason": journal.get_state("ai_risk_pause_reason", None),
-        "runner_error_pause": bool(journal.get_state("ai_runner_error_pause", False)),
+        "runner_error_pause": False,
         "emergency_shutdown": bool(settings.emergency_shutdown or journal.get_state("emergency_shutdown", False)),
         "latest_analysis": journal.get_state("ai_latest_analysis", {}),
         "latest_position_review": journal.get_state("ai_latest_position_review", {}),
@@ -2212,7 +2226,8 @@ async def ai_trader_control(req: AIControlRequest):
     action = req.action.strip().lower()
     journal = get_journal()
     if action == "pause_entries":
-        journal.set_state("ai_pause_entries", True)
+        journal.set_state("ai_owner_pause_entries", True)
+        journal.set_state("ai_pause_entries", True)  # legacy compatibility mirror
         record_activity(journal, {
             "category": "OWNER_CONTROL", "title": "New entries paused by account owner",
             "message": "Existing positions will continue to be monitored and managed. No new positions will be opened.",
@@ -2225,7 +2240,8 @@ async def ai_trader_control(req: AIControlRequest):
         session = journal.get_state("ai_session_status", {})
         if not isinstance(session, dict) or not session.get("active", False):
             raise HTTPException(status_code=409, detail="No active AI trading session is running. Resume does not start a new session.")
-        journal.set_state("ai_pause_entries", False)
+        journal.set_state("ai_owner_pause_entries", False)
+        journal.set_state("ai_pause_entries", False)  # legacy compatibility mirror
         journal.set_state("ai_risk_pause_reason", None)
         journal.set_state("ai_runner_error_pause", False)
         record_activity(journal, {
