@@ -837,7 +837,7 @@ class AutonomousTrader:
         now: datetime,
         cycle_summary: dict[str, Any],
     ) -> dict[str, Any]:
-        """Execute every fresh, distinct Strategy Brain trigger that fits the live XAUUSD capacity."""
+        """Execute every fresh, distinct Strategy Brain trigger allowed by live account and broker constraints."""
         from .strategy_brain import CATALOG_BY_ID, SECONDS, SIGNAL_MAX_AGE_SECONDS
         from .candle_intelligence import CANDLE_STRATEGY_CATALOG
 
@@ -1044,10 +1044,9 @@ class AutonomousTrader:
         uncertain_submission = False
 
         for _, candidate, event_key in eligible:
-            # Refresh broker exposure before every proposal. This allows the
-            # second qualifying strategy to enter after the first fill while
-            # ensuring a pending order or externally opened position consumes
-            # the same two-position capacity.
+            # Refresh broker exposure before every proposal. Each order is
+            # sized against the latest broker account snapshot, including fills
+            # and pending orders from prior candidates or manual activity.
             all_positions = await self.broker.get_positions()
             positions = [
                 position for position in all_positions
