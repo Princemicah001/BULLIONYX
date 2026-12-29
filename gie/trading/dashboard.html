@@ -1890,7 +1890,7 @@ function renderRunner(r) {
   if (radarNode) radarNode.textContent = radarStats;
 }
 
-function renderCandleIntelligence(report) {
+function renderCandleIntelligence(report, radarHistory) {
   const summaryNode = document.getElementById('candleOpportunityStats');
   const watchesNode = document.getElementById('candleLevelWatches');
   const diagnosticsNode = document.getElementById('candlePatternDiagnostics');
@@ -1948,12 +1948,28 @@ function renderCandleIntelligence(report) {
     ' · ' + (item.reason_code || 'NO_CODE') +
     ' — ' + (item.reason || '')
   );
+  const strategyEvents = Array.isArray(radarHistory?.events) ? radarHistory.events : [];
+  const strategyLines = strategyEvents.slice(-30).map(item =>
+    (item.strategy_id || 'strategy') + ' · ' + (item.timeframe || '?') +
+    ' · ' + (item.state || 'UNKNOWN') +
+    ' · ' + (item.reason_code || 'NO_CODE') +
+    ' — ' + (item.reason || '')
+  );
+  const stateCounts = radarHistory?.summary?.state_counts || {};
+  const strategyStateText = Object.entries(stateCounts)
+    .map(([state, count]) => state + '=' + count)
+    .join(' · ') || 'No base strategy evaluation history yet';
   diagnosticsNode.textContent = [
-    'Pattern decisions: ' + (counts.ARMED || 0) + ' ARMED / ' +
+    'Candle pattern decisions: ' + (counts.ARMED || 0) + ' ARMED / ' +
       (counts.TRIGGERED || 0) + ' TRIGGERED / ' +
       (counts.REJECTED || 0) + ' REJECTED',
-    'Rejection totals: ' + rejectionText,
+    'Pattern rejection totals: ' + rejectionText,
+    'Base Strategy Brain states: ' + strategyStateText,
     '',
+    'Recent base strategy evaluations:',
+    ...strategyLines,
+    '',
+    'Latest candle-pattern evaluations:',
     ...decisionLines
   ].join('\n');
 }
@@ -2030,16 +2046,17 @@ async function refreshAll() {
     api('/performance'),
     api('/runner/status'),
     api('/market/candle-intelligence'),
+    api('/strategy/radar/history?limit=100'),
   ]);
 
-  const names = ['health','account','price','positions','proposals','journal','performance','runner','candle intelligence'];
+  const names = ['health','account','price','positions','proposals','journal','performance','runner','candle intelligence','strategy radar history'];
   const values = jobs.map((job, index) => {
     if (job.status === 'fulfilled') return job.value;
     console.warn(`BULLIONYX dashboard ${names[index]} request failed:`, job.reason);
     return null;
   });
-  const [h, acc, px, pos, props, journal, perf, run, candleReport] = values;
-  renderCandleIntelligence(candleReport);
+  const [h, acc, px, pos, props, journal, perf, run, candleReport, radarHistory] = values;
+  renderCandleIntelligence(candleReport, radarHistory);
 
   try {
     if (h) {
