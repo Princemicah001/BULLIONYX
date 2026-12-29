@@ -267,8 +267,11 @@ async def test_isolated_mt5_stale_quote_recovery_obeys_backoff():
 
     async def restart_agent(symbol):
         nonlocal restarts
+        import time
+        if time.monotonic() < broker._agent_stale_recovery_retry_after:
+            return False
         restarts += 1
-        broker._agent_stale_recovery_retry_after = __import__("time").monotonic() + 120.0
+        broker._agent_stale_recovery_retry_after = time.monotonic() + 120.0
         return True
 
     broker._agent_call = agent_call
