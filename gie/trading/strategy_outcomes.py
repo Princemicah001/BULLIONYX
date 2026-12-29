@@ -87,7 +87,8 @@ def _advance_shadow_legs(
     weighted_risk = 0.0
     weighted_pnl = 0.0
     weighted_exit_value = 0.0
-    all_closed = True
+    weighted_favourable_distance = 0.0
+    weighted_adverse_distance = 0.0
     reasons: list[str] = []
 
     for leg in legs:
@@ -105,17 +106,21 @@ def _advance_shadow_legs(
         if leg.get("status") == "closed":
             weighted_pnl += float(leg.get("weighted_pnl_price") or 0.0)
             weighted_exit_value += weight * float(leg.get("exit_price") or entry)
+            weighted_favourable_distance += weight * float(leg.get("max_favourable_distance") or 0.0)
+            weighted_adverse_distance += weight * float(leg.get("max_adverse_distance") or 0.0)
             reasons.append(str(leg.get("exit_reason") or "unknown"))
             continue
 
         signed_move = exit_quote - entry if direction == "buy" else entry - exit_quote
         current_r = signed_move / risk
-        leg["max_favourable_r"] = round(max(
-            float(leg.get("max_favourable_r", 0.0)), current_r, 0.0
-        ), 5)
-        leg["max_adverse_r"] = round(max(
-            float(leg.get("max_adverse_r", 0.0)), -current_r, 0.0
-        ), 5)
+        leg["max_favourable_distance"] = max(
+            float(leg.get("max_favourable_distance", 0.0)), current_r * risk, 0.0
+        )
+        leg["max_adverse_distance"] = max(
+            float(leg.get("max_adverse_distance", 0.0)), -current_r * risk, 0.0
+        )
+        leg["max_favourable_r"] = round(leg["max_favourable_distance"] / risk, 5)
+        leg["max_adverse_r"] = round(leg["max_adverse_distance"] / risk, 5)
 
         stop_hit = exit_quote <= stop if direction == "buy" else exit_quote >= stop
         target_hit = exit_quote >= target if direction == "buy" else exit_quote <= target
@@ -126,7 +131,6 @@ def _advance_shadow_legs(
             else None
         )
         if exit_reason is None:
-            all_closed = False
             continue
 
         fill = stop if stop_hit else target if target_hit else exit_quote
@@ -140,6 +144,8 @@ def _advance_shadow_legs(
         leg["closed_at"] = current.isoformat()
         weighted_pnl += leg_pnl_weighted
         weighted_exit_value += weight * fill
+        weighted_favourable_distance += weight * float(leg.get("max_favourable_distance") or 0.0)
+        weighted_adverse_distance += weight * float(leg.get("max_adverse_distance") or 0.0)
         reasons.append(exit_reason)
 
     valid_legs = [leg for leg in legs if isinstance(leg, dict) and leg.get("status") != "invalid"]
@@ -159,14 +165,8 @@ def _advance_shadow_legs(
     else:
         exit_reason = "mixed_leg_exits"
 
-    item["max_favourable_r"] = round(max(
-        [float(item.get("max_favourable_r", 0.0))]
-        + [float(leg.get("max_favourable_r", 0.0)) for leg in valid_legs]
-    ), 5)
-    item["max_adverse_r"] = round(max(
-        [float(item.get("max_adverse_r", 0.0))]
-        + [float(leg.get("max_adverse_r", 0.0)) for leg in valid_legs]
-    ), 5)
+    item["max_favourable_r"] = round(weighted_favourable_distance / weighted_risk, 5)
+    item["max_adverse_r"] = round(weighted_adverse_distance / weighted_risk, 5)
     completed = {
         **item,
         "status": "closed",
@@ -399,6 +399,8 @@ def advance_strategy_outcomes(
                         "status": "open",
                         "max_favourable_r": 0.0,
                         "max_adverse_r": 0.0,
+                        "max_favourable_distance": 0.0,
+                        "max_adverse_distance": 0.0,
                     })
 
             item = {
